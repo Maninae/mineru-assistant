@@ -588,6 +588,34 @@ class BrowserManager:
     # Public actions
     # ------------------------------------------------------------------
 
+    def _create_background_page(self):
+        """Open a new tab without activating the browser app on macOS.
+
+        Playwright's `context.new_page()` creates a foreground tab, which raises the
+        headed window over whatever the user is typing into. CDP `Target.createTarget`
+        with `background: true` opens the tab behind the active one instead; click,
+        fill, type and screenshot still work there (verified Nov 2026).
+
+        - Needs an existing page to host the CDP session; falls back to `new_page()`
+          when there is none or the CDP call fails.
+        - Caller holds the lock and the `_suppress_open_publish` guard; the `page`
+          event fires inside `expect_page`, so `_on_new_page` registers it as usual.
+        """
+        host_pages = [p for p in self._context.pages if not p.is_closed()]
+        if not host_pages:
+            return self._context.new_page()
+        try:
+            cdp = self._context.new_cdp_session(host_pages[0])
+            try:
+                with self._context.expect_page(timeout=10000) as new_page_info:
+                    cdp.send("Target.createTarget", {"url": "about:blank", "background": True})
+                return new_page_info.value
+            finally:
+                cdp.detach()
+        except Exception as background_error:
+            logger.warning("background tab create failed, using new_page(): %s", background_error)
+            return self._context.new_page()
+
     @runs_on_owner_thread
     def open_tab(
         self,
@@ -630,7 +658,7 @@ class BrowserManager:
             # callback would have inferred.
             self._suppress_open_publish = True
             try:
-                page = self._context.new_page()
+                page = self._create_background_page()
             finally:
                 self._suppress_open_publish = False
 
