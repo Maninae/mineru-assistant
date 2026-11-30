@@ -63,12 +63,12 @@ PID_FILE = os.environ.get(
     "MINERU_BROWSER_PID_FILE", "/tmp/mineru-browser-server.pid"
 )
 SERVER_SCRIPT = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
     "browser",
     "server.py",
 )
 LOG_DIR = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
     "logs",
     "browser-server",
 )
