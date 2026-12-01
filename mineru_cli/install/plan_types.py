@@ -40,11 +40,17 @@ class HydrationActionKind(str, Enum):
                   source (engine file, engine dir, or profile-root dir).
         MKDIR   — ensure the destination directory exists (idempotent).
                   `source` is `None`.
+        MERGE_SETTINGS — merge the engine-owned keys into the install's
+                  `.claude/settings.json`, keeping every other key
+                  (`install/session_settings.py`). `source` is `None`;
+                  the content comes from the plan context plus the
+                  file already on disk.
     """
 
     RENDER = "render"
     SYMLINK = "symlink"
     MKDIR = "mkdir"
+    MERGE_SETTINGS = "merge-settings"
 
 
 @dataclass(frozen=True)
@@ -89,6 +95,7 @@ class HydrationPlan:
             HydrationActionKind.MKDIR,
             HydrationActionKind.RENDER,
             HydrationActionKind.SYMLINK,
+            HydrationActionKind.MERGE_SETTINGS,
         ):
             group = [a for a in self.actions if a.kind == kind]
             if not group:
@@ -98,6 +105,8 @@ class HydrationPlan:
             for action in group:
                 if action.kind == HydrationActionKind.MKDIR:
                     lines.append(f"  {action.dest}")
+                elif action.kind == HydrationActionKind.MERGE_SETTINGS:
+                    lines.append(f"  {action.dest}  (engine keys merged, others kept)")
                 elif action.kind == HydrationActionKind.SYMLINK:
                     # Match `ls -l`: `dest -> source`. The dest is the
                     # newly-created symlink, the source is what it points

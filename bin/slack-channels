@@ -9,6 +9,8 @@
 # Does NOT require the user cache — channel names come back directly.
 
 set -e
+. "$(dirname "$(readlink -f "$0")")/../lib/keychain_account.sh"
+SLACK_ACCOUNT="$(mineru_keychain_account slack-channels SLACK_KEYCHAIN_ACCOUNT)"
 
 TYPES="public_channel"
 LIMIT="200"
@@ -31,7 +33,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-TOKEN=$(security find-generic-password -a "${SLACK_KEYCHAIN_ACCOUNT:-mineru}" -s "${SLACK_KEYCHAIN_SERVICE:-slack-bot-token}" -w 2>/dev/null) || { echo "Error: Slack token not in Keychain" >&2; exit 1; }
+TOKEN=$(security find-generic-password -a "$SLACK_ACCOUNT" -s "${SLACK_KEYCHAIN_SERVICE:-slack-bot-token}" -w 2>/dev/null) || { echo "Error: Slack token not in Keychain" >&2; exit 1; }
 
 # Token is fed to curl as a config on stdin (-K -) so it never appears in argv / ps.
 curl -s -K - \

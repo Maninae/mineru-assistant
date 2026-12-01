@@ -49,6 +49,7 @@ from mineru_cli.install.plan_post_walk import (
     plan_user_data_dirs,
     plan_wholesale_code_dirs,
 )
+from mineru_cli.install.session_settings import SESSION_SETTINGS_RELPATH
 from mineru_cli.install.plan_types import (  # noqa: F401 (re-exports)
     HydrationAction,
     HydrationActionKind,
@@ -139,6 +140,9 @@ def build_plan(
       * `MEMORY.md`, `USER.md`, `prompts/TODO.md`, and the `*.local.md`
         files link into the profile WHEN PRESENT there, replacing any
         template render at the same path.
+      * With a profile, one MERGE_SETTINGS action for
+        `<target>/.claude/settings.json` (session env for this install;
+        see `session_settings.py`).
 
     Every dest is checked against the sandbox (`plan_guards.py`) and no
     symlink may point at its own location.
@@ -291,6 +295,8 @@ def build_plan(
             target_root_resolved=target_root_resolved,
         )
 
+        extend([_plan_session_settings(target_root, target_root_resolved)])
+
     # Stable order: MKDIRs keep walk order (top-down materialization); every
     # other action sorts by basename so `plan.render()` diffs stay readable.
     mkdir_actions = [a for a in actions if a.kind == HydrationActionKind.MKDIR]
@@ -301,9 +307,24 @@ def build_plan(
     return HydrationPlan(actions=mkdir_actions + other_actions, context=dict(context))
 
 
+def _plan_session_settings(target_root: Path, target_root_resolved: Path) -> HydrationAction:
+    """The MERGE_SETTINGS action for `<target>/.claude/settings.json`."""
+    action = HydrationAction(
+        kind=HydrationActionKind.MERGE_SETTINGS,
+        source=None,
+        dest=target_root / SESSION_SETTINGS_RELPATH,
+        note="session env for this install (engine keys merged, others kept)",
+    )
+    _check_action_dest(action, target_root_resolved)
+    return action
+
+
 def _check_action_dest(action: HydrationAction, target_root_resolved: Path) -> None:
     """Run the guards that fit `action.kind` (see `plan_guards.py`)."""
-    follow_leaf = action.kind == HydrationActionKind.RENDER
+    follow_leaf = action.kind in (
+        HydrationActionKind.RENDER,
+        HydrationActionKind.MERGE_SETTINGS,
+    )
     assert_dest_inside_target(
         action.dest,
         target_root_resolved,

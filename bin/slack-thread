@@ -9,12 +9,14 @@
 # export are honored via the same $SLACK_KEYCHAIN_ACCOUNT lookup as slack-read.
 
 set -e
+. "$(dirname "$(readlink -f "$0")")/../lib/keychain_account.sh"
+SLACK_ACCOUNT="$(mineru_keychain_account slack-thread SLACK_KEYCHAIN_ACCOUNT)"
 
 CHANNEL="${1:?Usage: slack-thread <channel_id> <parent_ts> [limit]}"
 TS="${2:?Usage: slack-thread <channel_id> <parent_ts> [limit]}"
 LIMIT="${3:-100}"
 CACHE="${MINERU_HOME:-$HOME/.mineru}/cache/slack-users.json"
-TOKEN=$(security find-generic-password -a "${SLACK_KEYCHAIN_ACCOUNT:-mineru}" -s "${SLACK_KEYCHAIN_SERVICE:-slack-bot-token}" -w 2>/dev/null) || { echo "Error: Slack token not in Keychain" >&2; exit 1; }
+TOKEN=$(security find-generic-password -a "$SLACK_ACCOUNT" -s "${SLACK_KEYCHAIN_SERVICE:-slack-bot-token}" -w 2>/dev/null) || { echo "Error: Slack token not in Keychain" >&2; exit 1; }
 
 if [[ ! -f "$CACHE" ]]; then
   echo "Error: User cache not found at $CACHE" >&2

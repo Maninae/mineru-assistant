@@ -3,11 +3,13 @@
 # Usage: slack-read <channel_id> [limit]
 
 set -e
+. "$(dirname "$(readlink -f "$0")")/../lib/keychain_account.sh"
+SLACK_ACCOUNT="$(mineru_keychain_account slack-read SLACK_KEYCHAIN_ACCOUNT)"
 
 CHANNEL="${1:?Usage: slack-read <channel_id> [limit]}"
 LIMIT="${2:-10}"
 CACHE="${MINERU_HOME:-$HOME/.mineru}/cache/slack-users.json"
-TOKEN=$(security find-generic-password -a "${SLACK_KEYCHAIN_ACCOUNT:-mineru}" -s "${SLACK_KEYCHAIN_SERVICE:-slack-bot-token}" -w 2>/dev/null) || { echo "Error: Slack token not in Keychain" >&2; exit 1; }
+TOKEN=$(security find-generic-password -a "$SLACK_ACCOUNT" -s "${SLACK_KEYCHAIN_SERVICE:-slack-bot-token}" -w 2>/dev/null) || { echo "Error: Slack token not in Keychain" >&2; exit 1; }
 
 if [[ ! -f "$CACHE" ]]; then
   echo "Error: User cache not found at $CACHE" >&2

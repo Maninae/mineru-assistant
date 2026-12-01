@@ -2,7 +2,9 @@
 # Refresh the Slack user cache
 # Run periodically or when new members join
 
-TOKEN=$(security find-generic-password -a "${SLACK_KEYCHAIN_ACCOUNT:-mineru}" -s "${SLACK_KEYCHAIN_SERVICE:-slack-bot-token}" -w 2>/dev/null) || { echo "Error: Slack token not in Keychain" >&2; exit 1; }
+. "$(dirname "$(readlink -f "$0")")/../lib/keychain_account.sh"
+SLACK_ACCOUNT="$(mineru_keychain_account slack-refresh-users SLACK_KEYCHAIN_ACCOUNT)"
+TOKEN=$(security find-generic-password -a "$SLACK_ACCOUNT" -s "${SLACK_KEYCHAIN_SERVICE:-slack-bot-token}" -w 2>/dev/null) || { echo "Error: Slack token not in Keychain" >&2; exit 1; }
 CACHE="${MINERU_HOME:-$HOME/.mineru}/cache/slack-users.json"
 
 echo "Fetching Slack users..."

@@ -22,6 +22,7 @@ Per-dest shape, by planned action (checked for every action up front):
 | MKDIR   | create | error; force: replace with a real dir | error | no-op |
 | SYMLINK | create | no-op if same source, else replace | error; force: replace | error, even with force |
 | RENDER  | write | error, even with force | rewrite only if content differs | error, even with force |
+| MERGE_SETTINGS | write | error, even with force | merge engine keys, keep the rest; error if not a JSON object | error, even with force |
 
   * A real directory is never removed and a symlink at a render path is
     never written through (`O_NOFOLLOW`); the operator moves it aside.
@@ -49,6 +50,7 @@ from mineru_cli.install.plan_types import (
     HydrationPlan,
 )
 from mineru_cli.install.renderer import render_template
+from mineru_cli.install.session_settings import render_session_settings
 
 
 @dataclass
@@ -99,13 +101,18 @@ def apply_plan(
 
 
 def _render_all(plan: HydrationPlan) -> Dict[Path, str]:
-    """Render every RENDER action up front, so a template error writes nothing.
+    """Produce every written file's text up front, so an error writes nothing.
 
-    Raises `HydrationError` (unreadable template) or `ValueError` (bad
-    template, unknown variable) before the first filesystem mutation.
+    Covers RENDER (template) and MERGE_SETTINGS (settings merge) actions.
+    Raises `HydrationError` (unreadable template, unreadable or malformed
+    settings file) or `ValueError` (bad template, unknown variable) before
+    the first filesystem mutation.
     """
     rendered_by_dest: Dict[Path, str] = {}
     for action in plan.actions:
+        if action.kind == HydrationActionKind.MERGE_SETTINGS:
+            rendered_by_dest[action.dest] = produce_text_for_action(action, plan.context)
+            continue
         if action.kind != HydrationActionKind.RENDER:
             continue
         if action.source is None:
@@ -120,6 +127,26 @@ def _render_all(plan: HydrationPlan) -> Dict[Path, str]:
     return rendered_by_dest
 
 
+def produce_text_for_action(action: HydrationAction, context: Dict[str, Any]) -> str:
+    """The text a MERGE_SETTINGS action would write, reading the current file.
+
+    Read-only: a dry-run comparison tool can call it against a live root.
+    A symlink at the dest is never read through (preflight refuses it).
+    """
+    existing = None
+    if action.dest.is_file() and not action.dest.is_symlink():
+        try:
+            existing = action.dest.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise HydrationError(
+                f"could not read {action.dest} to merge session settings: {type(exc).__name__}"
+            ) from exc
+    try:
+        return render_session_settings(existing, context)
+    except ValueError as exc:
+        raise HydrationError(f"{action.dest}: {exc}") from exc
+
+
 def _apply_one(
     action: HydrationAction, rendered_by_dest: Dict[Path, str], report: ApplyReport
 ) -> None:
@@ -128,7 +155,7 @@ def _apply_one(
         _apply_mkdir(action.dest, report)
         return
     action.dest.parent.mkdir(parents=True, exist_ok=True)
-    if action.kind == HydrationActionKind.RENDER:
+    if action.kind in (HydrationActionKind.RENDER, HydrationActionKind.MERGE_SETTINGS):
         _write_rendered(action.dest, rendered_by_dest[action.dest], report)
         return
     if action.kind == HydrationActionKind.SYMLINK:

@@ -49,6 +49,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 # App modules ship with the workspace; keep imports at top per PYTHON_STYLE.md.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from lib.keychain_account import resolve_keychain_account   # noqa: E402
 import push_subscriptions   # noqa: E402
 import webpush_crypto   # noqa: E402
 
@@ -68,7 +70,7 @@ logger = logging.getLogger("push_send")
 # audit's Finding 10: without this env seam, every profile's Web Push
 # signed with the OWNER's VAPID key and pushed to the OWNER's subscribers.
 KEYCHAIN_SERVICE = "mineru-webpush-vapid-private"
-KEYCHAIN_ACCOUNT = os.environ.get("MINERU_KEYCHAIN_ACCOUNT", "mineru")
+KEYCHAIN_ACCOUNT = resolve_keychain_account("push_send")
 SECURITY_BINARY = "/usr/bin/security"
 KEYCHAIN_TIMEOUT_SECONDS = 5
 

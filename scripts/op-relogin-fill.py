@@ -42,8 +42,11 @@ import urllib.parse
 import urllib.request
 from typing import Dict, List, Optional, Set
 
+sys.path.insert(0, str(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
+from lib.keychain_account import resolve_keychain_account  # noqa: E402
+
 KEYCHAIN_SERVICE = os.environ.get("MINERU_OP_KEYCHAIN_SERVICE", "op-service-account-token")
-KEYCHAIN_ACCOUNT = os.environ.get("MINERU_KEYCHAIN_ACCOUNT", "mineru")
+KEYCHAIN_ACCOUNT = resolve_keychain_account("op-relogin-fill")
 # Absolute paths only — never a bare "op" resolved off the agent's PATH (which
 # includes user-writable dirs); a planted binary would receive the vault token.
 OP_BINARY_CANDIDATES = ["/opt/homebrew/bin/op", "/usr/local/bin/op"]

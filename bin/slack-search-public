@@ -10,6 +10,8 @@
 # error propagation as slack-thread / slack-channels.
 
 set -e
+. "$(dirname "$(readlink -f "$0")")/../lib/keychain_account.sh"
+SLACK_ACCOUNT="$(mineru_keychain_account slack-search-public SLACK_KEYCHAIN_ACCOUNT)"
 
 QUERY="${1:?Usage: slack-search-public <query> [--count N] [--sort timestamp|score]}"
 shift
@@ -36,7 +38,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 CACHE="${MINERU_HOME:-$HOME/.mineru}/cache/slack-users.json"
-TOKEN=$(security find-generic-password -a "${SLACK_KEYCHAIN_ACCOUNT:-mineru}" -s "${SLACK_KEYCHAIN_SERVICE:-slack-bot-token}" -w 2>/dev/null) || { echo "Error: Slack token not in Keychain" >&2; exit 1; }
+TOKEN=$(security find-generic-password -a "$SLACK_ACCOUNT" -s "${SLACK_KEYCHAIN_SERVICE:-slack-bot-token}" -w 2>/dev/null) || { echo "Error: Slack token not in Keychain" >&2; exit 1; }
 
 if [[ ! -f "$CACHE" ]]; then
   echo "Error: User cache not found at $CACHE" >&2

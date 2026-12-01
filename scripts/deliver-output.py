@@ -46,6 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lib.telegram_fmt import md_to_telegram_html
 from lib.tldr import TLDR_MAX_CHARS, extract_tldr_line, extract_title_and_tldr  # noqa: F401 — re-exported for callers/tests
 from lib.imessage_format import DEFAULT_IMESSAGE_FORMAT, format_for_imessage_by_name
+from lib.keychain_account import resolve_keychain_account
 
 TELEGRAM_MSG_LIMIT = 4096
 _MINERU_HOME = Path(os.environ.get("MINERU_HOME", str(Path.home() / ".mineru")))
@@ -110,7 +111,9 @@ def build_inject_pointer(label: str, brief_path: Path, content: str) -> str:
     return "\n".join(lines)
 
 
-_DEFAULT_KEYCHAIN_ACCOUNT = os.environ.get("MINERU_KEYCHAIN_ACCOUNT", "mineru")
+# Warns (instead of silently reading the default install's items) when the
+# env is missing under a non-default MINERU_HOME; see lib/keychain_account.py.
+_DEFAULT_KEYCHAIN_ACCOUNT = resolve_keychain_account("deliver-output")
 
 
 def keychain_get(

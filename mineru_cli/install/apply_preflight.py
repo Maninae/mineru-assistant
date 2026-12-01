@@ -130,7 +130,7 @@ def _refuse_dest_conflicts(plan: HydrationPlan, target_root: Path, *, force: boo
                 hard.append(f"{dest} (real dir where a symlink is planned)")
             elif not is_link:
                 forceable.append(f"{dest} (real file where a symlink is planned)")
-        elif action.kind == HydrationActionKind.RENDER:
+        elif action.kind in (HydrationActionKind.RENDER, HydrationActionKind.MERGE_SETTINGS):
             if is_link:
                 hard.append(f"{dest} (symlink where a rendered file is planned)")
             elif is_dir:

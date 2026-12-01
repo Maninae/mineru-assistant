@@ -32,11 +32,18 @@ import secrets
 import stat
 import string
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Dict, Optional, Tuple
+
+# `lib/` sits beside `app/` in the engine clone (same anchoring as feeds.py).
+_ENGINE_CLONE_ROOT = str(Path(__file__).resolve().parent.parent)
+if _ENGINE_CLONE_ROOT not in sys.path:
+    sys.path.insert(0, _ENGINE_CLONE_ROOT)
+from lib.keychain_account import resolve_keychain_account  # noqa: E402
 
 from config import (
     STATE_DIR,
@@ -57,7 +64,9 @@ logger = logging.getLogger(__name__)
 # point at its own Keychain items via PASSPHRASE_KEYCHAIN_{SERVICE,ACCOUNT}.
 # Still exactly ONE Keychain lookup — the env only renames it, never widens it.
 PASSPHRASE_KEYCHAIN_SERVICE = os.environ.get("PASSPHRASE_KEYCHAIN_SERVICE", "mineru-webapp-passphrase-hash")
-PASSPHRASE_KEYCHAIN_ACCOUNT = os.environ.get("PASSPHRASE_KEYCHAIN_ACCOUNT", "mineru")
+PASSPHRASE_KEYCHAIN_ACCOUNT = resolve_keychain_account(
+    "webapp passphrase gate", env_var="PASSPHRASE_KEYCHAIN_ACCOUNT"
+)
 SECURITY_BINARY = "/usr/bin/security"
 KEYCHAIN_READ_TIMEOUT_SECONDS = 5
 
