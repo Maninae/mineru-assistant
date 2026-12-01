@@ -26,15 +26,30 @@ MINERU_HOME = Path(os.environ.get("MINERU_HOME", str(Path.home() / ".mineru")))
 # `MINERU_BROWSER_PORT` lets tests bind a SEPARATE port so they never
 # collide with the live server on 9471. Never bind to 0.0.0.0; the server
 # listens on 127.0.0.1 only (see server.py::main).
-PORT = int(os.environ.get("MINERU_BROWSER_PORT", "9471"))
-PID_FILE = "/tmp/mineru-browser-server.pid"
+DEFAULT_PORT = 9471
+PORT = int(os.environ.get("MINERU_BROWSER_PORT", str(DEFAULT_PORT)))
 
-# Optional PID-file override for the same "tests never touch the live
-# server" story. The default keeps prod behavior exactly as-is; tests
-# opt in by setting the env var to a tmp path.
-_PID_FILE_OVERRIDE = os.environ.get("MINERU_BROWSER_PID_FILE")
-if _PID_FILE_OVERRIDE:
-    PID_FILE = _PID_FILE_OVERRIDE
+# One pid file per install (`MINERU_BROWSER_PID_FILE`, which every rendered
+# plist and the install's .claude/settings.json export; default under this
+# install's cache/). Servers started by an older engine wrote LEGACY_PID_FILE;
+# it is still honored on the default port so a running server is not
+# orphaned (see `pid_files_to_check`).
+LEGACY_PID_FILE = "/tmp/mineru-browser-server.pid"
+PID_FILE = os.environ.get("MINERU_BROWSER_PID_FILE") or str(
+    MINERU_HOME / "cache" / "browser-server.pid"
+)
+
+
+def pid_files_to_check() -> list:
+    """This install's pid file, plus the legacy /tmp one on the default port.
+
+    A pre-change server can only be on the default port, so an install on its
+    own port never reads (or removes) another install's legacy file.
+    """
+    files = [PID_FILE]
+    if PORT == DEFAULT_PORT and PID_FILE != LEGACY_PID_FILE:
+        files.append(LEGACY_PID_FILE)
+    return files
 LOG_DIR = MINERU_HOME / "logs" / "browser-server"
 HEADLESS = os.environ.get("MINERU_BROWSER_HEADLESS", "false").lower() in ("1", "true", "yes")
 CDP_ENDPOINT = os.environ.get("MINERU_BROWSER_CDP", "")  # e.g. "http://localhost:9222"

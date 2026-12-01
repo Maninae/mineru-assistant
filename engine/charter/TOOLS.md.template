@@ -62,7 +62,7 @@ Current grant status on this install: `TOOLS.local.md`.
 
 ## Browser Automation (`browser`)
 
-**Full path:** `{{MINERU_HOME}}/bin/browser` - single unified browser server, port 9471, auto-starts.
+**Full path:** `{{MINERU_HOME}}/bin/browser` - single unified browser server, port {{BROWSER_PORT}}, auto-starts.
 
 **Backend:** Uses **CloakBrowser** (source-patched stealth Chromium) by default - passes reCAPTCHA v3 and other anti-bot detection. Falls back to standard Playwright Chromium if the CloakBrowser binary is not installed.
 

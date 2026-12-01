@@ -180,7 +180,7 @@ High-level layout (run `ls {{MINERU_HOME}}/` for the full snapshot):
 - `memory/` - `daily/` session logs + structured subfolders (a per-user namespace folder plus people, projects, places, faith, social, travel, lifestyle, recipes, events, monthly, archive/).
 - `briefs_*/` - One output dir per recurring job.
 - Telegram daemon - lives in its own repo (see `TOOLS.md` -> Telegram); the workspace keeps only `landline.json`, the `launchd/` plists (rendered from `engine/launchd/`), and `bin/restart-daemon.sh`.
-- `browser/` - Playwright browser automation server (port 9471).
+- `browser/` - Playwright browser automation server (port {{BROWSER_PORT}}).
 - `scripts/` - Trigger scripts, delivery helper, firewall, memory tooling.
 - `bin/` - CLI tools symlinked to `{{USER_HOME}}/.local/bin` (msearch, gog-firewall, imsg-firewall, browser, and friends); also `restart-daemon.sh` and `imsg-named` (present but FORBIDDEN for reads - use `imsg-firewall`).
 - `lib/` - Shared Python modules.

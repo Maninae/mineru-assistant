@@ -14,7 +14,18 @@ only (Keychain service names, env prefixes).
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, Optional
+
+from mineru_cli.profile.runtime_ports import (
+    browser_pid_file_for,
+    browser_port_from_extras,
+    webapp_port_from_extras,
+)
+
+# Optional profile extras: an absolute directory Claude Code should use instead
+# of `~/.claude` for this install's daemon and scheduled jobs.
+CLAUDE_CONFIG_DIR_EXTRAS_KEY = "claude_config_dir"
 
 
 # Extras keys that map straight into the context under a different
@@ -107,6 +118,7 @@ def build_render_context(
     _fill_user_identity(context, profile, extras)
     _fill_filesystem(context, profile, extras, env)
     _fill_namespacing(context, profile, extras)
+    _fill_install_isolation(context, profile, extras)
     _fill_household(context, extras)
     _fill_connectors(context, connectors)
 
@@ -230,18 +242,65 @@ def _fill_namespacing(
 ) -> None:
     """System namespacing (spec §2.4). Secret NAMES only, never values.
 
-    `WEBAPP_PORT` lands here too: profile.extras `webapp_port` overrides
-    the default 5195 so a second profile on the same machine can bind
-    a different port instead of colliding on 5195. Step-5 audit,
-    Finding 8 (webapp templated port).
+    Ports (extras `webapp_port`, `browser_port`; defaults 5195 / 9471)
+    land here so a second install on the same machine binds its own
+    web app and browser server instead of the first install's.
+    `BROWSER_PID_FILE` is `<workspace>/cache/browser-server.pid`, one
+    per install.
     """
     context["LAUNCHD_PREFIX"] = profile.launchd_label_prefix
     context["KEYCHAIN_ACCOUNT"] = profile.keychain_account
     context["SECRETS_ENV_PREFIX"] = profile.secrets_env_prefix
     if "app_keychain_service" in extras:
         context["APP_KEYCHAIN_SERVICE"] = extras["app_keychain_service"]
-    webapp_port = extras.get("webapp_port", 5195)
-    context["WEBAPP_PORT"] = str(webapp_port)
+    context["WEBAPP_PORT"] = str(webapp_port_from_extras(extras))
+    context["BROWSER_PORT"] = str(browser_port_from_extras(extras))
+    context["BROWSER_PID_FILE"] = browser_pid_file_for(profile.workspace_absolute)
+
+
+def _fill_install_isolation(
+    context: Dict[str, Any], profile: Any, extras: Dict[str, Any]
+) -> None:
+    """Keys that pin a session to THIS install when several share one Mac.
+
+    - `PROFILE_NAME`: exported as `MINERU_PROFILE` in session settings.
+    - `GOG_ACCOUNT`: the profile's `google_account`, only when set; plists
+      and `bin/gog-firewall` pin gog to it.
+    - `CLAUDE_CONFIG_DIR` + `LANDLINE_CC_PROJECT_DIR`: only when extras
+      `claude_config_dir` is set (absolute path). The second key tells the
+      daemon where Claude Code keeps this root's transcripts under that
+      config dir (Landline otherwise assumes `~/.claude/projects/`).
+    """
+    name = getattr(profile, "name", None)
+    if name:
+        context["PROFILE_NAME"] = name
+    google_account = getattr(profile, "google_account", None)
+    if google_account:
+        context["GOG_ACCOUNT"] = google_account
+    config_dir_raw = extras.get(CLAUDE_CONFIG_DIR_EXTRAS_KEY)
+    if config_dir_raw in (None, ""):
+        return
+    config_dir = str(config_dir_raw)
+    if not Path(config_dir).is_absolute():
+        raise ValueError(
+            f"profile extras `{CLAUDE_CONFIG_DIR_EXTRAS_KEY}` must be an absolute "
+            f"path (Claude Code does no ~ expansion), got {config_dir!r}"
+        )
+    config_dir = config_dir.rstrip("/")
+    context["CLAUDE_CONFIG_DIR"] = config_dir
+    workspace_resolved = str(Path(str(profile.workspace_absolute)).resolve())
+    context["LANDLINE_CC_PROJECT_DIR"] = (
+        f"{config_dir}/projects/{encode_claude_project_dir_name(workspace_resolved)}"
+    )
+
+
+def encode_claude_project_dir_name(workspace: str) -> str:
+    """Claude Code's transcript-folder name for a working directory.
+
+    Mirrors Landline's `encode_cc_project_dir`: `/` and `.` both become `-`
+    (`/Users/a/.ws` -> `-Users-a--ws`).
+    """
+    return workspace.replace("/", "-").replace(".", "-")
 
 
 def _fill_household(context: Dict[str, Any], extras: Dict[str, Any]) -> None:

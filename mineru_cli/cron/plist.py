@@ -92,6 +92,7 @@ from mineru_cli.cron.model import (
     CRON_JOB_KIND_SCRIPT,
     CronJob,
 )
+from mineru_cli.profile.runtime_ports import browser_pid_file_for, browser_port_from_extras
 from mineru_cli.profile.schema import Profile
 from mineru_cli.verbs.custom import humanize_schedule
 
@@ -342,10 +343,11 @@ def _resolve_env(job: CronJob, profile: Profile) -> Dict[str, str]:
 
     The loader already applied `defaults.default_env` as a fallback when
     the per-job block was omitted, so we merge that in first. On TOP of
-    it we ALWAYS stamp three profile-scoped env keys — MINERU_HOME,
-    MINERU_KEYCHAIN_ACCOUNT, MINERU_INJECT_QUEUE_DIR — so every
-    trigger-script sees the RIGHT profile's workspace, Keychain, and
-    inject-queue regardless of the operator's per-job env block.
+    it we ALWAYS stamp the profile-scoped env keys (MINERU_HOME,
+    MINERU_KEYCHAIN_ACCOUNT, MINERU_INJECT_QUEUE_DIR, the browser port and
+    pid file, plus GOG_ACCOUNT / CLAUDE_CONFIG_DIR when the profile sets
+    them) so every trigger-script sees the RIGHT install regardless of the
+    operator's per-job env block.
 
     Step-5 audit, Findings 7 + 9 (Sep-4-2026): the earlier cron plists
     exported only PATH + HOME, so a non-owner profile's cron job would
@@ -361,6 +363,18 @@ def _resolve_env(job: CronJob, profile: Profile) -> Dict[str, str]:
     env["MINERU_HOME"] = workspace
     env["MINERU_KEYCHAIN_ACCOUNT"] = profile.keychain_account
     env["MINERU_INJECT_QUEUE_DIR"] = f"{workspace}/cache/inject-queue"
+    # Same per-install keys the engine's plist templates carry, so a job made
+    # with `mineru cron` drives THIS install's browser, Google account, and
+    # (when the profile sets one) Claude Code config dir.
+    extras = getattr(profile, "extras", {}) or {}
+    env["MINERU_BROWSER_PORT"] = str(browser_port_from_extras(extras))
+    env["MINERU_BROWSER_PID_FILE"] = browser_pid_file_for(workspace)
+    google_account = getattr(profile, "google_account", None)
+    if google_account:
+        env["GOG_ACCOUNT"] = google_account
+    claude_config_dir = extras.get("claude_config_dir")
+    if claude_config_dir:
+        env["CLAUDE_CONFIG_DIR"] = str(claude_config_dir).rstrip("/")
     return env
 
 

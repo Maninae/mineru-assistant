@@ -132,7 +132,7 @@ Per-profile isolation: nothing instance-specific is hardcoded. Env vars (set by 
 | `MINERU_SERVE_HOSTNAMES` | empty | Comma-separated extra `tailscale serve` names (bare and `name:port`) |
 | `MINERU_FEEDS_FILE` | `$MINERU_HOME/config/feeds.json` | Sidebar feed list (example: `engine/config/feeds.example.json`) |
 | `MINERU_LAUNCHD_JOBS_FILE` | `$MINERU_HOME/config/launchd-jobs.json` | Pulse job registry (example: `engine/config/launchd-jobs.example.json`) |
-| `LAUNCHD_LABEL_PREFIX` | `com.mineru.` | launchd label namespace Pulse discovers and strips |
+| `LAUNCHD_LABEL_PREFIX` | `com.mineru.` | launchd label namespace Pulse discovers and strips; the webapp plist exports `<prefix>.` so a second install's Pulse shows only its own jobs |
 | `PASSPHRASE_KEYCHAIN_{SERVICE,ACCOUNT}` | `mineru-webapp-passphrase-hash` / `mineru` | Passphrase-gate Keychain item |
 
 One-time migration for an install that predates the state-dir move (stop the server first):
@@ -162,7 +162,7 @@ The startup log lists the port and every allowlisted read root.
 Run once per install (port = `MINERU_WEBAPP_PORT`):
 
 ```bash
-tailscale serve --bg --https=443 http://127.0.0.1:5195
+tailscale serve --bg --https=443 http://127.0.0.1:$MINERU_WEBAPP_PORT
 ```
 
 The server's own launchd plist is rendered from `engine/launchd/` at install time (see `mineru cron install`).

@@ -37,13 +37,21 @@
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <string>{{MINERU_HOME}}/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
         <key>MINERU_HOME</key>
         <string>{{MINERU_HOME}}</string>
         <key>MINERU_KEYCHAIN_ACCOUNT</key>
         <string>{{KEYCHAIN_ACCOUNT}}</string>
         <key>MINERU_INJECT_QUEUE_DIR</key>
         <string>{{MINERU_INJECT_QUEUE_DIR}}</string>
+        <key>MINERU_BROWSER_PORT</key>
+        <string>{{BROWSER_PORT}}</string>
+        <key>MINERU_BROWSER_PID_FILE</key>
+        <string>{{BROWSER_PID_FILE}}</string>{{#if GOG_ACCOUNT}}
+        <key>GOG_ACCOUNT</key>
+        <string>{{GOG_ACCOUNT}}</string>{{/if}}{{#if CLAUDE_CONFIG_DIR}}
+        <key>CLAUDE_CONFIG_DIR</key>
+        <string>{{CLAUDE_CONFIG_DIR}}</string>{{/if}}
     </dict>
 </dict>
 </plist>

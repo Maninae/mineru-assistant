@@ -1,6 +1,6 @@
 # {{PERSONA_NAME}} web app — go-live checklist
 
-The app is built, security-hardened (two adversarial review rounds), and committed. It is NOT yet running persistently or exposed on the tailnet — those steps are below, gated on {{USER_NAME}}. Serving target: `https://{{TAILSCALE_HOSTNAME}}` → `127.0.0.1:5195`.
+The app is built, security-hardened (two adversarial review rounds), and committed. It is NOT yet running persistently or exposed on the tailnet — those steps are below, gated on {{USER_NAME}}. Serving target: `https://{{TAILSCALE_HOSTNAME}}` → `127.0.0.1:{{WEBAPP_PORT}}`.
 
 ## Decision to make first: household access (A or B — the gate is BUILT)
 
@@ -27,13 +27,13 @@ Gate internals: random bearer token (HttpOnly/Secure/SameSite=Strict cookie), OW
    cp {{MINERU_HOME}}/app/deploy/{{LAUNCHD_PREFIX}}.webapp.plist {{USER_HOME}}/Library/LaunchAgents/
    launchctl bootstrap gui/$(id -u) {{USER_HOME}}/Library/LaunchAgents/{{LAUNCHD_PREFIX}}.webapp.plist
    launchctl enable gui/$(id -u)/{{LAUNCHD_PREFIX}}.webapp
-   curl -sI http://127.0.0.1:5195/ | head -1   # expect HTTP/1.0 200 OK
+   curl -sI http://127.0.0.1:{{WEBAPP_PORT}}/ | head -1   # expect HTTP/1.0 200 OK
    ```
 
 3. **({{PERSONA_NAME}})** Advertise the service to the local port:
    ```
    TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
-   "$TS" serve --service=svc:{{PERSONA_NAME_LOWER}} --bg --https=443 http://127.0.0.1:5195
+   "$TS" serve --service=svc:{{PERSONA_NAME_LOWER}} --bg --https=443 http://127.0.0.1:{{WEBAPP_PORT}}
    "$TS" serve status   # confirm svc:{{PERSONA_NAME_LOWER}} handler present
    ```
 

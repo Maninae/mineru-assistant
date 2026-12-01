@@ -39,6 +39,10 @@
         <string>mineru</string>
         <key>MINERU_INJECT_QUEUE_DIR</key>
         <string>/Users/example/.mineru/cache/inject-queue</string>
+        <key>MINERU_BROWSER_PORT</key>
+        <string>9471</string>
+        <key>MINERU_BROWSER_PID_FILE</key>
+        <string>/Users/example/.mineru/cache/browser-server.pid</string>
     </dict>
 </dict>
 </plist>

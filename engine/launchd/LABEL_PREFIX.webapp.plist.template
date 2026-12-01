@@ -74,6 +74,13 @@
         <string>{{KEYCHAIN_ACCOUNT}}</string>
         <key>WEBPUSH_KEYCHAIN_SERVICE</key>
         <string>{{KEYCHAIN_ACCOUNT}}-webpush-vapid-private</string>
+        <!-- Pulse lists and restarts THIS install's jobs, and probes THIS install's browser. -->
+        <key>LAUNCHD_LABEL_PREFIX</key>
+        <string>{{LAUNCHD_PREFIX}}.</string>
+        <key>MINERU_BROWSER_PORT</key>
+        <string>{{BROWSER_PORT}}</string>
+        <key>MINERU_BROWSER_PID_FILE</key>
+        <string>{{BROWSER_PID_FILE}}</string>
     </dict>
 </dict>
 </plist>

@@ -18,7 +18,22 @@ set -euo pipefail
 
 export LANDLINE_WORKSPACE="${LANDLINE_WORKSPACE:-${MINERU_HOME:-$HOME/.mineru}}"
 export LANDLINE_REPO="${LANDLINE_REPO:-$HOME/Developer/claude-landline}"
-export LANDLINE_LABEL="${LANDLINE_LABEL:-${LAUNCHD_LABEL_PREFIX:-com.mineru.}telegram-daemon}"
+# Label prefix: LAUNCHD_LABEL_PREFIX (with trailing dot) wins, then
+# MINERU_LAUNCHD_PREFIX (no dot), then the framework default. Both are
+# exported by the daemon plist and the install's .claude/settings.json, so
+# a second install restarts ITS daemon, never the first install's.
+if [ -n "${LAUNCHD_LABEL_PREFIX:-}" ]; then
+  _label_prefix="$LAUNCHD_LABEL_PREFIX"
+elif [ -n "${MINERU_LAUNCHD_PREFIX:-}" ]; then
+  _label_prefix="${MINERU_LAUNCHD_PREFIX}."
+else
+  _label_prefix="com.mineru."
+  _default_home="$HOME/.mineru"
+  if [ -n "${MINERU_HOME:-}" ] && [ "${MINERU_HOME%/}" != "$_default_home" ]; then
+    echo "warning: restart-daemon.sh: no LAUNCHD_LABEL_PREFIX / MINERU_LAUNCHD_PREFIX set while MINERU_HOME=$MINERU_HOME; falling back to com.mineru. (the default install's daemon)" >&2
+  fi
+fi
+export LANDLINE_LABEL="${LANDLINE_LABEL:-${_label_prefix}telegram-daemon}"
 export LANDLINE_PLIST="${LANDLINE_PLIST:-$HOME/Library/LaunchAgents/${LANDLINE_LABEL}.plist}"
 
 exec "$LANDLINE_REPO/deploy/restart.sh" "$@"

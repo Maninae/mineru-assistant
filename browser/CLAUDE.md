@@ -97,8 +97,8 @@ python3 -c "import py_compile, glob; [py_compile.compile(f, doraise=True) for f 
 | Python | `/usr/bin/python3` (system Python 3.9+) |
 | Entrypoint (direct) | `python3 $MINERU_HOME/browser/server.py` |
 | Entrypoint (normal) | `bin/browser <action>=<value>...` — auto-starts the server if not running |
-| HTTP | `127.0.0.1:9471` (localhost only) |
-| PID file | `/tmp/mineru-browser-server.pid` |
+| HTTP | `127.0.0.1:$MINERU_BROWSER_PORT` (default 9471; localhost only) |
+| PID file | `$MINERU_BROWSER_PID_FILE` (default `$MINERU_HOME/cache/browser-server.pid`). On the default port the legacy `/tmp/mineru-browser-server.pid` is also honored so a server started by an older engine is not orphaned. |
 | Logs | `$MINERU_HOME/logs/browser-server/server.log` (rotating handler not configured — plain `FileHandler`) |
 | CLI stdout/stderr | `$MINERU_HOME/logs/browser-server/stdout.log`, `stderr.log` |
 | Persistent profile | `$MINERU_HOME/cache/cloakbrowser-profile/` (mode 700) |
@@ -167,7 +167,7 @@ Single `threading.Lock` on `BrowserManager._lock`. Every public method acquires 
 | `status` | Liveness check |
 | `shutdown` | Full teardown |
 
-**Implication:** HTTP requests serialize through one browser. This is intentional — Playwright/CDP are not thread-safe per-context, and tab interleaving would create unpredictable focus/keyboard state. If you need parallelism (e.g. a second profile on the same Mac running its own isolated browser), export `MINERU_BROWSER_PORT` + `MINERU_BROWSER_PID_FILE` (and a per-profile `MINERU_HOME`, which drives `PERSISTENT_PROFILE`) for that profile's session. `bin/browser` reads the same env, so the CLI client and the server land on the same port + pid file, and the primary profile's server on `9471` keeps running untouched.
+**Implication:** HTTP requests serialize through one browser. This is intentional — Playwright/CDP are not thread-safe per-context, and tab interleaving would create unpredictable focus/keyboard state. A second install on the same Mac gets its own server: its profile's `browser_port` is rendered into every plist and its `.claude/settings.json` as `MINERU_BROWSER_PORT` + `MINERU_BROWSER_PID_FILE`, and its `MINERU_HOME` drives `PERSISTENT_PROFILE`. `bin/browser` reads the same env, so client and server agree, and the first install's server keeps running untouched (see `docs/second-install.md`).
 
 `responsebody` holds the lock during its entire timeout — this can block other requests for up to `timeout_ms` (default 10s). Keep that timeout tight when calling it.
 
@@ -220,7 +220,7 @@ Worked example: adding `act_drag` (drag from one ref to another).
 | Server won't start | `$MINERU_HOME/logs/browser-server/stderr.log` (uncaught import errors land here) |
 | Action returns 500 | `$MINERU_HOME/logs/browser-server/server.log` — `BrowserHandler.do_POST` logs full tracebacks via `logger.error` |
 | Browser visible behavior | `MINERU_BROWSER_HEADLESS=false bin/browser action=open targetUrl="..."` — pops the window |
-| Server already running but stale | `cat /tmp/mineru-browser-server.pid; bin/browser action=stop; trash /tmp/mineru-browser-server.pid` |
+| Server already running but stale | `cat "$MINERU_BROWSER_PID_FILE"; bin/browser action=stop` (the CLI removes a pid file whose process is gone; legacy `/tmp/mineru-browser-server.pid` on the default port too) |
 | CloakBrowser missing | Logs `"Starting standard Chromium (CloakBrowser not available)"` — check `~/.cloakbrowser/chromium-145.0.7632.109.2/Chromium.app/Contents/MacOS/Chromium` exists |
 | Refs say "Unknown ref" | DOM changed — call `snapshot` again. Refs are invalidated on `navigate` and never persist across snapshots. |
 | CDP tree empty | `build_snapshot` falls back to ARIA snapshot (no refs). Log line: `"CDP accessibility tree failed: ..."`. Usually means the page isn't fully loaded — `wait` first. |

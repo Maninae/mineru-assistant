@@ -150,6 +150,7 @@ from browser.config import (  # noqa: F401  (re-exported for compatibility)
     TABS_SNAPSHOT_PATH,
     USE_CLOAK,
     logger,
+    pid_files_to_check,
 )
 from browser.playwright_owner_thread import PlaywrightOwnerThread, runs_on_owner_thread
 from browser.tab_event_bus import TabEventBus
@@ -1580,6 +1581,7 @@ def _shutdown_server() -> None:
 
 
 def _write_pid() -> None:
+    os.makedirs(os.path.dirname(PID_FILE) or ".", exist_ok=True)
     with open(PID_FILE, "w") as f:
         f.write(str(os.getpid()))
 
@@ -1601,17 +1603,23 @@ def _signal_handler(signum: int, frame: Any) -> None:
 def main() -> None:
     global _server
 
-    # Check if already running
-    if os.path.exists(PID_FILE):
+    # Check if already running (this install's pid file, plus the legacy /tmp
+    # one on the default port so a server started by an older engine counts).
+    for pid_path in pid_files_to_check():
+        if not os.path.exists(pid_path):
+            continue
         try:
-            with open(PID_FILE) as f:
+            with open(pid_path) as f:
                 old_pid = int(f.read().strip())
             os.kill(old_pid, 0)  # Check if process exists
             logger.error("Server already running (PID %d). Use 'browser stop' first.", old_pid)
             sys.exit(1)
         except (OSError, ValueError):
             # Process not running, stale PID file
-            _remove_pid()
+            try:
+                os.remove(pid_path)
+            except OSError:
+                pass
 
     signal.signal(signal.SIGTERM, _signal_handler)
     signal.signal(signal.SIGINT, _signal_handler)

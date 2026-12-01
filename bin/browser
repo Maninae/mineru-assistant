@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-browser — CLI wrapper for Mineru Browser Automation Server (port 9471).
+browser — CLI wrapper for Mineru Browser Automation Server (default port 9471).
 
 Accepts OpenClaw-style key=value arguments or a single JSON argument.
 
@@ -34,6 +34,8 @@ The server auto-starts if not running (waits up to 10s for /health).
 Environment variables:
     MINERU_BROWSER_HEADLESS=false   Show the browser window (default: true/headless)
     MINERU_BROWSER_CDP=http://localhost:9222   Attach to existing Chrome via CDP
+    MINERU_BROWSER_PORT=9471        This install's server port (set per install by its plists)
+    MINERU_BROWSER_PID_FILE=...     Default $MINERU_HOME/cache/browser-server.pid
 """
 
 import json
@@ -57,10 +59,19 @@ from urllib.request import Request, urlopen
 # server on 9471. This closes the last cross-profile browser collision
 # documented in browser/CLAUDE.md ("would require unique PORT + PID_FILE +
 # PERSISTENT_PROFILE").
-_SERVER_PORT = int(os.environ.get("MINERU_BROWSER_PORT", "9471"))
+#
+# The pid file defaults to `$MINERU_HOME/cache/browser-server.pid` (one per
+# install). LEGACY_PID_FILE is where servers started before that change wrote
+# theirs; it is still consulted on the default port so an already-running
+# server is never orphaned (see `_pid_files_to_check`).
+DEFAULT_SERVER_PORT = 9471
+LEGACY_PID_FILE = "/tmp/mineru-browser-server.pid"
+_SERVER_PORT = int(os.environ.get("MINERU_BROWSER_PORT", str(DEFAULT_SERVER_PORT)))
 SERVER_URL = "http://127.0.0.1:%d" % _SERVER_PORT
-PID_FILE = os.environ.get(
-    "MINERU_BROWSER_PID_FILE", "/tmp/mineru-browser-server.pid"
+PID_FILE = os.environ.get("MINERU_BROWSER_PID_FILE") or os.path.join(
+    os.environ.get("MINERU_HOME") or os.path.expanduser("~/.mineru"),
+    "cache",
+    "browser-server.pid",
 )
 SERVER_SCRIPT = os.path.join(
     os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
@@ -173,17 +184,38 @@ def _check_health():
     return _health(timeout=3, return_error=False)
 
 
+def _pid_files_to_check():
+    # type: () -> list
+    """This install's pid file, plus the legacy /tmp one on the default port.
+
+    A server started by an older engine wrote /tmp/mineru-browser-server.pid
+    and can only be listening on the default port, so a second install on its
+    own port never looks at (or cleans up) the first install's file.
+    """
+    files = [PID_FILE]
+    if _SERVER_PORT == DEFAULT_SERVER_PORT and PID_FILE != LEGACY_PID_FILE:
+        files.append(LEGACY_PID_FILE)
+    return files
+
+
+def _read_live_pid(path):
+    # type: (str) -> Optional[int]
+    """The pid in `path` if that process is alive, else None."""
+    try:
+        with open(path) as f:
+            pid = int(f.read().strip())
+        os.kill(pid, 0)  # check if process exists
+        return pid
+    except (OSError, ValueError):
+        return None
+
+
 def _server_running():
     # type: () -> bool
     """Check if the server process is alive (via PID file + port check)."""
-    if os.path.exists(PID_FILE):
-        try:
-            with open(PID_FILE) as f:
-                pid = int(f.read().strip())
-            os.kill(pid, 0)  # check if process exists
+    for path in _pid_files_to_check():
+        if _read_live_pid(path) is not None:
             return True
-        except (OSError, ValueError):
-            pass
     # Also try health endpoint directly (PID file might be missing)
     return _check_health() is not None
 
@@ -287,15 +319,11 @@ def _ensure_server():
 
     sys.stderr.write("Browser server not running, starting...\n")
 
-    # Clean stale PID file
-    if os.path.exists(PID_FILE):
-        try:
-            with open(PID_FILE) as f:
-                pid = int(f.read().strip())
-            os.kill(pid, 0)
-        except (OSError, ValueError):
+    # Clean stale PID files (a live pid is left alone)
+    for path in _pid_files_to_check():
+        if os.path.exists(path) and _read_live_pid(path) is None:
             try:
-                os.remove(PID_FILE)
+                os.remove(path)
             except OSError:
                 pass
 
