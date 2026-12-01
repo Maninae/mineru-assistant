@@ -117,6 +117,15 @@ def is_neutral(label: str) -> bool:
     return bool(spec and spec.get("kind") == SignalKind.NEUTRAL)
 
 
+def has_signal_spec(label: str) -> bool:
+    """True when the job registry says where this job's sign of life is.
+
+    A job with no entry cannot be judged, which is different from a job
+    that failed; callers show it as "scheduled".
+    """
+    return bool(JOB_SIGNAL_TABLE.get(label))
+
+
 def cadence_seconds(plist: Dict) -> Optional[int]:
     """Approximate expected max seconds between runs.
 

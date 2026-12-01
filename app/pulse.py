@@ -28,6 +28,7 @@ from config import LAUNCHD_LABEL_PREFIX, MINERU_HOME
 from pulse_freshness import (
     cadence_seconds,
     classify_status,
+    has_signal_spec,
     is_neutral,
     signal_timestamp,
 )
@@ -78,8 +79,8 @@ def build_job_row(plist_path: Path, plist: Dict) -> Dict:
     JOB_SIGNAL_TABLE), not the plist's stdout/stderr log file — log
     rotation freezes those mtimes for weeks even while the job runs fine.
     Log mtime is retained as a secondary display field only.
-    Jobs marked neutral in the table are surfaced as status "scheduled"
-    so the UI shows them without a red dot.
+    Jobs marked neutral in the table, and jobs with no table entry at all,
+    are surfaced as status "scheduled" so the UI shows them without a red dot.
 
     Emits humanized fields the frontend groups by:
       - `display_name`: the friendly title ("Morning Briefing").
@@ -93,7 +94,9 @@ def build_job_row(plist_path: Path, plist: Dict) -> Dict:
     schedule_human = humanize_schedule(plist)
     last_output_ts = signal_timestamp(label)
     last_log_ts = log_mtime(plist)
-    if is_neutral(label):
+    # No registry entry means "cannot judge", not "failed": a newly added job
+    # must not show red until someone registers its freshness signal.
+    if is_neutral(label) or not has_signal_spec(label):
         status = "scheduled"
     else:
         status = classify_status(cadence_seconds(plist), last_output_ts)

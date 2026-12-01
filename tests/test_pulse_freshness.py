@@ -177,6 +177,13 @@ class NeutralAndScheduledClassificationTest(unittest.TestCase):
     def test_unknown_label_is_not_neutral(self):
         self.assertFalse(pulse_freshness.is_neutral("com.some.unknown-job"))
 
+    def test_unregistered_job_shows_scheduled_not_failed(self):
+        import pulse
+        plist = {"Label": "com.some.unknown-job", "StartInterval": 3600}
+        self.assertFalse(pulse_freshness.has_signal_spec("com.some.unknown-job"))
+        row = pulse.build_job_row(Path("/nonexistent/com.some.unknown-job.plist"), plist)
+        self.assertEqual(row["status"], "scheduled")
+
 
 class SignalTimestampTest(unittest.TestCase):
     """`signal_timestamp` picks up mtimes from the real artifact location."""
