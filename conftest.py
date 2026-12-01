@@ -58,3 +58,17 @@ def _default_active_profile(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("MINERU_HOME", raising=False)
     monkeypatch.delenv("MINERU_KEYCHAIN_ACCOUNT", raising=False)
     monkeypatch.delenv("MINERU_INJECT_QUEUE_DIR", raising=False)
+    # Per-install session keys an install's .claude/settings.json exports; a
+    # suite run from inside an install root would otherwise inherit them.
+    for session_var in (
+        "MINERU_BROWSER_PORT",
+        "MINERU_BROWSER_PID_FILE",
+        "GOG_ACCOUNT",
+        "LAUNCHD_LABEL_PREFIX",
+        "MINERU_LAUNCHD_PREFIX",
+        "CLAUDE_CONFIG_DIR",
+    ):
+        monkeypatch.delenv(session_var, raising=False)
+    # `profile init`'s machine census must never read the real ~/.mineru or
+    # ~/Library/LaunchAgents from a test: point it at a folder that does not exist.
+    monkeypatch.setenv("MINERU_MACHINE_CENSUS_HOME", str(_REPO_ROOT / "tests" / "fixtures" / "no-census-home"))

@@ -37,6 +37,8 @@ from typing import Any, Callable, Dict, List, Optional
 from unittest.mock import patch
 
 import pytest
+
+from lib.keychain_account import resolve_keychain_account
 import typer
 from typer.testing import CliRunner
 
@@ -700,7 +702,7 @@ def test_deliver_output_script_default_account_honors_env(
     # (imports Path, etc.), so this narrow check is cleaner.
     repo = Path(__file__).resolve().parent.parent
     src = (repo / "scripts" / "deliver-output.py").read_text(encoding="utf-8")
-    ns: Dict[str, Any] = {"os": os}
+    ns: Dict[str, Any] = {"os": os, "resolve_keychain_account": resolve_keychain_account}
     for line in src.splitlines():
         if line.startswith("_DEFAULT_KEYCHAIN_ACCOUNT"):
             exec(line, ns)  # noqa: S102 — narrow, script-owned line
@@ -894,7 +896,8 @@ def test_bin_browser_reads_env_for_server_url_and_pid_file() -> None:
             os.environ.update(orig_env)
 
         expected_port = int(env_port) if env_port is not None else 9471
-        expected_pid = env_pid or "/tmp/mineru-browser-server.pid"
+        # Default: one pid file per install, under its cache/ (MINERU_HOME unset here).
+        expected_pid = env_pid or os.path.expanduser("~/.mineru/cache/browser-server.pid")
         assert namespace["SERVER_URL"] == f"http://127.0.0.1:{expected_port}"
         assert namespace["PID_FILE"] == expected_pid
 

@@ -24,6 +24,17 @@ graph LR
 - **No hardcoded paths**: every per-host value resolves from `MINERU_HOME` (default `~/.mineru`); each connector reads its own `MINERU_*` variables next to the code it configures.
 - **Starter jobs**: the recurring jobs under `engine/recurring/` are a generalizable set you keep, drop, or fork, not a fixed cron.
 
+## Several installs on one Mac
+
+Two installs under one macOS user each get their own root, and the install renders everything that names a root, an account, a label, or a port from that root's profile:
+
+- `profile init` in an empty root makes the profile own it (`runtime_root: shared`), picks free `webapp_port` / `browser_port` values by scanning the other installs (`mineru_cli/profile/machine_census.py`), writes starter template extras and the daemon's `landline.json`, and links `<root>/engine`.
+- Every launchd plist exports the install's browser port and pid file, puts `<root>/bin` first on `PATH`, and (when configured) `GOG_ACCOUNT` and `CLAUDE_CONFIG_DIR`; the daemon and web app also export the label prefix.
+- `<root>/.claude/settings.json` (action kind `MERGE_SETTINGS`, `mineru_cli/install/session_settings.py`) gives interactive and headless sessions the same identity; engine keys are merged in, nothing else is touched.
+- Scripts that still default to the `mineru` Keychain account warn when `MINERU_HOME` names another root (`lib/keychain_account.py`, `lib/keychain_account.sh`).
+
+What stays shared (Messages, the login Keychain, the gog token store, TCC grants) and the step-by-step setup: [docs/second-install.md](docs/second-install.md).
+
 The install verb was called `hydrate` before 2026-09-16; the old name still works as a hidden alias for about 90 days.
 
 ## Layout

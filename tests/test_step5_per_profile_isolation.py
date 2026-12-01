@@ -33,6 +33,8 @@ from unittest.mock import patch
 
 import pytest
 
+from lib.keychain_account import resolve_keychain_account
+
 from mineru_cli.cron import get_job, load_cron_config, render_plist
 from mineru_cli.install import build_render_context
 from mineru_cli.profile import Profile, load_active_profile
@@ -681,7 +683,7 @@ def test_push_send_reads_keychain_account_from_env(
     # module (its top-level imports pull `cryptography`, which we
     # avoid to keep the test fast + hermetic).
     src = (REPO_ROOT / "scripts" / "push_send.py").read_text(encoding="utf-8")
-    ns: Dict[str, Any] = {"os": os}
+    ns: Dict[str, Any] = {"os": os, "resolve_keychain_account": resolve_keychain_account}
     for line in src.splitlines():
         if line.startswith("KEYCHAIN_ACCOUNT ="):
             exec(line, ns)  # noqa: S102 — narrow, script-owned line
@@ -695,7 +697,7 @@ def test_push_send_keychain_account_defaults_to_mineru(
     """Absent env → `KEYCHAIN_ACCOUNT` falls back to `"mineru"` (framework namespace)."""
     monkeypatch.delenv("MINERU_KEYCHAIN_ACCOUNT", raising=False)
     src = (REPO_ROOT / "scripts" / "push_send.py").read_text(encoding="utf-8")
-    ns: Dict[str, Any] = {"os": os}
+    ns: Dict[str, Any] = {"os": os, "resolve_keychain_account": resolve_keychain_account}
     for line in src.splitlines():
         if line.startswith("KEYCHAIN_ACCOUNT ="):
             exec(line, ns)  # noqa: S102
