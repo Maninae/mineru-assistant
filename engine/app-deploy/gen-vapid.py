@@ -18,7 +18,8 @@ This proves the Keychain round-trip works and the two halves belong together
 before the crypto pipeline ever depends on them.
 
 Storage:
-  Private:  Keychain (service from $WEBPUSH_KEYCHAIN_SERVICE, account from $WEBPUSH_KEYCHAIN_ACCOUNT).
+  Private:  Keychain: account $WEBPUSH_KEYCHAIN_ACCOUNT, else $MINERU_KEYCHAIN_ACCOUNT;
+            service $WEBPUSH_KEYCHAIN_SERVICE, else `<account>-webpush-vapid-private`.
             Value is the DER-encoded PKCS8 private key, base64-encoded (so the
             `security` CLI, which wants a text-shaped `-w` value, is happy).
   Public:   $MINERU_APP_STATE_DIR/vapid-public.txt (default $MINERU_HOME/app-state), mode 0644 (public info, safe to serve).
@@ -39,11 +40,22 @@ from pathlib import Path
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-
-KEYCHAIN_SERVICE = os.environ.get(
-    "WEBPUSH_KEYCHAIN_SERVICE", "mineru-webpush-vapid-private"
+# `lib/` sits at the engine checkout root (this file is <checkout>/engine/app-deploy/).
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+from lib.keychain_account import (  # noqa: E402
+    KeychainAccountUnresolved,
+    require_keychain_account,
+    webpush_vapid_service,
 )
-KEYCHAIN_ACCOUNT = os.environ.get("WEBPUSH_KEYCHAIN_ACCOUNT", "mineru")
+
+
+# This writes a Keychain item, so an unresolvable account refuses instead of
+# overwriting the default install's key (lib/keychain_account.py).
+try:
+    KEYCHAIN_ACCOUNT = require_keychain_account("gen-vapid", env_var="WEBPUSH_KEYCHAIN_ACCOUNT")
+except KeychainAccountUnresolved as unresolved:
+    sys.exit(f"error: {unresolved}")
+KEYCHAIN_SERVICE = os.environ.get("WEBPUSH_KEYCHAIN_SERVICE") or webpush_vapid_service(KEYCHAIN_ACCOUNT)
 SECURITY_BINARY = "/usr/bin/security"
 KEYCHAIN_TIMEOUT_SECONDS = 5
 

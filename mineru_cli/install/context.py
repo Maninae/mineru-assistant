@@ -14,18 +14,23 @@ only (Keychain service names, env prefixes).
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from mineru_cli.profile.runtime_ports import (
     browser_pid_file_for,
     browser_port_from_extras,
+    claude_config_dir_from_extras,
     webapp_port_from_extras,
 )
 
-# Optional profile extras: an absolute directory Claude Code should use instead
-# of `~/.claude` for this install's daemon and scheduled jobs.
-CLAUDE_CONFIG_DIR_EXTRAS_KEY = "claude_config_dir"
+# Claude Code's transcript-folder rule (sessions docs, "Where transcripts are
+# stored"): every non-alphanumeric becomes `-`; names over 200 characters are
+# truncated and get an undocumented hash, which we refuse rather than guess.
+_NON_ALNUM_RE = re.compile(r"[^A-Za-z0-9]")
+CLAUDE_PROJECT_DIR_NAME_MAX = 200
+CLAUDE_HOME_DIRNAME = ".claude"
 
 
 # Extras keys that map straight into the context under a different
@@ -235,6 +240,14 @@ def _fill_filesystem(
     for extras_key, ctx_key in _FILESYSTEM_EXTRAS_MAP:
         if extras_key in extras:
             context[ctx_key] = extras[extras_key]
+    # Unset `user_claude_home`: the install's Claude config dir when the
+    # profile sets one, else `<home>/.claude`.
+    if "USER_CLAUDE_HOME" not in context:
+        config_dir = claude_config_dir_from_extras(extras)
+        if config_dir is not None:
+            context["USER_CLAUDE_HOME"] = config_dir
+        elif home:
+            context["USER_CLAUDE_HOME"] = f"{home}/{CLAUDE_HOME_DIRNAME}"
 
 
 def _fill_namespacing(
@@ -277,16 +290,9 @@ def _fill_install_isolation(
     google_account = getattr(profile, "google_account", None)
     if google_account:
         context["GOG_ACCOUNT"] = google_account
-    config_dir_raw = extras.get(CLAUDE_CONFIG_DIR_EXTRAS_KEY)
-    if config_dir_raw in (None, ""):
+    config_dir = claude_config_dir_from_extras(extras)
+    if config_dir is None:
         return
-    config_dir = str(config_dir_raw)
-    if not Path(config_dir).is_absolute():
-        raise ValueError(
-            f"profile extras `{CLAUDE_CONFIG_DIR_EXTRAS_KEY}` must be an absolute "
-            f"path (Claude Code does no ~ expansion), got {config_dir!r}"
-        )
-    config_dir = config_dir.rstrip("/")
     context["CLAUDE_CONFIG_DIR"] = config_dir
     workspace_resolved = str(Path(str(profile.workspace_absolute)).resolve())
     context["LANDLINE_CC_PROJECT_DIR"] = (
@@ -297,10 +303,22 @@ def _fill_install_isolation(
 def encode_claude_project_dir_name(workspace: str) -> str:
     """Claude Code's transcript-folder name for a working directory.
 
-    Mirrors Landline's `encode_cc_project_dir`: `/` and `.` both become `-`
-    (`/Users/a/.ws` -> `-Users-a--ws`).
+    Every non-alphanumeric character becomes `-` (`/Users/a/.ws_2` ->
+    `-Users-a--ws-2`). Landline's own `encode_cc_project_dir` only replaces
+    `/` and `.`, which is why the daemon plist passes this value explicitly.
+
+    Raises:
+        ValueError: the name would exceed 200 characters (Claude Code then
+            appends a hash whose scheme is not documented).
     """
-    return workspace.replace("/", "-").replace(".", "-")
+    name = _NON_ALNUM_RE.sub("-", workspace)
+    if len(name) > CLAUDE_PROJECT_DIR_NAME_MAX:
+        raise ValueError(
+            f"install root {workspace!r} is too long for Claude Code's transcript "
+            f"folder name ({len(name)} > {CLAUDE_PROJECT_DIR_NAME_MAX} characters) "
+            "with claude_config_dir set; use a shorter root path"
+        )
+    return name
 
 
 def _fill_household(context: Dict[str, Any], extras: Dict[str, Any]) -> None:

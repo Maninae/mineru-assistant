@@ -43,10 +43,14 @@ import urllib.request
 from typing import Dict, List, Optional, Set
 
 sys.path.insert(0, str(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
-from lib.keychain_account import resolve_keychain_account  # noqa: E402
+from lib.keychain_account import KeychainAccountUnresolved, require_keychain_account  # noqa: E402
 
 KEYCHAIN_SERVICE = os.environ.get("MINERU_OP_KEYCHAIN_SERVICE", "op-service-account-token")
-KEYCHAIN_ACCOUNT = resolve_keychain_account("op-relogin-fill")
+# Fails closed: never read another install's service-account token.
+try:
+    KEYCHAIN_ACCOUNT = require_keychain_account("op-relogin-fill")
+except KeychainAccountUnresolved as unresolved:
+    sys.exit(f"error: {unresolved}")
 # Absolute paths only — never a bare "op" resolved off the agent's PATH (which
 # includes user-writable dirs); a planted binary would receive the vault token.
 OP_BINARY_CANDIDATES = ["/opt/homebrew/bin/op", "/usr/local/bin/op"]

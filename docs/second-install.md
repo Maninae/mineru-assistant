@@ -36,7 +36,7 @@ Run these in a terminal, with the engine checkout's `mineru` (e.g. `<engine-chec
 
 2. Edit `$MINERU_HOME/profiles/two/connectors.yaml` (replace every `REPLACE_ME__*`) and the starter extras in `profile.yaml`. Optional keys:
    - `google_account: someone@example.com` pins every `gog-firewall` call (see below);
-   - `claude_config_dir: /Users/<you>/.claude-two` gives this install its own Claude Code config (see below).
+   - `claude_config_dir: /Users/<you>/.claude-two` (rarely needed) gives this install its own Claude Code config; see below.
 
    Then re-render: `mineru profile install --target "$MINERU_HOME" --apply`.
 
@@ -48,7 +48,7 @@ Run these in a terminal, with the engine checkout's `mineru` (e.g. `<engine-chec
    mineru access sync --profile two --apply
    ```
 
-   `-w` with no value prompts for it. `access sync` writes the Telegram allowlist (`telegram-allowed-chat-ids`). The web app's passphrase and Web Push slots are `two-webapp-passphrase-hash` / `two-webpush-vapid-private` (`app-deploy/` has the helpers).
+   `-w` with no value prompts for it. `access sync` writes the Telegram allowlist (`telegram-allowed-chat-ids`). The web app's two slots follow one rule, `<account>-webapp-passphrase-hash` and `<account>-webpush-vapid-private` under `<account>`; `app-deploy/set-passphrase.sh` and `gen-vapid.py` write them for this install when run from its root.
 
 4. Google (optional): `gog auth add someone@example.com` once, by the human. The token store is shared, so after this step BOTH installs need their account pinned (the first install too, if it uses gog).
 
@@ -74,13 +74,16 @@ Run these in a terminal, with the engine checkout's `mineru` (e.g. `<engine-chec
 
 - `.claude/settings.json` is merged, not overwritten: the engine sets its own `env` keys and never removes anything else. Claude Code applies a project file's `env` once the folder is trusted, so accept the trust prompt on the first interactive `claude` run in the root.
 - Interactive sessions keep the shell's `PATH`, so a bare `msearch` may resolve to the first install's `~/.local/bin` link. The charter files call tools by full path (`<root>/bin/...`); do the same by hand.
-- A script started with no `MINERU_KEYCHAIN_ACCOUNT` while `MINERU_HOME` names a non-default root warns on stderr before falling back to `mineru`.
+- A process started with no `MINERU_KEYCHAIN_ACCOUNT` while `MINERU_HOME` names a non-default root: delivery and Slack warn on stderr and fall back to `mineru`; the 1Password relogin fill, the web app passphrase gate, and `gen-vapid.py` refuse to run.
+- `.claude/settings.json` keys the engine owns are removed when the profile stops producing them (e.g. `GOG_ACCOUNT` after `google_account` is dropped).
 
-## Claude Code config (`claude_config_dir`)
+## Claude Code config (`claude_config_dir`, optional, off by default)
 
-Without it, both installs share `~/.claude`: the same login, global instructions, and personal skills. With it:
+The default is to share `~/.claude` between installs: one login, the same global instructions and personal skills. Skills meant for only one install go in that install's own `<root>/.claude/skills/`, which Claude Code loads as project skills for sessions started in that root. With `claude_config_dir` unset nothing about it is rendered.
 
-- the daemon and every job plist export `CLAUDE_CONFIG_DIR`, and the daemon also gets `LANDLINE_CC_PROJECT_DIR` (where its transcripts live under that dir);
+Set it only when an install must have its own Claude Code login or global settings. Then:
+
+- the daemon and every job plist export `CLAUDE_CONFIG_DIR`, and the daemon also gets `LANDLINE_CC_PROJECT_DIR` (where its transcripts live under that dir, named by Claude Code's rule: every non-alphanumeric in the root path becomes `-`; a root whose name would exceed 200 characters is refused);
 - the root's `.claude/settings.json` gains `claudeMdExcludes: ["<home>/.claude/**"]`, so the parent-folder walk from the root cannot load the first user's `~/.claude/CLAUDE.md` or rules;
 - interactive sessions must be launched with it set: `CLAUDE_CONFIG_DIR="/Users/<you>/.claude-two" claude` (an alias works). Project settings cannot set it.
 - Log in once inside that config: run `claude` with the variable set and complete `/login`. Claude Code's own docs cover where credentials are stored for a non-default config dir.
@@ -93,7 +96,7 @@ Without it, both installs share `~/.claude`: the same login, global instructions
 | Login Keychain | One keychain; installs are separated by account name only. |
 | `gog` token store | Every authorized Google account is visible to both; pin with `google_account`. |
 | TCC grants (Full Disk Access, Automation, Screen Recording) | Granted per binary, so both installs share them. |
-| Claude Code login | Shared unless `claude_config_dir` is set. |
+| Claude Code login, global instructions, personal skills | Shared by default (intended); per-install skills go in `<root>/.claude/skills/`. Separate only with `claude_config_dir`. |
 | `~/.local/bin` links | Point at whichever install created them. |
 
 ## Verify isolation afterwards

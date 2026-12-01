@@ -49,13 +49,13 @@ from mineru_cli.install.plan_post_walk import (
     plan_user_data_dirs,
     plan_wholesale_code_dirs,
 )
-from mineru_cli.install.session_settings import SESSION_SETTINGS_RELPATH
 from mineru_cli.install.plan_types import (  # noqa: F401 (re-exports)
     HydrationAction,
     HydrationActionKind,
     HydrationError,
     HydrationPlan,
 )
+from mineru_cli.install.session_settings import SESSION_SETTINGS_RELPATH
 
 
 class TemplateOverrides:
@@ -308,7 +308,22 @@ def build_plan(
 
 
 def _plan_session_settings(target_root: Path, target_root_resolved: Path) -> HydrationAction:
-    """The MERGE_SETTINGS action for `<target>/.claude/settings.json`."""
+    """The MERGE_SETTINGS action for `<target>/.claude/settings.json`.
+
+    Raises:
+        HydrationError: `<target>/.claude` is a symlink resolving outside the
+            target (named plainly; the generic containment error would only
+            show the settings file's resolved path).
+    """
+    claude_dir = target_root / Path(SESSION_SETTINGS_RELPATH).parent
+    if claude_dir.is_symlink():
+        resolved = claude_dir.resolve()
+        if not (resolved == target_root_resolved or resolved.is_relative_to(target_root_resolved)):
+            raise HydrationError(
+                f"{claude_dir}: .claude is a symlink to {resolved}, outside the install "
+                f"root {target_root_resolved}; the install will not write session "
+                "settings through it. Replace the link with a real directory."
+            )
     action = HydrationAction(
         kind=HydrationActionKind.MERGE_SETTINGS,
         source=None,

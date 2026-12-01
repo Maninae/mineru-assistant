@@ -20,6 +20,26 @@ KEYCHAIN_ACCOUNT_ENV_VAR = "MINERU_KEYCHAIN_ACCOUNT"
 MINERU_HOME_ENV_VAR = "MINERU_HOME"
 DEFAULT_ROOT_DIRNAME = ".mineru"
 
+# One naming rule for the web app's two Keychain slots, shared by the web app
+# plist, set-passphrase.sh, gen-vapid.py, push_send.py and unlock_gate.py.
+# With the default account these are the names every existing install uses.
+WEBPUSH_VAPID_SERVICE_SUFFIX = "-webpush-vapid-private"
+WEBAPP_PASSPHRASE_SERVICE_SUFFIX = "-webapp-passphrase-hash"
+
+
+class KeychainAccountUnresolved(RuntimeError):
+    """No Keychain account in the env while MINERU_HOME names a non-default root."""
+
+
+def webpush_vapid_service(account: str) -> str:
+    """Keychain service holding the Web Push VAPID private key for `account`."""
+    return account + WEBPUSH_VAPID_SERVICE_SUFFIX
+
+
+def webapp_passphrase_service(account: str) -> str:
+    """Keychain service holding the web app passphrase hash for `account`."""
+    return account + WEBAPP_PASSPHRASE_SERVICE_SUFFIX
+
 logger = logging.getLogger(__name__)
 
 
@@ -70,5 +90,35 @@ def resolve_keychain_account(
             env.get(MINERU_HOME_ENV_VAR),
             DEFAULT_KEYCHAIN_ACCOUNT,
             env_var,
+        )
+    return DEFAULT_KEYCHAIN_ACCOUNT
+
+
+def require_keychain_account(
+    consumer: str,
+    env_var: str = KEYCHAIN_ACCOUNT_ENV_VAR,
+    environ: Optional[Mapping[str, str]] = None,
+) -> str:
+    """Like `resolve_keychain_account`, but refuse instead of guessing.
+
+    For consumers where reading the default install's item is worse than
+    stopping (the 1Password relogin fill, the web app passphrase gate,
+    writing a VAPID key). Falls back to `"mineru"` only when `MINERU_HOME` is
+    unset or the default root.
+
+    Raises:
+        KeychainAccountUnresolved: env unset under a non-default root.
+    """
+    env = os.environ if environ is None else environ
+    value = env.get(env_var) or env.get(KEYCHAIN_ACCOUNT_ENV_VAR)
+    if value:
+        return value
+    if is_non_default_install(env):
+        raise KeychainAccountUnresolved(
+            "%s: %s (or %s) is unset while MINERU_HOME=%s is not the default "
+            "install; refusing to fall back to the default install's Keychain "
+            "account %r. Start it from its install's plist or root, or export "
+            "the variable."
+            % (consumer, env_var, KEYCHAIN_ACCOUNT_ENV_VAR, env.get(MINERU_HOME_ENV_VAR), DEFAULT_KEYCHAIN_ACCOUNT)
         )
     return DEFAULT_KEYCHAIN_ACCOUNT

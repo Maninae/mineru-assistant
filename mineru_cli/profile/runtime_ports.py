@@ -12,7 +12,7 @@ Chromium, and two web apps cannot bind one port.
 """
 
 from pathlib import Path
-from typing import Any, Mapping, Union
+from typing import Any, Mapping, Optional, Union
 
 DEFAULT_WEBAPP_PORT = 5195
 DEFAULT_BROWSER_PORT = 9471
@@ -28,6 +28,10 @@ MAX_PORT = 65535
 # Relative to the install root. One per install, so two browser servers never
 # fight over a shared /tmp file.
 BROWSER_PID_FILE_RELPATH = "cache/browser-server.pid"
+
+# Optional extras: an absolute directory Claude Code uses instead of `~/.claude`
+# for this install's daemon and scheduled jobs. Off by default.
+CLAUDE_CONFIG_DIR_EXTRAS_KEY = "claude_config_dir"
 
 
 def coerce_port(value: Any, *, field_name: str) -> int:
@@ -67,3 +71,21 @@ def browser_port_from_extras(extras: Mapping[str, Any]) -> int:
 def browser_pid_file_for(workspace: Union[str, Path]) -> str:
     """The browser-server pid file path for an install rooted at `workspace`."""
     return f"{str(workspace).rstrip('/')}/{BROWSER_PID_FILE_RELPATH}"
+
+
+def claude_config_dir_from_extras(extras: Mapping[str, Any]) -> Optional[str]:
+    """The profile's `claude_config_dir` (trailing `/` stripped), or None when unset.
+
+    Raises:
+        ValueError: a relative path (Claude Code does no `~` expansion).
+    """
+    raw = extras.get(CLAUDE_CONFIG_DIR_EXTRAS_KEY)
+    if raw in (None, ""):
+        return None
+    value = str(raw)
+    if not Path(value).is_absolute():
+        raise ValueError(
+            f"profile extras `{CLAUDE_CONFIG_DIR_EXTRAS_KEY}` must be an absolute "
+            f"path (Claude Code does no ~ expansion), got {value!r}"
+        )
+    return value.rstrip("/")

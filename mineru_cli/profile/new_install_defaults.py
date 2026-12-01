@@ -20,7 +20,6 @@ STARTER_USER_PRONOUNS = "they/them/their"
 STARTER_PERSONA_KIND = "AI assistant"
 STARTER_PERSONA_EMOJI = "✨"  # sparkles; any single emoji works
 DEV_ROOT_DIRNAME = "Developer"
-CLAUDE_HOME_DIRNAME = ".claude"
 
 
 def starter_template_extras(owner_display_name: str, home: Optional[Path] = None) -> Dict[str, Any]:
@@ -35,6 +34,8 @@ def starter_template_extras(owner_display_name: str, home: Optional[Path] = None
     - `user_dev_root` is where the daemon plist looks for the Landline repo
       (`<user_dev_root>/claude-landline`); `<home>/Developer` is the
       engine's own default for that checkout.
+    - `user_claude_home` is left out on purpose: the render context derives
+      it (`claude_config_dir` when set, else `<home>/.claude`).
     """
     home_dir = home if home is not None else Path.home()
     return {
@@ -42,7 +43,6 @@ def starter_template_extras(owner_display_name: str, home: Optional[Path] = None
         "user_pronouns": STARTER_USER_PRONOUNS,
         "user_location": "",
         "user_dev_root": str(home_dir / DEV_ROOT_DIRNAME),
-        "user_claude_home": str(home_dir / CLAUDE_HOME_DIRNAME),
         "persona_emoji": STARTER_PERSONA_EMOJI,
         "persona_origin": "",
         "persona_kind": STARTER_PERSONA_KIND,

@@ -92,7 +92,11 @@ from mineru_cli.cron.model import (
     CRON_JOB_KIND_SCRIPT,
     CronJob,
 )
-from mineru_cli.profile.runtime_ports import browser_pid_file_for, browser_port_from_extras
+from mineru_cli.profile.runtime_ports import (
+    browser_pid_file_for,
+    browser_port_from_extras,
+    claude_config_dir_from_extras,
+)
 from mineru_cli.profile.schema import Profile
 from mineru_cli.verbs.custom import humanize_schedule
 
@@ -372,9 +376,9 @@ def _resolve_env(job: CronJob, profile: Profile) -> Dict[str, str]:
     google_account = getattr(profile, "google_account", None)
     if google_account:
         env["GOG_ACCOUNT"] = google_account
-    claude_config_dir = extras.get("claude_config_dir")
-    if claude_config_dir:
-        env["CLAUDE_CONFIG_DIR"] = str(claude_config_dir).rstrip("/")
+    claude_config_dir = claude_config_dir_from_extras(extras)
+    if claude_config_dir is not None:
+        env["CLAUDE_CONFIG_DIR"] = claude_config_dir
     return env
 
 

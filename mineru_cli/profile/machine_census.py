@@ -86,7 +86,7 @@ def take_machine_census(this_root: Path, home: Optional[Path] = None) -> Machine
     candidate_roots: List[Path] = [scan_home / DEFAULT_ROOT_DIRNAME, this_root]
     for plist_env in _launch_agent_envs(scan_home / LAUNCH_AGENTS_RELPATH):
         root = plist_env.get("MINERU_HOME")
-        if root:
+        if isinstance(root, str) and root:
             candidate_roots.append(Path(root))
         for key in PLIST_PORT_ENV_KEYS:
             port = _port_or_none(plist_env.get(key), key)
@@ -95,7 +95,10 @@ def take_machine_census(this_root: Path, home: Optional[Path] = None) -> Machine
 
     seen: Set[Path] = set()
     for root in candidate_roots:
-        resolved = root.expanduser().resolve()
+        try:
+            resolved = root.expanduser().resolve()
+        except (OSError, RuntimeError):
+            continue
         if resolved in seen or not (resolved / "profiles").is_dir():
             continue
         seen.add(resolved)
@@ -167,7 +170,7 @@ def _launch_agent_envs(launch_agents_dir: Path) -> List[dict]:
         try:
             with open(plist_path, "rb") as handle:
                 payload = plistlib.load(handle)
-        except (OSError, plistlib.InvalidFileException, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 (best-effort: any unreadable plist, e.g. truncated XML, is skipped)
             logger.debug("census: skipping unreadable plist %s (%s)", plist_path, exc)
             continue
         env = payload.get("EnvironmentVariables") if isinstance(payload, dict) else None

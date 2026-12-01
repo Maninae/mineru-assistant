@@ -16,8 +16,10 @@ What the engine owns in the file (everything else is left alone):
     from loading through the parent-directory walk).
 
 Merge rules (`merge_session_settings`):
-  - Engine keys are set to the current values; no existing key is ever
-    removed, so an operator's own `env` entries and other settings survive.
+  - Engine-owned keys (`ENGINE_OWNED_ENV_KEYS`, and the `<home>/.claude/**`
+    exclude) are set to the current render, and removed when the render no
+    longer produces them (e.g. `GOG_ACCOUNT` after `google_account` is
+    dropped). Every other key, `env` entry, and exclude is left alone.
   - Exclude entries are unioned in order.
   - An unparseable file or a non-object top level raises `ValueError`; the
     install never overwrites a file it cannot read.
@@ -32,11 +34,26 @@ Docs facts this relies on (Claude Code settings / env-vars pages):
 """
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 SESSION_SETTINGS_RELPATH = ".claude/settings.json"
 CLAUDE_MD_EXCLUDES_KEY = "claudeMdExcludes"
 ENV_KEY = "env"
+
+
+# The `env` keys the engine writes; anything else in the block is the operator's.
+_ENV_CONTEXT_PAIRS = (
+    ("MINERU_HOME", "MINERU_HOME"),
+    ("MINERU_PROFILE", "PROFILE_NAME"),
+    ("MINERU_KEYCHAIN_ACCOUNT", "KEYCHAIN_ACCOUNT"),
+    ("MINERU_INJECT_QUEUE_DIR", "MINERU_INJECT_QUEUE_DIR"),
+    ("MINERU_BROWSER_PORT", "BROWSER_PORT"),
+    ("MINERU_BROWSER_PID_FILE", "BROWSER_PID_FILE"),
+    ("MINERU_LAUNCHD_PREFIX", "LAUNCHD_PREFIX"),
+    ("GOG_ACCOUNT", "GOG_ACCOUNT"),
+)
+LABEL_PREFIX_ENV_KEY = "LAUNCHD_LABEL_PREFIX"
+ENGINE_OWNED_ENV_KEYS = tuple(name for name, _ in _ENV_CONTEXT_PAIRS) + (LABEL_PREFIX_ENV_KEY,)
 
 
 def build_session_env(context: Dict[str, Any]) -> Dict[str, str]:
@@ -45,25 +62,15 @@ def build_session_env(context: Dict[str, Any]) -> Dict[str, str]:
     Keys whose context value is absent are left out (an install rendered from
     a hand-built context without, say, `PROFILE_NAME` simply omits it).
     """
-    pairs = (
-        ("MINERU_HOME", "MINERU_HOME"),
-        ("MINERU_PROFILE", "PROFILE_NAME"),
-        ("MINERU_KEYCHAIN_ACCOUNT", "KEYCHAIN_ACCOUNT"),
-        ("MINERU_INJECT_QUEUE_DIR", "MINERU_INJECT_QUEUE_DIR"),
-        ("MINERU_BROWSER_PORT", "BROWSER_PORT"),
-        ("MINERU_BROWSER_PID_FILE", "BROWSER_PID_FILE"),
-        ("MINERU_LAUNCHD_PREFIX", "LAUNCHD_PREFIX"),
-        ("GOG_ACCOUNT", "GOG_ACCOUNT"),
-    )
     env: Dict[str, str] = {}
-    for env_name, context_key in pairs:
+    for env_name, context_key in _ENV_CONTEXT_PAIRS:
         value = context.get(context_key)
         if value is None or value == "":
             continue
         env[env_name] = str(value)
     if "LAUNCHD_PREFIX" in context:
         # app/config.py and bin/restart-daemon.sh expect the trailing dot.
-        env["LAUNCHD_LABEL_PREFIX"] = f"{context['LAUNCHD_PREFIX']}."
+        env[LABEL_PREFIX_ENV_KEY] = f"{context['LAUNCHD_PREFIX']}."
     return env
 
 
@@ -74,7 +81,14 @@ def build_claude_md_excludes(context: Dict[str, Any]) -> List[str]:
     from `USER_HOME`. Without `claude_config_dir` the install relies on the
     default `~/.claude` on purpose and nothing is excluded.
     """
-    if not context.get("CLAUDE_CONFIG_DIR") or not context.get("USER_HOME"):
+    if not context.get("CLAUDE_CONFIG_DIR"):
+        return []
+    return engine_owned_excludes(context)
+
+
+def engine_owned_excludes(context: Dict[str, Any]) -> List[str]:
+    """Exclude globs the engine may have written for this home folder."""
+    if not context.get("USER_HOME"):
         return []
     home = str(context["USER_HOME"]).rstrip("/")
     return [f"{home}/.claude/**"]
@@ -84,6 +98,8 @@ def merge_session_settings(
     existing_text: Optional[str],
     env: Dict[str, str],
     claude_md_excludes: List[str],
+    owned_env_keys: Tuple[str, ...] = ENGINE_OWNED_ENV_KEYS,
+    owned_excludes: Sequence[str] = (),
 ) -> str:
     """Return the settings file text with the engine's keys merged in.
 
@@ -91,6 +107,10 @@ def merge_session_settings(
         existing_text: current file contents, or None when absent.
         env: engine-owned `env` entries (set, never removed).
         claude_md_excludes: globs to union into `claudeMdExcludes`.
+        owned_env_keys: `env` keys the engine owns; one absent from `env` is
+            removed from the file.
+        owned_excludes: exclude globs the engine owns; one absent from
+            `claude_md_excludes` is removed from the file.
     Returns:
         The new file text (2-space JSON plus trailing newline), or
         `existing_text` unchanged when the merge changes nothing.
@@ -115,22 +135,34 @@ def merge_session_settings(
     current_env = settings.get(ENV_KEY, {})
     if not isinstance(current_env, dict):
         raise ValueError(f"{SESSION_SETTINGS_RELPATH}: `{ENV_KEY}` must be an object")
-    merged_env = dict(current_env)
+    merged_env = {
+        key: value
+        for key, value in current_env.items()
+        if key not in owned_env_keys or key in env
+    }
     merged_env.update(env)
     if merged_env or ENV_KEY in settings:
         settings[ENV_KEY] = merged_env
 
-    if claude_md_excludes:
+    if claude_md_excludes or CLAUDE_MD_EXCLUDES_KEY in settings:
         current_excludes = settings.get(CLAUDE_MD_EXCLUDES_KEY, [])
         if not isinstance(current_excludes, list):
             raise ValueError(
                 f"{SESSION_SETTINGS_RELPATH}: `{CLAUDE_MD_EXCLUDES_KEY}` must be a list"
             )
-        merged_excludes = list(current_excludes)
+        merged_excludes = [
+            pattern
+            for pattern in current_excludes
+            if pattern not in owned_excludes or pattern in claude_md_excludes
+        ]
         for pattern in claude_md_excludes:
             if pattern not in merged_excludes:
                 merged_excludes.append(pattern)
-        settings[CLAUDE_MD_EXCLUDES_KEY] = merged_excludes
+        if merged_excludes or not current_excludes:
+            settings[CLAUDE_MD_EXCLUDES_KEY] = merged_excludes
+        else:
+            # The engine's own entry was the last one: drop the key it created.
+            settings.pop(CLAUDE_MD_EXCLUDES_KEY, None)
 
     if existing_text is not None and settings == original:
         return existing_text
@@ -143,4 +175,5 @@ def render_session_settings(existing_text: Optional[str], context: Dict[str, Any
         existing_text,
         build_session_env(context),
         build_claude_md_excludes(context),
+        owned_excludes=engine_owned_excludes(context),
     )

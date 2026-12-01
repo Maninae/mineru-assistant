@@ -10,7 +10,7 @@ The tailnet may include other household devices. The app serves finances/health/
   ```
   bash {{MINERU_HOME}}/app/deploy/set-passphrase.sh
   ```
-  It prompts (hidden) for a passphrase, stores only its SHA-256 in the Keychain, and prints the restart step. After that the app shows a lock screen; unlock once per device (persists 7 days). Revert to A anytime: `security delete-generic-password -a mineru -s mineru-webapp-passphrase-hash` + restart.
+  It prompts (hidden) for a passphrase, stores only its SHA-256 in the Keychain, and prints the restart step. After that the app shows a lock screen; unlock once per device (persists 7 days). Revert to A anytime: `security delete-generic-password -a {{KEYCHAIN_ACCOUNT}} -s {{KEYCHAIN_ACCOUNT}}-webapp-passphrase-hash` + restart.
 
 Gate internals: random bearer token (HttpOnly/Secure/SameSite=Strict cookie), OWASP-style brute-force lockout, constant-time compare, fail-closed. Audited twice — no bypass. Everything else below is mechanical.
 

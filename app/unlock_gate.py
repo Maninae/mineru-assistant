@@ -1,7 +1,9 @@
 """Passphrase gate for the Mineru web app (defense-in-depth over tailnet).
 
-The gate is ON iff macOS Keychain holds a `mineru-webapp-passphrase-hash`
-entry (account `mineru`). Absent → gate OFF, byte-identical to today's open-
+The gate is ON iff macOS Keychain holds the install's passphrase hash:
+service `<account>-webapp-passphrase-hash` under `<account>` (the
+PASSPHRASE_KEYCHAIN_* env, else MINERU_KEYCHAIN_ACCOUNT, else `mineru` on the
+default root; a non-default root with neither refuses to start). Absent → gate OFF, byte-identical to today's open-
 on-tailnet behavior (option A). Present → every request outside a small
 exempt set requires a valid `mineru_unlock` bearer-token cookie.
 
@@ -43,7 +45,11 @@ from typing import Dict, Optional, Tuple
 _ENGINE_CLONE_ROOT = str(Path(__file__).resolve().parent.parent)
 if _ENGINE_CLONE_ROOT not in sys.path:
     sys.path.insert(0, _ENGINE_CLONE_ROOT)
-from lib.keychain_account import resolve_keychain_account  # noqa: E402
+from lib.keychain_account import (  # noqa: E402
+    KeychainAccountUnresolved,
+    require_keychain_account,
+    webapp_passphrase_service,
+)
 
 from config import (
     STATE_DIR,
@@ -63,10 +69,17 @@ logger = logging.getLogger(__name__)
 # Service/account default to the framework namespace; a downstream install can
 # point at its own Keychain items via PASSPHRASE_KEYCHAIN_{SERVICE,ACCOUNT}.
 # Still exactly ONE Keychain lookup — the env only renames it, never widens it.
-PASSPHRASE_KEYCHAIN_SERVICE = os.environ.get("PASSPHRASE_KEYCHAIN_SERVICE", "mineru-webapp-passphrase-hash")
-PASSPHRASE_KEYCHAIN_ACCOUNT = resolve_keychain_account(
-    "webapp passphrase gate", env_var="PASSPHRASE_KEYCHAIN_ACCOUNT"
-)
+# Fails closed: under a non-default MINERU_HOME with no account in the env, the
+# web app refuses to start rather than gate on the default install's hash.
+try:
+    PASSPHRASE_KEYCHAIN_ACCOUNT = require_keychain_account(
+        "webapp passphrase gate", env_var="PASSPHRASE_KEYCHAIN_ACCOUNT"
+    )
+except KeychainAccountUnresolved as unresolved:
+    raise SystemExit(f"error: {unresolved}") from None
+PASSPHRASE_KEYCHAIN_SERVICE = os.environ.get(
+    "PASSPHRASE_KEYCHAIN_SERVICE"
+) or webapp_passphrase_service(PASSPHRASE_KEYCHAIN_ACCOUNT)
 SECURITY_BINARY = "/usr/bin/security"
 KEYCHAIN_READ_TIMEOUT_SECONDS = 5
 

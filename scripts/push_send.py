@@ -50,7 +50,7 @@ from typing import Any, Dict, List, Optional, Tuple
 # App modules ship with the workspace; keep imports at top per PYTHON_STYLE.md.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from lib.keychain_account import resolve_keychain_account   # noqa: E402
+from lib.keychain_account import resolve_keychain_account, webpush_vapid_service   # noqa: E402
 import push_subscriptions   # noqa: E402
 import webpush_crypto   # noqa: E402
 
@@ -63,14 +63,12 @@ logger = logging.getLogger("push_send")
 
 # --- Keychain wiring (must match gen-vapid.py exactly) -----------------------
 
-# Keychain service name is the WebPush VAPID slot. On a multi-tenant Mac
-# the SLOT name is the same across profiles; the per-profile isolation
-# happens on the ACCOUNT axis, which reads from `MINERU_KEYCHAIN_ACCOUNT`
-# (default `"mineru"` for the framework namespace). Fix for the step-5
-# audit's Finding 10: without this env seam, every profile's Web Push
-# signed with the OWNER's VAPID key and pushed to the OWNER's subscribers.
-KEYCHAIN_SERVICE = "mineru-webpush-vapid-private"
-KEYCHAIN_ACCOUNT = resolve_keychain_account("push_send")
+# The VAPID slot is `<account>-webpush-vapid-private` under `<account>`
+# (lib/keychain_account.py), the same names the web app plist exports as
+# WEBPUSH_KEYCHAIN_{ACCOUNT,SERVICE}; those env vars win when set. Each
+# install therefore signs with its OWN key and pushes to its OWN subscribers.
+KEYCHAIN_ACCOUNT = os.environ.get("WEBPUSH_KEYCHAIN_ACCOUNT") or resolve_keychain_account("push_send")
+KEYCHAIN_SERVICE = os.environ.get("WEBPUSH_KEYCHAIN_SERVICE") or webpush_vapid_service(KEYCHAIN_ACCOUNT)
 SECURITY_BINARY = "/usr/bin/security"
 KEYCHAIN_TIMEOUT_SECONDS = 5
 

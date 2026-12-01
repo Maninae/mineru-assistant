@@ -22,8 +22,8 @@
 
 set -euo pipefail
 
-SERVICE="${PASSPHRASE_KEYCHAIN_SERVICE:-mineru-webapp-passphrase-hash}"
-ACCOUNT="${PASSPHRASE_KEYCHAIN_ACCOUNT:-mineru}"
+SERVICE="${PASSPHRASE_KEYCHAIN_SERVICE:-{{KEYCHAIN_ACCOUNT}}-webapp-passphrase-hash}"
+ACCOUNT="${PASSPHRASE_KEYCHAIN_ACCOUNT:-{{KEYCHAIN_ACCOUNT}}}"
 
 if [[ ! -t 0 ]] || [[ ! -t 1 ]]; then
     echo "error: set-passphrase.sh needs an interactive terminal (stdin/stdout must be a TTY)" >&2
