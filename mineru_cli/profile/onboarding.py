@@ -55,6 +55,7 @@ Design invariants (must-hold):
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import secrets
@@ -90,6 +91,15 @@ from mineru_cli.profile.loader import (
     current_symlink_path,
     default_profiles_base_dir,
     default_workspace_root,
+)
+from mineru_cli.profile.machine_census import (
+    pick_install_ports,
+    port_is_free,
+    take_machine_census,
+)
+from mineru_cli.profile.new_install_defaults import (
+    starter_landline_config,
+    starter_template_extras,
 )
 from mineru_cli.profile.switching import switch_active_profile
 
@@ -287,6 +297,12 @@ class ScaffoldResult:
     # Optional to keep back-compat with any test that constructed the
     # dataclass directly before the field was added.
     connectors_yaml_path: Optional[Path] = None
+    # Set by `create_profile` for every scaffold since the second-install work:
+    # whether this profile owns the root (`runtime_root: shared`), the ports it
+    # was given, and the other installs found on the machine.
+    owns_root: bool = False
+    ports: Dict[str, int] = field(default_factory=dict)
+    other_install_roots: Tuple[Path, ...] = ()
 
 
 # --- Validation -----------------------------------------------------------
@@ -553,6 +569,8 @@ def create_profile(
     profiles_base_dir: Optional[Path] = None,
     activate: bool = False,
     fail_after_scaffold_for_test: Optional[Callable[[Path], None]] = None,
+    census_home: Optional[Path] = None,
+    port_free_probe: Optional[Callable[[int], bool]] = None,
 ) -> ScaffoldResult:
     """Scaffold a new profile atomically; roll back on any failure.
 
@@ -568,6 +586,20 @@ def create_profile(
             the just-created profile dir immediately after every file is
             written but BEFORE humans.yaml is touched. Raising from the
             hook exercises the atomic-rollback path.
+        census_home: home folder the machine census scans (tests); default
+            `MINERU_MACHINE_CENSUS_HOME`, else the user's home.
+        port_free_probe: `port -> bool` "nothing listening" check (tests);
+            default binds 127.0.0.1 briefly.
+
+    Layout decisions:
+      - The FIRST profile in a root (no registry, no other profiles) owns
+        the root: `workspace_absolute: <root>`, `runtime_root: shared`.
+        That is the layout `profile install --target <root>` accepts.
+        Later profiles in the same root keep their own `profiles/<name>/`.
+      - Every profile gets free `webapp_port` / `browser_port` values that
+        no other install on the machine claims.
+      - iMessage is off unless this is the first profile AND no other
+        install exists on the machine (one shared Messages database).
 
     Returns:
         A `ScaffoldResult` describing every file that landed on disk.
@@ -650,6 +682,12 @@ def create_profile(
     # --- 6-hex suffix disambiguates so many agents can share a persona.
     # --- Every attempt is one `os.makedirs(exist_ok=False)` syscall
     # --- (TOCTOU-free, matches the previous single-attempt gate).
+    # Census BEFORE the reservation so the new profile does not claim ports
+    # from itself.
+    census = take_machine_census(ws, home=census_home)
+    ports = pick_install_ports(census, is_free=port_free_probe or port_is_free)
+    other_installs = tuple(census.other_install_roots(ws))
+
     base_for_reservation = profiles_base_dir or default_profiles_base_dir()
     final_name, profile_root = reserve_profile_root(spec.name, base_for_reservation)
 
@@ -685,7 +723,14 @@ def create_profile(
     activated = False
     try:
         result_paths = _write_scaffold_files(
-            profile_root, ws, spec, is_bootstrap=bootstrap
+            profile_root,
+            ws,
+            spec,
+            is_bootstrap=bootstrap,
+            owns_root=bootstrap,
+            ports=ports,
+            imessage_enabled=bootstrap and not other_installs,
+            owner_display_name=_owner_display_name(spec, existing_registry),
         )
         scaffold_written = True
 
@@ -751,6 +796,9 @@ def create_profile(
             logs_root=result_paths["logs"],
             humans_yaml_written=humans_yaml_written,
             activated=activated,
+            owns_root=bootstrap,
+            ports=dict(ports),
+            other_install_roots=other_installs,
         )
     except BaseException:
         # Rollback: remove the just-created profile dir. Never touches
@@ -807,12 +855,30 @@ def _no_prior_profiles(profiles_base_dir: Path, *, exclude: str) -> bool:
 # --- File emitters --------------------------------------------------------
 
 
+def _owner_display_name(
+    spec: ProfileSpec, registry: Optional[HumansRegistry]
+) -> str:
+    """The owner's display name: inline-added human, registry entry, or handle."""
+    if spec.new_human is not None:
+        return spec.new_human.display_name
+    if registry is not None and spec.owner_handle in registry:
+        human = registry.get(spec.owner_handle)
+        display = getattr(human, "display_name", None)
+        if display:
+            return str(display)
+    return spec.owner_handle
+
+
 def _write_scaffold_files(
     profile_root: Path,
     workspace_root: Path,
     spec: ProfileSpec,
     *,
     is_bootstrap: bool = True,
+    owns_root: bool = False,
+    ports: Optional[Dict[str, int]] = None,
+    imessage_enabled: Optional[bool] = None,
+    owner_display_name: Optional[str] = None,
 ) -> Dict[str, Path]:
     """Materialize every file + subdir the scaffold owns.
 
@@ -850,6 +916,14 @@ def _write_scaffold_files(
             briefs_root,
             profile_root,
             is_bootstrap=is_bootstrap,
+            workspace_root=workspace_root if owns_root else None,
+            ports=ports,
+            imessage_enabled=imessage_enabled,
+            template_extras=(
+                starter_template_extras(owner_display_name)
+                if owner_display_name is not None
+                else None
+            ),
         ),
         encoding="utf-8",
     )
@@ -859,6 +933,25 @@ def _write_scaffold_files(
 
     cron_yaml_path = profile_root / "cron.yaml"
     cron_yaml_path.write_text(_render_cron_yaml_starter(spec), encoding="utf-8")
+
+    # Daemon identity (Keychain account, label prefix). Without it Landline
+    # falls back to its own defaults, not this profile's namespace.
+    landline_json_path = profile_root / "landline.json"
+    landline_json_path.write_text(
+        json.dumps(
+            starter_landline_config(
+                keychain_account=spec.name,
+                launchd_label_prefix=f"com.{spec.name}",
+                profile_name=spec.name,
+                agent_name=spec.persona,
+                user_name=owner_display_name or spec.owner_handle,
+                timezone=spec.timezone,
+            ),
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     # Connectors overlay — a working starter file with `REPLACE_ME__*`
     # placeholders. Wired in Sep 2026 to close the gap where a fresh
@@ -903,6 +996,10 @@ def _render_profile_yaml(
     profile_root: Path,
     *,
     is_bootstrap: bool = True,
+    workspace_root: Optional[Path] = None,
+    ports: Optional[Dict[str, int]] = None,
+    imessage_enabled: Optional[bool] = None,
+    template_extras: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Serialize a fully-populated profile.yaml body.
 
@@ -928,7 +1025,21 @@ def _render_profile_yaml(
     loader defaults to `True`. Non-bootstrap profiles: rendered as
     `imessage_enabled: false`, and the operator can flip it back on
     intentionally if they own the Apple ID.
+
+    Second-install additions (all optional, so older callers render as before):
+      - `workspace_root`: the profile owns that root. Renders
+        `workspace_absolute: <root>`, `runtime_root: shared`,
+        `memory_root: <root>/memory`, `briefs_root: <root>`.
+      - `ports`: `webapp_port` / `browser_port` to write.
+      - `imessage_enabled`: explicit value; None keeps the `is_bootstrap` rule.
+      - `template_extras`: starter extras the charter templates need.
     """
+    if workspace_root is not None:
+        workspace_absolute = str(workspace_root)
+        memory_root = workspace_root / "memory"
+        briefs_root = workspace_root
+    else:
+        workspace_absolute = str(profile_root)
     body: Dict[str, Any] = {
         "name": spec.name,
         # display_name mirrors the owner's human display (readable in
@@ -939,7 +1050,7 @@ def _render_profile_yaml(
         "timezone": spec.timezone,
         "keychain_account": spec.name,
         "launchd_label_prefix": f"com.{spec.name}",
-        "workspace_absolute": str(profile_root),
+        "workspace_absolute": workspace_absolute,
         "memory_root": str(memory_root),
         "briefs_root": str(briefs_root),
         "journal_apple_notes_folder": DEFAULT_JOURNAL_APPLE_NOTES_FOLDER,
@@ -956,7 +1067,14 @@ def _render_profile_yaml(
         # Mac addresses two Google accounts cleanly.
         body["google_account"] = spec.google_account
 
-    if not is_bootstrap:
+    if workspace_root is not None:
+        body["runtime_root"] = "shared"
+    for port_key, port_value in (ports or {}).items():
+        body[port_key] = int(port_value)
+    for extras_key, extras_value in (template_extras or {}).items():
+        body[extras_key] = extras_value
+
+    if imessage_enabled is False or (imessage_enabled is None and not is_bootstrap):
         # Non-owner (non-bootstrap) profiles opt OUT of iMessage. macOS
         # has one Apple ID per user account and one shared chat.db, so a
         # second profile invoking `mineru imessage <verb>` would silently
@@ -968,8 +1086,13 @@ def _render_profile_yaml(
     header = (
         "# Profile scaffolded by `mineru profile init`.\n"
         "# See `mineru profile show` to inspect the loaded shape.\n"
-        "\n"
     )
+    if template_extras:
+        header += (
+            "# user_* / persona_* values are neutral starters so every template\n"
+            "# renders; edit them, then re-run `mineru profile install --apply`.\n"
+        )
+    header += "\n"
     payload = yaml.safe_dump(body, default_flow_style=False, sort_keys=False)
     return header + payload
 

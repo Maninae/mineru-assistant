@@ -58,6 +58,10 @@ from mineru_cli.profile import (
 )
 from mineru_cli.profile.onboarding import CONNECTORS_PLACEHOLDER_TOKEN
 
+# Fallback only for a profile.yaml that cannot be read; the loader requires
+# `keychain_account`, so a real profile always names its own.
+DEFAULT_CHECKLIST_KEYCHAIN_ACCOUNT = "mineru"
+
 
 def register_setup(app: typer.Typer) -> None:
     """Register the bare `setup` command on the root Typer app.
@@ -487,11 +491,27 @@ def _print_secrets_checklist(workspace_root: Path) -> None:
     )
     typer.echo("  Setup NEVER writes secret values — you type each real value yourself.")
     typer.echo("")
+    account = _keychain_account_for_profile(profile_root)
     for service in services:
         typer.echo(
-            f"    security add-generic-password -a mineru -s {service} "
+            f"    security add-generic-password -a {account} -s {service} "
             "-w '<PROMPT_FOR_VALUE>' -U"
         )
+
+
+def _keychain_account_for_profile(profile_root: Path) -> str:
+    """The profile's `keychain_account` (what its plists export), else `mineru`.
+
+    A second install's items must land under ITS account; printing the
+    framework default here would file them under the first install's.
+    """
+    try:
+        data = yaml.safe_load((profile_root / "profile.yaml").read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return DEFAULT_CHECKLIST_KEYCHAIN_ACCOUNT
+    if isinstance(data, dict) and isinstance(data.get("keychain_account"), str):
+        return data["keychain_account"]
+    return DEFAULT_CHECKLIST_KEYCHAIN_ACCOUNT
 
 
 __all__ = ["register_setup"]

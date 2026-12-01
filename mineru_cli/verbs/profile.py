@@ -76,6 +76,7 @@ from mineru_cli.profile import (
     get_profile,
     legacy_current_symlink_path,
 )
+from mineru_cli.profile.new_install_defaults import ensure_engine_link
 from mineru_cli.profile.onboarding import (
     DEFAULT_JOURNAL_APPLE_NOTES_FOLDER,
     NewHuman,
@@ -521,6 +522,29 @@ def init(
             f"note: {spec.name!r} was taken; created {result.profile_name!r} "
             "(persona/display name unchanged).",
             fg=typer.colors.YELLOW,
+            err=True,
+        )
+
+    # --- Second-install wiring --------------------------------------------
+    # A profile that owns its root needs `<root>/engine` for `profile install`
+    # to find the engine tree; the ports and the other installs on this Mac are
+    # reported so the operator sees why iMessage may be off.
+    if result.owns_root:
+        engine_note = ensure_engine_link(ws)
+        if engine_note:
+            typer.echo(engine_note, err=True)
+    if result.ports:
+        typer.echo(
+            "ports: "
+            + ", ".join(f"{key}={value}" for key, value in sorted(result.ports.items())),
+            err=True,
+        )
+    if result.other_install_roots:
+        typer.echo(
+            "note: other installs on this machine ("
+            + ", ".join(str(root) for root in result.other_install_roots)
+            + "); this profile starts with imessage_enabled: false (one shared "
+            "Messages database per macOS user).",
             err=True,
         )
 
@@ -1345,14 +1369,9 @@ def _load_profile_connectors(profile_root: Path) -> Dict[str, Any]:
     keys matching template variable names (`TAILSCALE_HOSTNAME`,
     `PERSONAL_CALENDAR_ID`, ...), and the render context takes them as-is.
 
-    Follow-up (2026-09-16 review): `profile init` today scaffolds
-    `profile.yaml`, `access.yaml`, `cron.yaml` and `humans.yaml`, but
-    NOT `connectors.yaml`, and no `connectors.example.yaml` ships in
-    the repo either. That gap means every fresh profile trips this
-    branch on the first `profile install`. The right fix is to have
-    `profile init` scaffold a minimal `connectors.yaml` stub (or ship
-    a `connectors.example.yaml` alongside `humans.yaml`); tracked
-    separately.
+    `profile init` scaffolds a starter `connectors.yaml` with `REPLACE_ME__*`
+    placeholders, so this branch fires only for a hand-built profile or one
+    whose file was removed.
     """
     connectors_path = profile_root / "connectors.yaml"
     if not connectors_path.exists():
@@ -1363,10 +1382,10 @@ def _load_profile_connectors(profile_root: Path) -> Dict[str, Any]:
             "`{{PERSONAL_CALENDAR_ID}}`, ...). Without this file the render "
             "bombs on the first connector reference. Create it as a YAML "
             "mapping of UPPERCASE keys (`KEY: value` pairs) matching the "
-            "connector variables your templates use. `profile init` does not "
-            "scaffold this file yet — populate it by hand from your "
-            "connector settings (Tailscale hostname, Google calendar IDs, "
-            "Telegram bot token service, etc.) before re-running install."
+            "connector variables your templates use. `profile init` writes a "
+            "starter with `REPLACE_ME__*` placeholders for a new profile; for "
+            "this one, create it by hand (Tailscale hostname, Google calendar "
+            "IDs, Telegram bot token service, etc.) before re-running install."
         )
     try:
         raw_text = connectors_path.read_text(encoding="utf-8")
