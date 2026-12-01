@@ -22,6 +22,7 @@ Usage: gog-firewall [--raw] [gog arguments...]
 Example: gog-firewall gmail search "from:boss"
          gog-firewall --raw gmail get <id>
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -74,6 +75,34 @@ def _strip_gog_global_flags(gog_args):
     """
     start = _find_subcommand_start(gog_args)
     return gog_args[start:]
+
+
+# gog's token store is shared by every install of one macOS user, so with two
+# Google accounts authorized the default is ambiguous. GOG_ACCOUNT (exported by
+# the install's plists and .claude/settings.json from profile `google_account`)
+# pins every call to this install's account. `auth` subcommands manage the
+# store itself and are never pinned.
+GOG_ACCOUNT_ENV_VAR = "GOG_ACCOUNT"
+_UNPINNED_NOUNS = ("auth",)
+
+
+def _pin_account(gog_args, environ=None):
+    """Prepend `--account=<GOG_ACCOUNT>` unless unset, already given, or `auth`.
+
+    The env stays set for the child too; the explicit flag keeps the pin even
+    if a launcher scrubs the environment. Unset env: argv returned unchanged.
+    """
+    env = os.environ if environ is None else environ
+    account = (env.get(GOG_ACCOUNT_ENV_VAR) or "").strip()
+    if not account:
+        return list(gog_args)
+    for token in gog_args:
+        if token == "--account" or token.startswith("--account="):
+            return list(gog_args)
+    start = _find_subcommand_start(gog_args)
+    if start < len(gog_args) and gog_args[start].lower() in _UNPINNED_NOUNS:
+        return list(gog_args)
+    return ["--account=" + account] + list(gog_args)
 
 
 def _inject_default_max(gog_args):
@@ -168,7 +197,7 @@ def main():
         print("Usage: gog-firewall [--raw] [gog arguments...]", file=sys.stderr)
         sys.exit(1)
 
-    gog_args = args
+    gog_args = _pin_account(args)
     gog_args = _inject_default_max(gog_args)
     # The subcommand-only slice (any injected `--account=<email>` / `--profile`
     # global-flag prefix removed). Load-bearing for is_read_command / clean /
