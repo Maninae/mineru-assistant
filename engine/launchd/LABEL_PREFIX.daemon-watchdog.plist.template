@@ -30,6 +30,11 @@
         <string>{{MINERU_HOME}}/logs/telegram-daemon/watchdog.log</string>
         <key>LANDLINE_KEYCHAIN_ACCOUNT</key>
         <string>{{KEYCHAIN_ACCOUNT}}</string>
+        <!-- The two watchdogs watch each other: this one alerts when the health watchdog's log goes quiet. -->
+        <key>LANDLINE_PEER_HEARTBEAT_FILE</key>
+        <string>{{MINERU_HOME}}/logs/health-watchdog/watchdog.log</string>
+        <key>LANDLINE_PEER_NAME</key>
+        <string>The health watchdog</string>
         <key>MINERU_HOME</key>
         <string>{{MINERU_HOME}}</string>
         <key>MINERU_KEYCHAIN_ACCOUNT</key>

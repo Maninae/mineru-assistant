@@ -165,8 +165,10 @@ class SignalTableShapeTest(unittest.TestCase):
 class NeutralAndScheduledClassificationTest(unittest.TestCase):
     """Neutral jobs (no artifact) surface as 'scheduled' via pulse.build_job_row."""
 
-    def test_daemon_watchdog_is_neutral(self):
-        self.assertTrue(pulse_freshness.is_neutral("com.mineru.daemon-watchdog"))
+    def test_daemon_watchdog_is_judged_by_its_heartbeat(self):
+        # It touches a heartbeat every run so the health watchdog can tell it is alive.
+        self.assertFalse(pulse_freshness.is_neutral("com.mineru.daemon-watchdog"))
+        self.assertTrue(pulse_freshness.has_signal_spec("com.mineru.daemon-watchdog"))
 
     def test_cleanup_retention_is_neutral(self):
         self.assertTrue(pulse_freshness.is_neutral("com.mineru.cleanup-retention"))
