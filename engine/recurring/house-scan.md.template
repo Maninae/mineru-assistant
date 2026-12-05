@@ -1,6 +1,6 @@
 # house-scan — config-driven for-sale home deal scanner
 
-**Runs:** daily at 8:07 AM (`{{LAUNCHD_PREFIX}}.house-scan` launchd job).
+**Runs:** daily at 8:07 AM, only while the `{{LAUNCHD_PREFIX}}.house-scan` launchd job is loaded (an install may keep it off; check `launchctl list`).
 **Model:** none — deterministic Python plumbing.
 **Script:** `scripts/house_scan.py` (stdlib-only, `/usr/bin/python3`) plus:
   - `scripts/house_scan_neighborhoods.py` — location gate, property-type filter, address blocklist, desirability scoring.

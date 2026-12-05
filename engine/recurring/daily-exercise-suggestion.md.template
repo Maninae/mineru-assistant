@@ -1,6 +1,6 @@
 # Daily Exercise Suggestion
 
-Noon (12:00 PM) daily. **Plain Python, no LLM** — deterministic plumbing, not a reasoning job.
+Noon (12:00 PM) daily, only while its launchd job is loaded (an install may keep it off; check `launchctl list`). **Plain Python, no LLM** — deterministic plumbing, not a reasoning job.
 
 ## What it does
 
