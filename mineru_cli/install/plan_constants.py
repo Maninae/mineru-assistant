@@ -72,6 +72,15 @@ OVERLAY_ENGINE_CODE_DIRS = ("bin", "scripts")
 # `<profile_root>/config/launchd-jobs.json` links in beside them.
 OVERLAY_ENGINE_TREE_DIRS = ("config",)
 
+# Recursive-template dirs (`engine/<dir>/`, rendered in place) that ALSO
+# take per-entry links from `<profile_root>/<dir>/`, so a profile can own
+# files the engine never ships (a private job's `recurring/example-job.md`).
+# Same rule as the other overlays: a profile entry whose name the engine
+# side already plans at that path is a planning error, never a shadow.
+# Profile `.template` files are refused here; a variant of an engine
+# template belongs under `overrides/`.
+PROFILE_OVERLAY_TEMPLATE_DIRS = ("recurring",)
+
 # Entry names never linked by an overlay pass (bytecode caches, Finder
 # litter). Both sides routinely carry them, so linking them would raise
 # spurious collisions.

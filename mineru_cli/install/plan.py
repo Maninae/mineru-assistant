@@ -9,6 +9,7 @@ Module map:
   * `plan_constants.py` : which names go where (user data, overlays, ...).
   * `plan_guards.py`    : sandbox containment + self-symlink refusal.
   * `plan_post_walk.py` : engine-code, overlay, and private-data passes.
+  * `plan_profile_template_overlay.py` : profile entries in `recurring/`.
   * this module         : the engine walk, template overrides, `build_plan`.
 
 Every public name from the split modules is re-exported here so
@@ -29,6 +30,7 @@ from mineru_cli.install.plan_constants import (  # noqa: F401 (re-exports)
     FRAMEWORK_RESERVED_NAMES,
     OVERLAY_ENGINE_CODE_DIRS,
     OVERLAY_ENGINE_TREE_DIRS,
+    PROFILE_OVERLAY_TEMPLATE_DIRS,
     PROFILE_TEMPLATE_OVERRIDES_DIR_NAME,
     RECURSIVE_INSTALL_TEMPLATE_DIRS,
     RECURSIVE_TEMPLATE_DIRS,
@@ -48,6 +50,9 @@ from mineru_cli.install.plan_post_walk import (
     plan_private_data_files,
     plan_user_data_dirs,
     plan_wholesale_code_dirs,
+)
+from mineru_cli.install.plan_profile_template_overlay import (
+    plan_profile_entries_in_template_dir,
 )
 from mineru_cli.install.plan_types import (  # noqa: F401 (re-exports)
     HydrationAction,
@@ -135,6 +140,9 @@ def build_plan(
       * `bin/`, `scripts/` (clone root) and `config/` (engine tree) become
         real dirs of per-entry links, engine side plus profile side; a
         name on both sides raises.
+      * `recurring/` (`PROFILE_OVERLAY_TEMPLATE_DIRS`) also gets one link
+        per entry of `<profile_root>/recurring/`, beside the rendered
+        engine files; a name the engine already plans there raises.
       * User-data dirs link into the profile (globs enumerate it).
       * `landline.json` links into the profile unconditionally.
       * `MEMORY.md`, `USER.md`, `prompts/TODO.md`, and the `*.local.md`
@@ -263,6 +271,16 @@ def build_plan(
         )
 
     if profile_root is not None:
+        for dir_name in PROFILE_OVERLAY_TEMPLATE_DIRS:
+            extend(
+                plan_profile_entries_in_template_dir(
+                    dir_name=dir_name,
+                    profile_dir=profile_root / dir_name,
+                    target_root=target_root,
+                    target_root_resolved=target_root_resolved,
+                    already_dests=already_dests,
+                )
+            )
         extend(
             plan_user_data_dirs(
                 patterns=patterns,

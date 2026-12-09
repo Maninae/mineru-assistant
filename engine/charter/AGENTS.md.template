@@ -161,7 +161,7 @@ recurring/
   ...
 ```
 
-To change a job's behavior, edit its template (`engine/recurring/<job>.md.template`, generic) or your override (`active/overrides/recurring/<job>.md.template`, personal) and re-install; the rendered `recurring/<job>.md` is ephemeral. No need to update cron jobs. See `recurring/README.md` and TECHNICAL.md for full list.
+To change a job's behavior, edit its template (`engine/recurring/<job>.md.template`, generic) or your override (`active/overrides/recurring/<job>.md.template`, personal) and re-install; the rendered `recurring/<job>.md` is ephemeral. A job the engine does not ship keeps its instruction file in the profile at `active/recurring/<job>.md`, which the install links into `recurring/`. No need to update cron jobs. See `recurring/README.md` and TECHNICAL.md for full list.
 
 ## Make It Yours
 

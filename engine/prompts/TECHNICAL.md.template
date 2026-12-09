@@ -177,7 +177,7 @@ The concrete schedule (which jobs are enabled, when they fire, which model each 
 High-level layout (run `ls {{MINERU_HOME}}/` for the full snapshot):
 
 - `prompts/` - Always-loaded via CLAUDE.md @imports (GMAIL, GCALENDAR, TODO, TECHNICAL).
-- `recurring/` - Instruction markdown for each cron job. Paused jobs keep their instruction files here; only their **outputs** are archived under `archive/paused-jobs/` (see `recurring/README.md`).
+- `recurring/` - Instruction markdown for each cron job: engine templates rendered in place, plus links to the profile's own `active/recurring/` files. Paused jobs keep their instruction files here; only their **outputs** are archived under `archive/paused-jobs/` (see `recurring/README.md`).
 - `memory/` - `daily/` session logs + structured subfolders (a per-user namespace folder plus people, projects, places, faith, social, travel, lifestyle, recipes, events, monthly, archive/).
 - `briefs_*/` - One output dir per recurring job.
 - Telegram daemon - lives in its own repo (see `TOOLS.md` -> Telegram); the workspace keeps only `landline.json`, the `launchd/` plists (rendered from `engine/launchd/`), and `bin/restart-daemon.sh`.

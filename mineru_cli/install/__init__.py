@@ -17,8 +17,9 @@ Module split:
   * `renderer.py` — hand-rolled Mustache-SUBSET renderer.
   * `plan.py`    — pure planning: the engine walk + `build_plan`.
   * `plan_types.py`, `plan_constants.py`, `plan_guards.py`,
-    `plan_post_walk.py` — plan shapes, placement constants, path
-    guards, and the overlay / private-data passes.
+    `plan_post_walk.py`, `plan_profile_template_overlay.py` — plan
+    shapes, placement constants, path guards, and the overlay /
+    private-data passes.
   * `apply.py`   — filesystem mutation (`apply_plan`); its docstring
     holds the re-install rules. `apply_preflight.py` enforces them.
   * `context.py` — `{{VAR}}` context assembly from a `Profile`.
@@ -44,6 +45,7 @@ from mineru_cli.install.plan import (
     FRAMEWORK_RESERVED_NAMES,
     OVERLAY_ENGINE_CODE_DIRS,
     OVERLAY_ENGINE_TREE_DIRS,
+    PROFILE_OVERLAY_TEMPLATE_DIRS,
     PROFILE_TEMPLATE_OVERRIDES_DIR_NAME,
     RECURSIVE_INSTALL_TEMPLATE_DIRS,
     RECURSIVE_TEMPLATE_DIRS,
@@ -68,6 +70,7 @@ __all__ = [
     "FRAMEWORK_RESERVED_NAMES",
     "OVERLAY_ENGINE_CODE_DIRS",
     "OVERLAY_ENGINE_TREE_DIRS",
+    "PROFILE_OVERLAY_TEMPLATE_DIRS",
     "PROFILE_TEMPLATE_OVERRIDES_DIR_NAME",
     "RECURSIVE_INSTALL_TEMPLATE_DIRS",
     "RECURSIVE_TEMPLATE_DIRS",

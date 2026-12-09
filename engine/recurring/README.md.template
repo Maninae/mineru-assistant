@@ -53,7 +53,7 @@ Every active job MUST follow this contract — collapsed into one place so indiv
 
 ## Adding a New Recurring Task
 
-1. Create `task-name.md` with detailed instructions (assume the Standard Delivery Contract above is in effect).
+1. Create `task-name.md` with detailed instructions (assume the Standard Delivery Contract above is in effect). A personal job goes in the profile at `{{MINERU_HOME}}/active/recurring/task-name.md` (the install links it into `recurring/`); a generic job ships as `engine/recurring/task-name.md.template`. A loose file written straight into the rendered `recurring/` has no source and is not managed by the install.
 2. Add a launchd plist that triggers `scripts/trigger-task-name-claude-code.sh` (which runs `claude-fda -p` with the right `--model`).
 3. Hybrid principle: deterministic scripts for collection/delivery, LLM for analysis/writing.
 
