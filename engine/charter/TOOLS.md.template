@@ -178,18 +178,19 @@ The Slack integration is read-only. **NEVER send messages.** Workspaces observed
 
 **Full path:** `/opt/homebrew/bin/memo` (Python CLI, Homebrew-installed)
 
-**`memo` is SLOW** - it is Python + AppleScript IPC to Notes.app. Every command takes 20-45 seconds. Always use long timeouts:
+**`memo` can be slow** - it is Python + AppleScript IPC to Notes.app. Commands take from a few seconds to 45 seconds. Always use long timeouts:
 
 ```bash
 # Always pass a Bash timeout of at least 60000 ms
 memo notes -f "Folder Name"    # List notes in folder
 memo notes -fl                 # List all folders
 memo notes                     # List all notes (very slow with many notes)
+memo notes -f "Folder Name" -v N   # Show note N from that list (memo 0.7+; add -nc to skip its cache)
 ```
 
 Which folders exist on this install lives in `TOOLS.local.md`.
 
-**Reading note content:** `memo` does not have a direct "read note by name" command. For reading content, use AppleScript:
+**Reading a note by name:** `memo` only views by list number. To read by name, use AppleScript:
 ```bash
 osascript -e '
 tell application "Notes"
