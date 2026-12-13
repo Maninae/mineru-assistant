@@ -19,7 +19,7 @@
  * v10: composer split into answer_composer.js; notes on every markdown file.
  */
 
-const SHELL_CACHE = 'mineru-shell-v10';
+const SHELL_CACHE = 'mineru-shell-v11';
 const SHELL_ASSETS = [
   '/',
   '/static/css/tokens.css',
