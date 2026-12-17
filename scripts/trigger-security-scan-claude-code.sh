@@ -60,7 +60,11 @@ SAVED_MODES=""
 # The hashes live in this shell (never only on disk): the agent cannot change what the guard expects.
 file_sha() { if [ -f "$1" ]; then /usr/bin/shasum -a 256 "$1" | cut -d' ' -f1; else echo absent; fi; }
 GUARD_EXPECT_ARGS=()
+GUARD_EXPECTED_LINES=""
+guard_expected_hash() { echo "$GUARD_EXPECTED_LINES" | awk -v n="$1" '$1 == n {print $2}'; }
 for name in $GUARDED_FILES; do
+  GUARD_EXPECTED_LINES="$GUARD_EXPECTED_LINES
+$name $(file_sha "$SECURITY_DIR/$name")"
   GUARD_EXPECT_ARGS+=(--expect "$name=$(file_sha "$SECURITY_DIR/$name")")
   if [ -f "$SECURITY_DIR/$name" ]; then
     cp -p "$SECURITY_DIR/$name" "$GUARD_DIR/$name"
@@ -84,6 +88,28 @@ for name in $READ_ONLY_DURING_AGENT; do
   fi
 done
 
+# --- code and config fingerprint (second layer behind the allowlist), kept in memory ---
+# Shell tools only, so a neutered Python package cannot hide its own change. Bytecode is
+# excluded (running the wrapper legitimately writes __pycache__).
+fingerprint_code_and_config() {
+  ls -la "$WORKSPACE/cache/paused-jobs" 2>/dev/null | awk '{print "paused-jobs", $1, $5, $NF}' | grep -v ' \.\.\?$'
+  local item
+  for item in scripts/security_scan scripts/health_watchdog scripts/security-scan-tool.sh \
+              scripts/trigger-security-scan-claude-code.sh scripts/cc-job-lib.sh recurring/security-scan.md \
+              .claude/agents .claude/settings.json config/security-scan.json; do
+    if [ -e "$WORKSPACE/$item" ]; then
+      /usr/bin/find -L "$WORKSPACE/$item" -type f ! -name '*.pyc' ! -path '*/__pycache__/*' -print0 2>/dev/null \
+        | sort -z | xargs -0 /usr/bin/shasum -a 256 2>/dev/null | sed "s#$WORKSPACE/##"
+    else
+      echo "absent $item"
+    fi
+  done
+}
+FINGERPRINT_BEFORE="$(fingerprint_code_and_config)"
+PAUSE_FILE="$WORKSPACE/cache/paused-jobs/$JOB_NAME.until"
+PAUSE_EXISTED_BEFORE=0
+[ -e "$PAUSE_FILE" ] && PAUSE_EXISTED_BEFORE=1
+
 # --- review agent: restricted (dontAsk + allowlist + reviewer agent), never bypassPermissions ---
 cc_rc=0
 AGENT_HOME="$WORKSPACE/cache/$JOB_NAME/agent-home"
@@ -98,6 +124,28 @@ else
   cc_alert "$JOB_NAME" 1 "review agent not started: its restricted setup failed (see logs/$JOB_NAME/mechanical-$(_today).log)"
 fi
 
+# --- fingerprint check: anything that alters future runs must be unchanged ---
+FINGERPRINT_AFTER="$(fingerprint_code_and_config)"
+fingerprint_rc=0
+if [ "$FINGERPRINT_BEFORE" != "$FINGERPRINT_AFTER" ]; then
+  fingerprint_rc=1
+  diff <(echo "$FINGERPRINT_BEFORE") <(echo "$FINGERPRINT_AFTER") > "$GUARD_DIR/code-and-config-changes.txt" 2>&1
+  # Restore the trust files from backups whose hash matches the in-memory value, without Python.
+  for name in $GUARDED_FILES; do
+    expected="$(guard_expected_hash "$name")"
+    if [ "$expected" != "absent" ] && [ "$(file_sha "$SECURITY_DIR/$name")" != "$expected" ] \
+       && [ "$(file_sha "$GUARD_DIR/$name")" = "$expected" ]; then
+      chmod u+w "$SECURITY_DIR/$name" 2>/dev/null
+      cp -p "$GUARD_DIR/$name" "$SECURITY_DIR/$name"
+    fi
+  done
+  # A pause file that appeared during the agent step would silently skip the next run: set it aside.
+  if [ "$PAUSE_EXISTED_BEFORE" -eq 0 ] && [ -e "$PAUSE_FILE" ]; then
+    mv "$PAUSE_FILE" "$GUARD_DIR/pause-file-created-during-agent-step.until"
+  fi
+  cc_alert "$JOB_NAME" 1 "CRITICAL: code, instructions, agent definitions, settings, or pause files changed outside the allowed paths during the agent step; see $GUARD_DIR/code-and-config-changes.txt"
+fi
+
 # --- guard check: restore anything the agent broke, then put modes back ---
 guard_rc=0
 run_with_timeout "$GUARD_STEP_TIMEOUT_SECONDS" "$JOB_NAME" -- \
@@ -108,7 +156,7 @@ if [ "$guard_rc" -ne 0 ]; then
 fi
 
 # --- delivery: the trigger (never the agent) sends the agent's Telegram text, sanitized, only after the guard passed ---
-if [ "$guard_rc" -eq 0 ] && scan_python telegram-message --out "$GUARD_DIR/telegram-message.md" >>"$MECHANICAL_LOG" 2>&1; then
+if [ "$guard_rc" -eq 0 ] && [ "$fingerprint_rc" -eq 0 ] && scan_python telegram-message --out "$GUARD_DIR/telegram-message.md" >>"$MECHANICAL_LOG" 2>&1; then
   # DELIVER_BIN may be a multi-word command.
   # shellcheck disable=SC2086
   $DELIVER_BIN "$GUARD_DIR/telegram-message.md" || echo "[$(_timestamp)] telegram delivery failed"
@@ -116,5 +164,8 @@ fi
 
 if [ "$guard_rc" -ne 0 ]; then
   exit "$guard_rc"
+fi
+if [ "$fingerprint_rc" -ne 0 ]; then
+  exit 1
 fi
 exit "$cc_rc"
