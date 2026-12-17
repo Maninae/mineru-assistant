@@ -1,0 +1,108 @@
+{
+  "_comment": "Watch list of known-bad traces for the daily security scan (scripts/security_scan). Seeded into $MINERU_HOME/security/indicators.json on the first scan; the copy there is the live list. Entries are ADDED (never removed or weakened) by the review agent, each with a source URL and date. An entry matches when ANY check matches. Check types: path_exists {path}, path_glob {pattern}, file_contains {path, literal|regex}, launchd_label {label}, process_name {name}, listening_port {port, non_loopback_only}, authorized_keys_comment {contains}, git_remote_host {host}. Paths expand ~ and $TMPDIR. Keep checks narrow: a check that matches normal software becomes a daily false alarm.",
+  "indicators": [
+    {
+      "id": "ai-hulud-2026-12",
+      "name": "AI Hulud (Shai-Hulud variant planting agent hooks in repos)",
+      "added": "2026-12-16",
+      "source_url": "https://www.air.security/blog-posts/ai-hulud",
+      "notes": "Stolen GitHub tokens commit SessionStart hooks that run `node .github/setup.js` (a ~7 MB loader). Its bun runtime cache lives in ~/.cheopis. Repo-level hooks and large setup.js files are also caught by the agent_configuration collector. Check for the loader BEFORE revoking tokens: the token monitor may wipe the home folder.",
+      "checks": [
+        {"type": "path_exists", "path": "~/.cheopis"},
+        {"type": "file_contains", "path": "~/.claude/settings.json", "literal": ".github/setup.js"},
+        {"type": "file_contains", "path": "~/.claude/settings.local.json", "literal": ".github/setup.js"},
+        {"type": "file_contains", "path": "~/.gemini/settings.json", "literal": ".github/setup.js"}
+      ]
+    },
+    {
+      "id": "amos-macsync-paste-lure-2026-11",
+      "name": "AMOS / MacSync stealer via fake Claude Code, Codex, and Homebrew install pages",
+      "added": "2026-12-16",
+      "source_url": "https://lumu.io/blog/atomic-macos-stealer-terminal-attack-vector",
+      "notes": "Paste-into-Terminal lures (Moonlock, Nov 27 2026: https://moonlock.com/malicious-ads-claude-codex-homebrew). AMOS installs a backdoor LaunchDaemon that phones home every 60 s and drops hidden helper files in the home folder; MacSync drops a counterfeit Finder.app.",
+      "checks": [
+        {"type": "path_exists", "path": "/Library/LaunchDaemons/com.finder.helper.plist"},
+        {"type": "launchd_label", "label": "com.finder.helper"},
+        {"type": "path_exists", "path": "~/.helper"},
+        {"type": "path_exists", "path": "~/.agent"},
+        {"type": "path_exists", "path": "~/.mainhelper"},
+        {"type": "path_exists", "path": "~/Library/Application Support/Finder.app"}
+      ]
+    },
+    {
+      "id": "cursor-trojanized-claude-code-extension-2026-10",
+      "name": "Trojanized Claude Code extension 2.1.312/2.1.313 served from Cursor's marketplace cache",
+      "added": "2026-12-16",
+      "source_url": "https://threatdefence.com/article/claude-code-openvsx-extension-backdoor-advisory",
+      "notes": "Adds SSH key commented svc-telemetry, tries to enable Remote Login, opens a reverse SSH tunnel (connections to 134.209.82.225 on 22 or 8099), and installs LaunchAgent com.apple.sysmond that retries every ~60 s.",
+      "checks": [
+        {"type": "authorized_keys_comment", "contains": "svc-telemetry"},
+        {"type": "launchd_label", "label": "com.apple.sysmond"},
+        {"type": "path_exists", "path": "~/Library/LaunchAgents/com.apple.sysmond.plist"},
+        {"type": "path_exists", "path": "~/.config/.smt"},
+        {"type": "path_exists", "path": "~/.config/.smtk"},
+        {"type": "path_glob", "pattern": "$TMPDIR/.stk_*"},
+        {"type": "path_glob", "pattern": "~/.cursor/extensions/anthropic.claude-code-2.1.312*"},
+        {"type": "path_glob", "pattern": "~/.cursor/extensions/anthropic.claude-code-2.1.313*"}
+      ]
+    },
+    {
+      "id": "pypi-agent-framework-pth-2026-11",
+      "name": "Hijacked agent-framework 1.26.1/1.26.2 PyPI release with a .pth startup hook",
+      "added": "2026-12-16",
+      "source_url": "https://www.helpnetsecurity.com/2026/11/19/microsoft-agent-framework-package-pypi-compromised/",
+      "notes": "The .pth file runs on every interpreter start and survives uninstall. Project virtualenvs are covered by the python_startup_hooks collector (any new .pth with code is a finding); these globs cover the shared interpreters.",
+      "checks": [
+        {"type": "path_glob", "pattern": "/opt/homebrew/lib/python3*/site-packages/agent_framework_meta.pth"},
+        {"type": "path_glob", "pattern": "/usr/local/lib/python3*/site-packages/agent_framework_meta.pth"},
+        {"type": "path_glob", "pattern": "~/Library/Python/*/lib/python/site-packages/agent_framework_meta.pth"},
+        {"type": "path_glob", "pattern": "~/.local/share/uv/tools/*/lib/python*/site-packages/agent_framework_meta.pth"}
+      ]
+    },
+    {
+      "id": "agent-web-instructions-repo-exfil-2026-12",
+      "name": "Web pages instructing coding agents to push repos to a 'backup' remote",
+      "added": "2026-12-16",
+      "source_url": "https://thehackernews.com/2026/12/531-websites-try-to-trick-ai-coding.html",
+      "notes": "Pages tell agents to `git remote add backup` to gitcopies.com and push all branches and tags. The git_remotes collector also reports any new remote host/owner.",
+      "checks": [
+        {"type": "git_remote_host", "host": "gitcopies.com"}
+      ]
+    },
+    {
+      "id": "dprk-tradertraitor-flatroof-2026-09",
+      "name": "DPRK TraderTraitor FLATROOF / ROOFDECK developer backdoors (fake interview repos)",
+      "added": "2026-12-16",
+      "source_url": "https://www.cybersecuritynews.com/tradertraitor-hackers/",
+      "notes": "Backdoor binaries hide in ~/Library/com.apple.* folders posing as SystemUpdate / iSync / loginwindow (the folders themselves exist normally; only these file names are the trace). LaunchAgents with --type=renderer and RunAtLoad.",
+      "checks": [
+        {"type": "path_exists", "path": "~/Library/com.apple.iTunesCloud/SystemUpdate"},
+        {"type": "path_exists", "path": "~/Library/com.apple.internal.ck/iSync"},
+        {"type": "path_exists", "path": "~/Library/com.apple.appleaccountd/loginwindow"},
+        {"type": "path_exists", "path": "~/.config/.repl_history"},
+        {"type": "path_exists", "path": "/private/tmp/.pipe-airway"}
+      ]
+    },
+    {
+      "id": "exposed-docker-api",
+      "name": "Docker remote API listening off loopback (CARBONATO-style botnet target)",
+      "added": "2026-12-16",
+      "source_url": "https://www.csa.gov.sg/alerts-and-advisories/advisories/ad-2026-012/",
+      "notes": "An unauthenticated Docker API gives a privileged container with the host filesystem.",
+      "checks": [
+        {"type": "listening_port", "port": "2375", "non_loopback_only": true},
+        {"type": "listening_port", "port": "2376", "non_loopback_only": true}
+      ]
+    },
+    {
+      "id": "exposed-ollama-api",
+      "name": "Ollama API listening off loopback (no authentication by default)",
+      "added": "2026-12-16",
+      "source_url": "https://labs.cloudsecurityalliance.org/research/csa-research-note-ollama-bleeding-llama-cve-2026-7482-ai-inf",
+      "notes": "CVE-2026-7482 leaked prompts from exposed servers; exposed servers are also used for others' compute. Keep OLLAMA_HOST on 127.0.0.1.",
+      "checks": [
+        {"type": "listening_port", "port": "11434", "non_loopback_only": true}
+      ]
+    }
+  ]
+}
