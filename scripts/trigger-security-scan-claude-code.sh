@@ -235,6 +235,10 @@ finish_agent_step() {
       chmod u+w "$FIRST_SEEN_FILE" 2>/dev/null
       cp -p "$GUARD_DIR/first-seen.json" "$FIRST_SEEN_FILE"
     fi
+    # A history file that did not exist before the agent step was planted during it: set it aside.
+    if [ "$FIRST_SEEN_SHA" = "absent" ] && { [ -e "$FIRST_SEEN_FILE" ] || [ -L "$FIRST_SEEN_FILE" ]; }; then
+      mv "$FIRST_SEEN_FILE" "$GUARD_DIR/first-seen-created-during-agent-step.json"
+    fi
     # A pause file that appeared during the agent step would silently skip the next run: set it aside.
     if [ "$PAUSE_EXISTED_BEFORE" -eq 0 ] && [ -e "$PAUSE_FILE" ]; then
       mv "$PAUSE_FILE" "$GUARD_DIR/pause-file-created-during-agent-step.until"

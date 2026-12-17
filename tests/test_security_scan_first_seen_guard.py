@@ -30,3 +30,18 @@ def test_agent_change_to_first_seen_is_restored_and_alerted(tmp_path):
     assert stat.S_IMODE(os.stat(str(first_seen)).st_mode) == 0o644
     assert completed.returncode != 0
     assert "code, instructions" in read_or_empty(tmp_path / "deliveries.txt")
+
+
+CREATE = ('mkdir -p "$W/cache/security-scan"\n'
+          'echo \'{"a-000000000001|0000000000000000": "2000-01-01"}\' > "$W/cache/security-scan/first-seen.json"\n')
+
+
+def test_first_seen_created_during_the_agent_step_is_set_aside(tmp_path):
+    workspace = make_workspace(tmp_path)
+    first_seen = workspace / "cache" / "security-scan" / "first-seen.json"
+    completed = run_trigger(tmp_path, workspace, 'ls "$W/cache/security-scan/first-seen.json" > "$W/../existed-before.txt" 2>&1\n' + CREATE)
+    assert "No such file" in (tmp_path / "existed-before.txt").read_text()
+    assert not first_seen.exists()
+    kept = list(workspace.glob("cache/security-scan/guard/run-*/first-seen-created-during-agent-step.json"))
+    assert kept and "2000-01-01" in kept[0].read_text()
+    assert completed.returncode != 0 and "code, instructions" in read_or_empty(tmp_path / "deliveries.txt")
