@@ -9,6 +9,7 @@
     {"id": "inbox", "dirs": ["briefs_inbox"], "display_name": "Inbox Triage", "emoji": "📬", "accent": "amber", "group": "System"},
     {"id": "prompts_alignment", "dirs": ["briefs_prompts_alignment"], "display_name": "Prompts Alignment", "emoji": "🧭", "accent": "teal", "group": "System"},
     {"id": "model_watch", "dirs": ["briefs_model_watch"], "display_name": "Model Watch", "emoji": "🔎", "accent": "slate", "group": "System"},
+    {"id": "security_scan", "dirs": ["briefs_security"], "display_name": "Security Scan", "emoji": "🛡️", "accent": "slate", "group": "System"},
     {"id": "doctor", "dirs": ["briefs_doctor"], "display_name": "Doctor", "emoji": "🩺", "accent": "rose", "group": "System"},
     {"id": "system", "dirs": ["briefs_dedup", "briefs_consolidation", "briefs_imsg_group_members_updates"], "display_name": "System", "emoji": "⚙️", "accent": "muted", "group": "System"}
   ]

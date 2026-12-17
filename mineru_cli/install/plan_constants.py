@@ -41,6 +41,9 @@ DEFAULT_USER_DATA_DIRS: List[str] = [
     "inbox",
     "outbox",
     "archive",
+    # Security-scan state (baseline, watch list, FAQ): private per install. Without this
+    # the walk would link `<target>/security` to the engine's seed-template dir.
+    "security",
     # Leading-`*` glob so an older operator's `owen_journal_exports/` links
     # too. With no match in the profile, the canonical `journal_exports`
     # is linked anyway (see `canonical_name_for_leading_glob`).

@@ -116,6 +116,15 @@ Google auth is layered and each layer fails independently:
 
 ---
 
+## Security Scan
+
+`<prefix>.security-scan` runs daily at 5:15 AM. A read-only mechanical scan (`scripts/security_scan/`) snapshots listeners, persistence, shell startup files, SSH access, agent hooks/MCP/skills, git remotes, `.pth` startup hooks, platform protections, Tailscale exposure, processes, outbound programs, credential file modes, privacy grants, installed software, network settings, and 24 h auth events, then diffs them against the approved baseline and evaluates the known-bad watch list. An Opus review agent (`recurring/security-scan.md`) explains each finding from `security/SECURITY-FAQ.md` and read-only investigation, researches new threats each run, and pings Telegram only for a likely compromise, something needing {{USER_NAME}}'s look, a new critical/high finding, or a failed collector (plus a one-line Sunday status).
+
+- Approve a change (only {{USER_NAME}} decides): `PYTHONPATH=scripts /usr/bin/python3 -m security_scan approve --id <finding-id> --note "<why>"`; list pending: `... -m security_scan pending`.
+- State: `security/` (baseline, `indicators.json` watch list, FAQ; private), `cache/security-scan/` (30 days of snapshots and raw reports), brief `briefs_security/`, logs `logs/security-scan/`. Design notes and trust rules: `scripts/security_scan/CLAUDE.md`.
+
+---
+
 ## Session Reset
 
 Automatic daily reset is **disabled**. {{USER_NAME}} manually runs `/new` when ready to reset. The daemon warns once each as context crosses 30%, 50%, and 70% of the 1M window (Landline `CONTEXT_WARN_THRESHOLDS`). The 1 AM consolidation job reads CC JSONL files directly for session persistence.

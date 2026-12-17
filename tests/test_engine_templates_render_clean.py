@@ -6,7 +6,8 @@ Two gates live here (the code/tests gate is in `test_engine_source_no_operator_l
      rendered against the shipped synthetic profile, must render without raising,
      leave zero `{{marker}}`s, and contain zero banned literals.
   2. SHIPPING-ARTIFACT gate. Raw text of every file under `engine/config/`,
-     `engine/launchd/`, and `engine/app-deploy/` must contain zero banned literals.
+     `engine/launchd/`, `engine/app-deploy/`, and `engine/security/` must contain zero
+     banned literals.
      These are copied or rendered into every install, so a hard-coded operator
      string reaches every fork.
 
@@ -45,7 +46,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ENGINE_ROOT = REPO_ROOT / "engine"
 TEMPLATE_DIRS = ("charter", "prompts", "recurring")
 # Engine shipping artifacts scanned as raw text (no render pass).
-ENGINE_SHIPPING_ARTIFACT_DIRS = ("config", "launchd", "app-deploy")
+ENGINE_SHIPPING_ARTIFACT_DIRS = ("config", "launchd", "app-deploy", "security")
 
 # Ships in-repo so this test runs on every fork (persona Zephyr, user Sam,
 # household Robin/Juno/Mira/Kai: nothing real).
