@@ -3,7 +3,8 @@
 Python 3.9 compatible (see config.py).
 
 - Commands go through the health watchdog's `run_with_deadline` (poll, TERM, KILL,
-  then ABANDON a child stuck in the kernel), so no child can hang the scan.
+  then ABANDON a child stuck in the kernel), always from `/` with a minimal fixed
+  environment, and always by absolute path (never looked up through PATH).
 - Reads of paths the scan does not control (indicator targets) go through a bounded
   `/usr/bin/head` child for the same reason: opening a privacy-protected file can
   block forever inside open().
@@ -27,20 +28,29 @@ from security_scan.config import (
 )
 
 HEAD_BIN = "/usr/bin/head"
+# Every child runs from / with only these variables (see command_environment).
+SAFE_COMMAND_CWD = "/"
+SAFE_COMMAND_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+ALLOWED_ENVIRONMENT_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER")
 HASH_CHUNK_BYTES = 1024 * 1024
 OVERSIZE_HASH_MARKER = "oversize"
 
 
 def run_command(argv: List[str], deadline_seconds: float = QUICK_COMMAND_DEADLINE_SECONDS) -> CommandOutcome:
-    """Run argv (no shell) under a deadline; see run_with_deadline for the outcome fields."""
-    return run_with_deadline(argv, deadline_seconds, env=command_environment())
+    """Run argv (no shell) under a deadline, from SAFE_COMMAND_CWD with the minimal environment."""
+    return run_with_deadline(argv, deadline_seconds, env=command_environment(), cwd=SAFE_COMMAND_CWD)
 
 
 def command_environment() -> dict:
-    """Our environment with a stable locale so parsers see English, dot-decimal output."""
-    environment = dict(os.environ)
-    environment["LC_ALL"] = "C"
-    environment["LANG"] = "C"
+    """A fixed minimal environment: system PATH, HOME, C locale (nothing inherited from the caller).
+
+    Variables such as GIT_DIR, DYLD_INSERT_LIBRARIES, or a PATH holding workspace folders
+    could make a child read attacker configuration or run attacker code, so none pass through.
+    """
+    environment = {"PATH": SAFE_COMMAND_PATH, "HOME": os.environ.get("HOME") or str(Path.home()), "LANG": "C", "LC_ALL": "C"}
+    for key in ("TMPDIR", "USER"):
+        if os.environ.get(key):
+            environment[key] = os.environ[key]
     return environment
 
 
@@ -89,7 +99,8 @@ def read_text_bounded(path: Path, max_bytes: int = MAX_TEXT_READ_BYTES) -> Tuple
     """
     if lands_on_removable_volume(path):
         return None, "skipped: on a removable volume"
-    outcome = run_with_deadline([HEAD_BIN, "-c", str(max_bytes), str(path)], FILE_READ_DEADLINE_SECONDS)
+    outcome = run_with_deadline([HEAD_BIN, "-c", str(max_bytes), str(path)], FILE_READ_DEADLINE_SECONDS,
+                                env=command_environment(), cwd=SAFE_COMMAND_CWD)
     if not outcome.succeeded:
         return None, describe_failure(outcome)
     return outcome.stdout, ""

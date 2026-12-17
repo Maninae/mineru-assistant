@@ -7,12 +7,13 @@ Python 3.9 compatible (see config.py).
 - A NODE-level serve on 443 is a rule violation: on macOS it binds all interfaces,
   so it can be reachable from the LAN/internet, not only the tailnet.
 - Peers: identity = stable node id; a new device is `review`. Hostnames are info.
-- Absent Tailscale is not an error (the collector notes it and returns no items).
+- Absent Tailscale is not an error (the collector notes it and returns no items). The
+  binary is taken only from fixed install paths, never from PATH.
 Addresses and DNS names are never part of identity.
 """
 
 import json
-import shutil
+import os
 from typing import Any, Dict, Optional
 
 from security_scan.bounded_io import describe_failure, run_command
@@ -24,12 +25,9 @@ ALL_INTERFACES_SERVE_PORT = "443"
 
 
 def find_tailscale_binary() -> Optional[str]:
-    """`tailscale` on PATH, else the first standard install location that exists."""
-    on_path = shutil.which("tailscale")
-    if on_path:
-        return on_path
+    """The first standard install location that exists (PATH is never searched: it can hold workspace folders)."""
     for candidate in TAILSCALE_BINARY_CANDIDATES:
-        if shutil.which(candidate):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
     return None
 

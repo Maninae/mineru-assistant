@@ -45,6 +45,11 @@ def build_query() -> str:
             "FROM access WHERE service IN (%s) ORDER BY service, client;" % services)
 
 
+def sqlite_argv(database_path: Path) -> List[str]:
+    """sqlite3 command for one database; `-init /dev/null` stops it reading ~/.sqliterc."""
+    return [SQLITE_BIN, "-init", "/dev/null", "-readonly", "-separator", FIELD_SEPARATOR, str(database_path), build_query()]
+
+
 def parse_grant_rows(text: str) -> List[Dict[str, str]]:
     """Rows of sqlite3 output (separator FIELD_SEPARATOR) as dicts."""
     rows = []  # type: List[Dict[str, str]]
@@ -67,8 +72,7 @@ def collect(context: MachineContext) -> CollectorResult:
         "system": SYSTEM_TCC_DATABASE,
     }
     for database_name, database_path in sorted(databases.items()):
-        outcome = run_command([SQLITE_BIN, "-readonly", "-separator", FIELD_SEPARATOR, str(database_path), build_query()],
-                              SQLITE_DEADLINE_SECONDS)
+        outcome = run_command(sqlite_argv(database_path), SQLITE_DEADLINE_SECONDS)
         if not outcome.succeeded:
             result.errors.append("%s TCC database unreadable (needs Full Disk Access): %s" % (
                 database_name, describe_failure(outcome)))

@@ -54,11 +54,11 @@ def no_pwned_files(root):
     return not [path for path in root.rglob("PWNED*")] and not list(Path.cwd().glob("PWNED*"))
 
 
-def test_inspect_reports_file_facts_signature_and_git_log_without_a_shell(workspace, capsys):
+def test_inspect_reports_file_facts_and_signature_without_a_shell(workspace, capsys):
     assert cli.main(["inspect", workspace["finding"]["id"]]) == 0
     output = capsys.readouterr().out
     assert no_pwned_files(workspace["tmp"])
-    assert "mode" in output and "add hook script" in output and "sha256" in output
+    assert "mode" in output and "created" in output and "sha256" in output and "add hook script" not in output
     assert "\n## Step 9" not in output
     for line in output.splitlines():
         assert "\x00" not in line and "`" not in line

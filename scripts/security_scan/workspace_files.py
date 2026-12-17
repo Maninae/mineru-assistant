@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List
 
 from health_watchdog.subprocess_deadline import run_with_deadline
+from security_scan.bounded_io import SAFE_COMMAND_CWD, command_environment
 
 from security_scan.config import (
     APPROVALS_LOG_FILE_NAME,
@@ -38,7 +39,7 @@ from security_scan.config import (
     SNAPSHOT_NAME_PREFIX,
 )
 
-TRASH_BIN = "/usr/bin/trash"
+TRASH_BIN_CANDIDATES = ("/usr/bin/trash", "/opt/homebrew/bin/trash", "/usr/local/bin/trash")
 TRASH_DEADLINE_SECONDS = 30
 
 
@@ -152,8 +153,9 @@ def trash_with_cli(paths: List[Path]) -> List[str]:
     """
     if not paths:
         return []
-    trash_bin = shutil.which("trash") or TRASH_BIN
-    outcome = run_with_deadline([trash_bin] + [str(path) for path in paths], TRASH_DEADLINE_SECONDS)
+    trash_bin = next((candidate for candidate in TRASH_BIN_CANDIDATES if os.path.isfile(candidate)), TRASH_BIN_CANDIDATES[0])
+    outcome = run_with_deadline([trash_bin] + [str(path) for path in paths], TRASH_DEADLINE_SECONDS,
+                                env=command_environment(), cwd=SAFE_COMMAND_CWD)
     if outcome.succeeded:
         return []
     return ["retention: trash failed (%s rc=%s); %d old files left in place" % (

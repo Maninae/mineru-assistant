@@ -9,7 +9,8 @@ raw report. Everything else is derived here and run as argument lists:
   - the local paths the finding names (subject and evidence), never under /Volumes
   - per path: type, mode, owner, size, dates, sha256, symlink target, parent listing
   - code signature, owning installer package, owning app bundle / Homebrew formula
-  - `git log` of the containing repo for that file (hooks and fsmonitor disabled)
+  - no git: a repo's own config can make git run any program (gpg.program, fsmonitor),
+    so file birth time, mtime, and snapshot dates stand in for history
   - a launchd plist rendered with redaction
   - live processes running that executable (count, users, oldest age)
   - first/last day the item appears in the retained snapshots
@@ -36,8 +37,6 @@ from security_scan.workspace_files import WorkspacePaths, read_json
 MAX_PATHS_INSPECTED = 5
 MAX_LISTING_NAMES = 30
 PATH_EVIDENCE_KEYS = frozenset({"path", "file", "executable", "plist", "plists", "program", "example_locations", "example_repos"})
-GIT_BIN = "/usr/bin/git"
-GIT_SAFE_OPTIONS = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external="]
 CODESIGN_ARGV = ["/usr/bin/codesign", "-dv", "--verbose=2"]
 PKGUTIL_ARGV = ["/usr/sbin/pkgutil", "--file-info"]
 PS_ARGV = ["/bin/ps", "-axo", "pid=,ppid=,user=,comm="]
@@ -101,7 +100,9 @@ def file_facts(path: Path) -> List[str]:
         return ["missing or unreadable: %s" % type(stat_error).__name__]
     kind = "symlink" if stat.S_ISLNK(info.st_mode) else "directory" if stat.S_ISDIR(info.st_mode) else "file"
     facts.append("type %s, mode %04o, owner %s, size %d" % (kind, stat.S_IMODE(info.st_mode), owner_label(info.st_uid), info.st_size))
-    facts.append("modified %s, status changed %s" % (timestamp(info.st_mtime), timestamp(info.st_ctime)))
+    birth = getattr(info, "st_birthtime", None)
+    facts.append("created %s, modified %s, status changed %s" % (
+        timestamp(birth) if birth else "unknown", timestamp(info.st_mtime), timestamp(info.st_ctime)))
     if kind == "symlink":
         facts.append("symlink target: %s" % os.readlink(str(path)))
     elif kind == "file":
@@ -146,22 +147,6 @@ def ownership_facts(path: Path) -> List[str]:
         if str(path).startswith(cellar):
             facts.append("Homebrew formula: %s" % str(path)[len(cellar):].split("/", 1)[0])
     return facts
-
-
-def git_facts(path: Path, home: Path) -> List[str]:
-    """`git log` (last 5) of the repo containing the path, run with hooks and fsmonitor disabled."""
-    for folder in list(path.parents):
-        if folder == home.parent or str(folder) == "/":
-            break
-        if (folder / ".git").exists():
-            relative = str(path.relative_to(folder))
-            outcome = run_command([GIT_BIN] + GIT_SAFE_OPTIONS + ["-C", str(folder), "log", "-5", "--date=short",
-                                                                  "--format=%h %ad %an: %s", "--", relative])
-            if not outcome.succeeded:
-                return ["git log unavailable: %s" % describe_failure(outcome)]
-            lines = outcome.stdout.splitlines()
-            return ["repo %s, last commits touching this file:" % display_path(folder)] + (lines or ["(none: not committed)"])
-    return []
 
 
 def plist_facts(path: Path) -> List[str]:
@@ -217,7 +202,7 @@ def inspect_finding(paths: WorkspacePaths, today: str, finding_identifier: str, 
             continue
         details = file_facts(path)
         if path.is_file() and not path.is_symlink():
-            details += ownership_facts(path) + git_facts(path, home) + process_facts(path)
+            details += ownership_facts(path) + process_facts(path)
             if path.suffix == ".plist":
                 details += plist_facts(path)
         lines += ["  " + line for line in details]
