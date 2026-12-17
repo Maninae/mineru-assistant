@@ -15,6 +15,7 @@ The machine is only read; the only writes are under the workspace paths.
 
 import logging
 import time
+from pathlib import Path
 from typing import Any, Dict, List
 
 from security_scan import collectors
@@ -30,6 +31,7 @@ from security_scan.config import (
     SCHEMA_VERSION,
     SNAPSHOT_NAME_PREFIX,
 )
+from security_scan.home_paths import tildify_value
 from security_scan.diffing import annotate_first_seen, compute_findings
 from security_scan.machine_context import MachineContext
 from security_scan.model import SETUP_SECTION_NAME, CollectorResult, FindingKind
@@ -81,13 +83,13 @@ def build_context(context: MachineContext, max_depth: int) -> Dict[str, float]:
     return timings
 
 
-def section_of(result: CollectorResult) -> Dict[str, Any]:
-    """A CollectorResult as its snapshot section."""
-    return {
+def section_of(result: CollectorResult, home: Path) -> Dict[str, Any]:
+    """A CollectorResult as its snapshot section, home shown as `~` in every field."""
+    return tildify_value({
         "items": result.items, "complete": result.complete, "failed_sources": sorted(set(result.failed_sources)),
         "errors": result.errors, "violations": result.violations, "indicator_matches": result.indicator_matches,
         "notes": result.notes, "seconds": result.seconds, "report_removed": result.report_removed,
-    }
+    }, home)
 
 
 def run_all_collectors(context: MachineContext, paths: WorkspacePaths) -> None:
@@ -101,7 +103,7 @@ def run_all_collectors(context: MachineContext, paths: WorkspacePaths) -> None:
 
 def build_snapshot(context: MachineContext, setup_timings: Dict[str, float]) -> Dict[str, Any]:
     """Today's snapshot; setup failures are attached as errors of a `scan_setup` section."""
-    sections = {name: section_of(result) for name, result in context.results.items()}
+    sections = {name: section_of(result, context.home) for name, result in context.results.items()}
     sections[SETUP_SECTION_NAME] = {
         "items": [], "complete": False, "failed_sources": [], "violations": [], "indicator_matches": [],
         "errors": ["%s: %s" % (name, error) for name, error in sorted(context.setup_errors.items())],
@@ -111,6 +113,7 @@ def build_snapshot(context: MachineContext, setup_timings: Dict[str, float]) -> 
     }
     if context.project_tree is not None:
         sections[SETUP_SECTION_NAME]["errors"].extend(context.project_tree.errors[:20])
+    sections[SETUP_SECTION_NAME] = tildify_value(sections[SETUP_SECTION_NAME], context.home)
     return {"schema": SCHEMA_VERSION, "date": context.today, "collectors": sections, "setup_seconds": setup_timings}
 
 

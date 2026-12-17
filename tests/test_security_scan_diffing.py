@@ -64,7 +64,7 @@ def listener_snapshot(pid, port):
     context = MachineContext(home=Path("/nonexistent-home"), mineru_home=Path("/nonexistent-ws"), project_roots=[], today="d")
     context.processes = {pid: ProcessRecord(pid, 1, "user", "/opt/homebrew/Cellar/tool/1.2.%d/bin/tool" % pid)}
     context.sockets = [SocketRow("tcp4", "*", str(port), "*", "*", "LISTEN", "tool", pid)]
-    return snapshot("d", network_listeners=section_of(network_listeners.collect(context)))
+    return snapshot("d", network_listeners=section_of(network_listeners.collect(context), context.home))
 
 
 def test_pid_ephemeral_port_and_version_changes_produce_no_finding():
