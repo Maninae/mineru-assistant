@@ -193,6 +193,16 @@ fingerprint_code_and_config() {
       echo "absent $item"
     fi
   done
+  # Links themselves (find without -L lists them, not their targets): a link repointed to a target with
+  # identical bytes would pass the content hashes above. In a real install security/, briefs_security/,
+  # scripts/* and .claude/agents/* are links.
+  for item in security briefs_security scripts .claude; do
+    [ -e "$WORKSPACE/$item" ] || [ -L "$WORKSPACE/$item" ] || continue
+    /usr/bin/find "$WORKSPACE/$item" -type l -print0 2>/dev/null | sort -z \
+      | while IFS= read -r -d '' link_path; do
+          printf 'link %s -> %s\n' "${link_path#"$WORKSPACE"/}" "$(readlink "$link_path")"
+        done
+  done
 }
 # The agent's empty working folder exists before the first fingerprint, so its creation is not a change.
 AGENT_HOME="$WORKSPACE/cache/$JOB_NAME/agent-home"
