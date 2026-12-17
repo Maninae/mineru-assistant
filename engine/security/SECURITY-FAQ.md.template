@@ -70,21 +70,21 @@ The daily `security-scan` job reads this file before it judges a finding. It gro
 ## Rules this scan enforces and why
 
 ### Which conditions are flagged every day until fixed or accepted?
-- A `com.apple.*` LaunchAgent label in the USER LaunchAgents folder: Apple never installs agents there; two current backdoors pose as Apple this way.
-- An executable running from `/tmp`, `/private/var/tmp`, `~/Downloads`, or `/Users/Shared`: droppers run from there.
-- An agent, cloud, or developer credential file (or a project `.env`) readable by group or others: fix with `chmod 600`.
-- An SSH private key readable by others.
-- Tailscale Funnel enabled on any port: it publishes the service to the whole internet.
-- A node-level Tailscale serve on port 443: on macOS it binds all interfaces, so it is not tailnet-only. Use a Tailscale Service or another port.
-- A Tailscale-served port that answers on this Mac's global IPv6 address.
+- Reported from the first scan after `init`, and on every scan until the owner approves them with a note:
+- System Integrity Protection, Gatekeeper, FileVault, or the application firewall off; automatic login on; the guest account on; an admin-group member with no local user record (`high`). Firewall stealth mode off (`review`).
+- A remote-access or developer service (SSH, screen sharing, SMB/AFP, Apple Remote Desktop, ADB, Docker API, Ollama, databases, dev servers) listening on a LAN or all-interfaces address; any port that answers on this Mac's global IPv6 address; Tailscale Funnel on; a node-level Tailscale serve on port 443 (it binds all interfaces on macOS).
+- A `com.apple.*` LaunchAgent label in the USER LaunchAgents folder (Apple never installs agents there; two current backdoors pose as Apple this way); two plists sharing one label; a launchd job or process running from a removable volume (`review`).
+- An executable running from `/tmp`, `/private/var/tmp`, `~/Downloads`, or `/Users/Shared`; a script that a hook or launchd job runs that is world-writable or sits in a world-writable folder.
+- An agent, cloud, or developer credential file (or a project `.env`) readable by group or others (fix with `chmod 600`); an SSH private key readable by others; an authorized SSH key with `command=`, `environment=`, or a forwarding option.
 - A `.github/setup.js` over 1 MB in any repo (the AI Hulud loader's shape).
 - XProtect reporting a threat or Gatekeeper blocking software in the last 24 h (`high`); failed SSH or login attempts (`review`).
+- The baseline missing, emptied, edited outside `approve`, or missing a section; the approvals log missing; the watch list missing or malformed (all `critical`, never approvable).
 
 ### Why is the review agent never allowed to fix anything?
 - Some current malware (AI Hulud) wipes the home folder when its stolen token is revoked, so the order of remediation is the owner's call: isolate, check for wipers, then rotate credentials from a clean device. The agent only explains and reports.
 
 ### Who may change which file?
-- `security/baseline.json`: only `python3 -m security_scan approve`, run by the owner (or by the agent in an interactive session when the owner explicitly says so).
+- `security/baseline.json`: created only by `security_scan init`, changed only by `security_scan approve`, both run by the owner (approve also by the agent in an interactive session when the owner explicitly says so). Both append to `security/approvals.log`.
 - `security/indicators.json`: the agent may ADD entries (with a source URL and date); nobody removes or weakens one without the owner.
 - This FAQ: the agent only appends, under "Threats to watch for" and "Proposed by the agent (unconfirmed)". "Owner-confirmed notes" is written only by `approve --note`. A post-run guard restores the file if a line was removed or the confirmed section changed.
 
