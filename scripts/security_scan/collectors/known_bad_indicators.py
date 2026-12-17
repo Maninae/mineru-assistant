@@ -17,7 +17,8 @@ from typing import Any, List, Tuple
 from security_scan.bounded_io import read_text_in_process
 from security_scan.indicator_checks import IndicatorCheckError, evaluate_check
 from security_scan.machine_context import MachineContext
-from security_scan.model import CollectorResult
+from security_scan.config import INDICATORS_TEMPLATE
+from security_scan.model import CollectorResult, SeverityHint, make_violation
 
 REQUIRED_ENTRY_FIELDS = ("id", "name", "checks")
 
@@ -59,14 +60,28 @@ def evaluate_entries(entries: List[Any], context: MachineContext) -> CollectorRe
     return result
 
 
-def make_collector(indicators_path: Path):
-    """Bind the indicators file path into a collect(context) function for the registry."""
+def make_collector(indicators_path: Path, fallback_path: Path = INDICATORS_TEMPLATE):
+    """Bind the watch-list path (and the engine seed used when it is unusable) into collect(context).
+
+    An unusable workspace watch list is a CRITICAL violation (scoped to today, so accepting it
+    once never hides a later loss); the engine's seed list is then evaluated from memory and
+    nothing is written back to the workspace (re-seeding is `init`'s job only).
+    """
 
     def collect(context: MachineContext) -> CollectorResult:
-        """Load the watch list and evaluate it."""
+        """Load the watch list (or fall back to the seed in memory) and evaluate it."""
         entries, error = load_indicator_entries(indicators_path)
-        if error:
-            return CollectorResult(complete=False, errors=[error])
-        return evaluate_entries(entries, context)
+        if not error:
+            return evaluate_entries(entries, context)
+        fallback_entries, fallback_error = load_indicator_entries(fallback_path)
+        result = evaluate_entries(fallback_entries, context) if not fallback_error else CollectorResult(complete=False)
+        result.violations.append(make_violation(
+            "watch_list_unusable", context.today,
+            "The watch list security/indicators.json is unusable (%s); checked the engine seed list instead" % error,
+            {"problem": error, "fallback": "engine seed list" if not fallback_error else fallback_error},
+            SeverityHint.CRITICAL))
+        result.notes.append("workspace watch list unusable; evaluated the engine seed list from memory"
+                            if not fallback_error else "no watch list could be loaded")
+        return result
 
     return collect
