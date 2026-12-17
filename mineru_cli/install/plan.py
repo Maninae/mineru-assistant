@@ -274,15 +274,6 @@ def build_plan(
             )
         )
 
-    extend(
-        plan_engine_claude_agents(
-            engine_agents_dir=engine_root / ENGINE_CLAUDE_AGENTS_DIR_NAME,
-            target_root=target_root,
-            target_root_resolved=target_root_resolved,
-            already_dests=already_dests,
-        )
-    )
-
     if profile_root is not None:
         for dir_name in PROFILE_OVERLAY_TEMPLATE_DIRS:
             extend(
@@ -327,6 +318,16 @@ def build_plan(
         )
 
         extend([_plan_session_settings(target_root, target_root_resolved)])
+
+    # After the session-settings pass, so a `.claude` symlink escaping the install gets its own message.
+    extend(
+        plan_engine_claude_agents(
+            engine_agents_dir=engine_root / ENGINE_CLAUDE_AGENTS_DIR_NAME,
+            target_root=target_root,
+            target_root_resolved=target_root_resolved,
+            already_dests=already_dests,
+        )
+    )
 
     # Stable order: MKDIRs keep walk order (top-down materialization); every
     # other action sorts by basename so `plan.render()` diffs stay readable.
