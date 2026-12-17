@@ -6,7 +6,7 @@ from pathlib import Path
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
-from security_scan.baseline_store import approve_findings, create_baseline, seed_missing_collectors  # noqa: E402
+from security_scan.baseline_store import approve_findings, create_baseline  # noqa: E402
 from security_scan.collectors import network_listeners  # noqa: E402
 from security_scan.diffing import annotate_first_seen, compute_findings  # noqa: E402
 from security_scan.machine_context import MachineContext  # noqa: E402
@@ -119,9 +119,8 @@ def test_approve_folds_changes_records_note_and_does_not_mutate_input():
     assert compute_findings(final.baseline, today) == []
 
 
-def test_seed_adds_only_new_complete_collectors_and_never_touches_existing():
-    baseline = create_baseline(snapshot("d0", agent=section([SKILL]), broken=section([HOOK], complete=False)), "d0")
-    assert sorted(baseline["collectors"]) == ["agent"]
-    seeded = seed_missing_collectors(baseline, snapshot("d1", agent=section([HOOK]), broken=section([HOOK]), fresh=section([SKILL])))
-    assert seeded == ["broken", "fresh"]
-    assert list(baseline["collectors"]["agent"]) == ["skill|example"]
+def test_section_missing_from_baseline_reports_every_item_added():
+    baseline = create_baseline(snapshot("d0", agent=section([SKILL])), "d0")
+    findings = compute_findings(baseline, snapshot("d1", agent=section([SKILL]), fresh=section([HOOK])))
+    assert kinds(findings) == [("added", HOOK["id"])]
+    assert "fresh" not in baseline["collectors"]

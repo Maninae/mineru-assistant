@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, List
 from health_watchdog.subprocess_deadline import run_with_deadline
 
 from security_scan.config import (
+    APPROVALS_LOG_FILE_NAME,
     BASELINE_FILE_NAME,
     FAQ_FILE_NAME,
     FAQ_TEMPLATE,
@@ -54,6 +55,7 @@ class WorkspacePaths:
     raw_dir: Path
     first_seen_file: Path
     private_config_file: Path
+    approvals_log: Path
 
     @classmethod
     def for_home(cls, mineru_home: Path) -> "WorkspacePaths":
@@ -70,6 +72,7 @@ class WorkspacePaths:
             raw_dir=cache_dir / "raw",
             first_seen_file=cache_dir / "first-seen.json",
             private_config_file=mineru_home / PRIVATE_CONFIG_RELATIVE_PATH,
+            approvals_log=security_dir / APPROVALS_LOG_FILE_NAME,
         )
 
     def snapshot_path(self, date_text: str) -> Path:

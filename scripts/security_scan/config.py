@@ -23,6 +23,7 @@ SECURITY_DIR_NAME = "security"
 BASELINE_FILE_NAME = "baseline.json"
 INDICATORS_FILE_NAME = "indicators.json"
 FAQ_FILE_NAME = "SECURITY-FAQ.md"
+APPROVALS_LOG_FILE_NAME = "approvals.log"
 PRIVATE_CONFIG_RELATIVE_PATH = Path("config") / "security-scan.json"
 
 SNAPSHOT_NAME_PREFIX = "security-snapshot__date="

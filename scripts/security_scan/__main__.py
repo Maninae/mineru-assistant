@@ -2,14 +2,16 @@
 
 Python 3.9 compatible (see config.py).
 
-  scan                         run every collector, write snapshot + raw report; exit 0
-                               even with findings, non-zero only if the scan could not run
+  init [--force-reinit --note]  create the approved baseline and seed the FAQ + watch list
+                               (the ONLY creator; refuses to overwrite without --force-reinit)
+  scan                         run every collector, write snapshot + raw report; exit 0 even
+                               with findings; 3 when the baseline is missing/unusable (never created here)
   pending                      list findings that differ from the baseline (newest snapshot)
   approve --all|--id ID... --note "why"
                                fold pending findings into the baseline (the only writer of
                                approved entries); `--all` skips indicator matches
 
-Exit codes: 0 ok, 1 scan/approve failed to run, 2 usage error or nothing to approve.
+Exit codes: 0 ok, 1 failed to run, 2 usage error or nothing to approve, 3 no usable baseline.
 The process ends with os._exit so a collector thread stuck in the kernel cannot block exit.
 """
 
@@ -33,7 +35,8 @@ from security_scan.config import (
 from security_scan.diffing import compute_findings
 from security_scan.machine_context import MachineContext
 from security_scan.model import FindingKind
-from security_scan.scan_pipeline import run_scan
+from security_scan.baseline_integrity import append_approvals_log
+from security_scan.scan_pipeline import run_init, run_scan
 from security_scan.untrusted_text import clean_untrusted, is_safe_finding_id
 from security_scan.workspace_files import WorkspacePaths, read_json, write_json_atomically
 
@@ -53,30 +56,51 @@ def newest_snapshot(paths: WorkspacePaths) -> Optional[Path]:
     return candidates[-1] if candidates else None
 
 
-def command_scan(paths: WorkspacePaths) -> int:
-    """Run the scan and print a one-line summary."""
+def machine_context_for(paths: WorkspacePaths):
+    """(MachineContext, max walk depth) from the per-install config."""
     private_values, config_error = load_private_config(paths.private_config_file)
     if config_error:
-        logger.warning("ignoring per-install config: %s", config_error)
+        logger.warning("ignoring per-install config: %s", clean_untrusted(config_error))
     context = MachineContext(
         home=Path.home(), mineru_home=paths.mineru_home, today=today_text(),
         project_roots=resolve_project_roots(private_values, paths.mineru_home),
     )
-    max_depth = int(private_values.get("project_walk_max_depth", DEFAULT_PROJECT_WALK_MAX_DEPTH))
-    report = run_scan(paths, context, max_depth)
+    return context, int(private_values.get("project_walk_max_depth", DEFAULT_PROJECT_WALK_MAX_DEPTH))
+
+
+def command_scan(paths: WorkspacePaths) -> int:
+    """Run the scan and print a one-line summary; non-zero when there was no usable baseline."""
+    context, max_depth = machine_context_for(paths)
+    report, exit_code = run_scan(paths, context, max_depth)
     summary = report["summary"]
-    print("security-scan %s: %d findings (%s), %d collector errors, %.1fs%s -> %s" % (
+    print("security-scan %s: %d findings (%s), %d collector errors, %.1fs, baseline %s -> %s" % (
         report["date"], summary["total_findings"], json.dumps(summary["by_severity_status"], sort_keys=True),
-        summary["collector_errors"], report["total_seconds"],
-        ", baseline created (%d items)" % report["baseline_item_count"] if report["baseline_created"] else "",
+        summary["collector_errors"], report["total_seconds"], report["baseline_state"],
         paths.raw_path(report["date"], "md")))
+    return exit_code
+
+
+def command_init(paths: WorkspacePaths, force_reinit: bool, note: str) -> int:
+    """Create the baseline (the only creator); refuse to overwrite unless --force-reinit with a note."""
+    if paths.baseline_file.exists() and not force_reinit:
+        print("a baseline already exists at %s; use --force-reinit --note \"why\" to replace it" % paths.baseline_file,
+              file=sys.stderr)
+        return 2
+    if force_reinit and not note.strip():
+        print("--force-reinit needs --note explaining why", file=sys.stderr)
+        return 2
+    context, max_depth = machine_context_for(paths)
+    summary = run_init(paths, context, max_depth, note.strip() or "initial baseline")
+    print("security-scan init %s: baseline created with %d items in %d sections%s" % (
+        context.today, summary["items"], summary["sections"],
+        "; seeded " + ", ".join(summary["seeded_files"]) if summary["seeded_files"] else ""))
     return 0
 
 
 def load_state_for_review(paths: WorkspacePaths):
     """(baseline, snapshot) or raise FileNotFoundError with a readable message."""
     if not paths.baseline_file.exists():
-        raise FileNotFoundError("no baseline yet at %s; run `scan` first" % paths.baseline_file)
+        raise FileNotFoundError("no baseline yet at %s; run `init` first" % paths.baseline_file)
     snapshot_path = newest_snapshot(paths)
     if snapshot_path is None:
         raise FileNotFoundError("no snapshot under %s; run `scan` first" % paths.snapshot_dir)
@@ -114,6 +138,8 @@ def command_approve(paths: WorkspacePaths, approve_all: bool, requested_ids: Lis
         print("nothing approved")
         return 2
     write_json_atomically(paths.baseline_file, outcome.baseline)
+    append_approvals_log(paths.approvals_log, "approve", today_text(), [finding["id"] for finding in outcome.approved],
+                         note.strip(), paths.baseline_file, outcome.baseline)
     for finding in outcome.approved:
         print("approved %s  %s" % (finding["id"], clean_untrusted(finding["summary"])))
     return 0
@@ -123,7 +149,10 @@ def build_parser() -> argparse.ArgumentParser:
     """argparse definition for the three commands."""
     parser = argparse.ArgumentParser(prog="python3 -m security_scan", description="Daily security scan.")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("scan", help="collect, snapshot, diff, write the raw report")
+    commands.add_parser("scan", help="collect, snapshot, diff, write the raw report (never writes the baseline)")
+    init = commands.add_parser("init", help="create the approved baseline (the only command that does)")
+    init.add_argument("--force-reinit", action="store_true", help="replace an existing baseline")
+    init.add_argument("--note", default="", help="why (required with --force-reinit)")
     commands.add_parser("pending", help="list findings not yet approved")
     approve = commands.add_parser("approve", help="fold pending findings into the baseline")
     selection = approve.add_mutually_exclusive_group(required=True)
@@ -142,6 +171,8 @@ def main(argv: List[str]) -> int:
     try:
         if arguments.command == "scan":
             return command_scan(paths)
+        if arguments.command == "init":
+            return command_init(paths, arguments.force_reinit, arguments.note)
         if arguments.command == "pending":
             return command_pending(paths)
         return command_approve(paths, arguments.all, arguments.ids, arguments.note)

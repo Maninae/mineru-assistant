@@ -3,23 +3,30 @@
 Python 3.9 compatible (see config.py).
 
 Order:
-  1. seed `security/` FAQ + indicators from the engine templates if absent
+  1. load the approved baseline; if missing or unusable, write a report with one critical
+     finding and stop (a scan NEVER creates or seeds the baseline; only `init` does)
   2. shared context: process table, socket table, project walk (each under a deadline)
   3. every registered collector, then the indicator collector, one at a time,
      each in a deadline-bounded thread (a hang or crash is a collector error)
-  4. write today's snapshot; create the baseline on the first run, or seed
-     sections for collectors the baseline has never seen
-  5. findings vs baseline, first-seen dates, raw report (.json + .md); retention
+  4. write today's snapshot
+  5. integrity findings + findings vs baseline, first-seen dates, raw report (.json + .md); retention
+`run_init` (the `init` command) seeds the FAQ and watch list, collects, and creates the baseline.
 The machine is only read; the only writes are under the workspace paths.
 """
 
 import logging
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, Optional, Tuple
 
 from security_scan import collectors
-from security_scan.baseline_store import create_baseline, seed_missing_collectors
+from security_scan.baseline_integrity import (
+    append_approvals_log,
+    integrity_findings,
+    structure_problem,
+    unusable_baseline_finding,
+)
+from security_scan.baseline_store import create_baseline
 from security_scan.collector_runner import run_collector, run_with_thread_deadline
 from security_scan.collectors import known_bad_indicators
 from security_scan.config import (
@@ -34,7 +41,8 @@ from security_scan.config import (
 from security_scan.home_paths import tildify_value
 from security_scan.diffing import annotate_first_seen, compute_findings
 from security_scan.machine_context import MachineContext
-from security_scan.model import SETUP_SECTION_NAME, CollectorResult, FindingKind
+from security_scan.model import SETUP_SECTION_NAME, CollectorResult
+from security_scan.report_payload import build_report
 from security_scan.process_inventory import read_process_inventory
 from security_scan.project_tree import walk_project_roots
 from security_scan.report_markdown import render_markdown
@@ -51,6 +59,8 @@ from security_scan.workspace_files import (
 )
 
 logger = logging.getLogger("security_scan")
+# Exit code of a scan that had no usable baseline (the report says why).
+EXIT_NO_BASELINE = 3
 
 
 def read_socket_table() -> list:
@@ -117,76 +127,77 @@ def build_snapshot(context: MachineContext, setup_timings: Dict[str, float]) -> 
     return {"schema": SCHEMA_VERSION, "date": context.today, "collectors": sections, "setup_seconds": setup_timings}
 
 
-def load_or_create_baseline(paths: WorkspacePaths, snapshot: Dict[str, Any], today: str) -> Dict[str, Any]:
-    """(baseline, created_now, seeded collector names) handling for this run."""
-    if not paths.baseline_file.exists():
-        baseline = create_baseline(snapshot, today)
-        write_json_atomically(paths.baseline_file, baseline)
-        return {"baseline": baseline, "created": True, "seeded": sorted(baseline["collectors"])}
-    baseline = read_json(paths.baseline_file)
-    seeded = seed_missing_collectors(baseline, snapshot)
-    if seeded:
-        write_json_atomically(paths.baseline_file, baseline)
-    return {"baseline": baseline, "created": False, "seeded": seeded}
-
-
-def inventory_rows(snapshot: Dict[str, Any], baseline: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """Per collector: item count, unchanged-vs-baseline count, seconds, completeness, notes."""
-    rows = {}  # type: Dict[str, Dict[str, Any]]
-    for name, section in snapshot["collectors"].items():
-        approved = baseline.get("collectors", {}).get(name)
-        unchanged = None
-        if approved is not None:
-            unchanged = sum(1 for item in section["items"]
-                            if item["id"] in approved and approved[item["id"]].get("facts") == item.get("facts"))
-        rows[name] = {"items": len(section["items"]), "unchanged": unchanged, "seconds": section["seconds"],
-                      "complete": section["complete"], "notes": section["notes"]}
-    return rows
-
-
-def build_report(snapshot: Dict[str, Any], baseline_state: Dict[str, Any], findings: List[Dict[str, Any]],
-                 total_seconds: float, seeded_files: List[str]) -> Dict[str, Any]:
-    """The raw report payload (also rendered to Markdown)."""
-    baseline = baseline_state["baseline"]
-    errors = [finding for finding in findings if finding["kind"] == FindingKind.COLLECTOR_ERROR.value]
-    others = [finding for finding in findings if finding["kind"] != FindingKind.COLLECTOR_ERROR.value]
-    counts = {}  # type: Dict[str, Dict[str, int]]
-    for finding in others:
-        row = counts.setdefault(finding["severity_hint"], {})
-        row[finding["status"]] = row.get(finding["status"], 0) + 1
-    return {
-        "date": snapshot["date"], "schema": SCHEMA_VERSION,
-        "baseline_state": "created" if baseline_state["created"] else "compared",
-        "baseline_created": baseline_state["created"], "baseline_seeded_collectors": baseline_state["seeded"],
-        "baseline_created_on": baseline.get("created"), "approval_count": len(baseline.get("approvals", [])),
-        "baseline_item_count": sum(len(section) for section in baseline.get("collectors", {}).values()),
-        "summary": {"by_severity_status": counts, "total_findings": len(others), "collector_errors": len(errors)},
-        "findings": others, "collector_errors": errors,
-        "inventory": inventory_rows(snapshot, baseline), "total_seconds": round(total_seconds, 1),
-        "seeded_workspace_files": seeded_files,
-    }
-
-
-def run_scan(paths: WorkspacePaths, context: MachineContext, max_depth: int) -> Dict[str, Any]:
-    """The whole scan; returns the raw report payload. Raises only if the workspace cannot be written."""
-    started = time.monotonic()
-    seeded_files = seed_from_templates(paths)
+def collect_snapshot(paths: WorkspacePaths, context: MachineContext, max_depth: int) -> Dict[str, Any]:
+    """Run the shared context and every collector, write today's snapshot, and return it."""
     setup_timings = build_context(context, max_depth)
     run_all_collectors(context, paths)
     snapshot = build_snapshot(context, setup_timings)
     write_json_atomically(paths.snapshot_path(context.today), snapshot)
-    baseline_state = load_or_create_baseline(paths, snapshot, context.today)
-    findings = compute_findings(baseline_state["baseline"], snapshot, diff_items=not baseline_state["created"])
+    return snapshot
+
+
+def run_init(paths: WorkspacePaths, context: MachineContext, max_depth: int, note: str) -> Dict[str, Any]:
+    """`init`: seed FAQ + watch list if absent, collect, and write a NEW baseline (the only creator).
+
+    The caller has already refused to overwrite an existing baseline without --force-reinit.
+    """
+    seeded_files = seed_from_templates(paths)
+    snapshot = collect_snapshot(paths, context, max_depth)
+    baseline = create_baseline(snapshot, context.today)
+    write_json_atomically(paths.baseline_file, baseline)
+    append_approvals_log(paths.approvals_log, "init", context.today, [], note, paths.baseline_file, baseline)
+    return {"items": sum(len(section) for section in baseline["collectors"].values()),
+            "sections": len(baseline["collectors"]), "seeded_files": seeded_files}
+
+
+def load_usable_baseline(paths: WorkspacePaths) -> Tuple[Optional[Dict[str, Any]], str, str]:
+    """(baseline, state, problem): state is "compared", "missing", or "invalid"."""
+    if not paths.baseline_file.exists():
+        return None, "missing", ""
+    try:
+        baseline = read_json(paths.baseline_file)
+    except (OSError, ValueError) as load_error:
+        return None, "invalid", "cannot parse: %s" % type(load_error).__name__
+    problem = structure_problem(baseline)
+    return (None, "invalid", problem) if problem else (baseline, "compared", "")
+
+
+def earlier_snapshot_count(paths: WorkspacePaths) -> int:
+    """How many dated snapshots exist (evidence that a baseline once did)."""
+    return len(list(paths.snapshot_dir.glob(SNAPSHOT_NAME_PREFIX + "*.json"))) if paths.snapshot_dir.is_dir() else 0
+
+
+def write_raw_report(paths: WorkspacePaths, report: Dict[str, Any]) -> None:
+    """Raw JSON (source of truth) and its Markdown view."""
+    write_json_atomically(paths.raw_path(report["date"], "json"), report)
+    write_text_atomically(paths.raw_path(report["date"], "md"), render_markdown(report))
+
+
+def run_scan(paths: WorkspacePaths, context: MachineContext, max_depth: int) -> Tuple[Dict[str, Any], int]:
+    """The `scan` command: (raw report payload, exit code). Never writes the baseline.
+
+    No usable baseline: nothing is collected; the report holds one critical finding and the
+    exit code is EXIT_NO_BASELINE.
+    """
+    started = time.monotonic()
+    baseline, state, problem = load_usable_baseline(paths)
+    if baseline is None:
+        finding = unusable_baseline_finding(state == "missing", earlier_snapshot_count(paths), problem)
+        annotate_first_seen([finding], {}, context.today)
+        report = build_report(context.today, [finding], time.monotonic() - started, baseline_state=state)
+        write_raw_report(paths, report)
+        return report, EXIT_NO_BASELINE
+    snapshot = collect_snapshot(paths, context, max_depth)
+    findings = integrity_findings(baseline, paths.baseline_file, paths.approvals_log) + compute_findings(baseline, snapshot)
     try:
         first_seen = read_json(paths.first_seen_file) if paths.first_seen_file.exists() else {}
     except (OSError, ValueError):
         first_seen = {}
     write_json_atomically(paths.first_seen_file, annotate_first_seen(findings, first_seen, context.today))
-    report = build_report(snapshot, baseline_state, findings, time.monotonic() - started, seeded_files)
-    write_json_atomically(paths.raw_path(context.today, "json"), report)
-    write_text_atomically(paths.raw_path(context.today, "md"), render_markdown(report))
+    report = build_report(context.today, findings, time.monotonic() - started, snapshot, baseline)
+    write_raw_report(paths, report)
     for directory, prefix, keep in ((paths.snapshot_dir, SNAPSHOT_NAME_PREFIX, RETAINED_SNAPSHOT_COUNT),
                                     (paths.raw_dir, RAW_NAME_PREFIX, RETAINED_RAW_REPORT_COUNT)):
-        for problem in prune_dated_files(directory, prefix, keep):
-            logger.warning("%s", clean_untrusted(problem))
-    return report
+        for problem_line in prune_dated_files(directory, prefix, keep):
+            logger.warning("%s", clean_untrusted(problem_line))
+    return report, 0

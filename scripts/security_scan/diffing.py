@@ -11,7 +11,8 @@ Rules:
   - removed: review; suppressed when the collector was incomplete today, the
     item's source failed (an unreadable source is not evidence something left), or
     the collector is observational (report_removed False: not running is not news).
-  - a collector the baseline has never seen produces no diff (see baseline_store.seed).
+  - a collector section the baseline lacks is diffed against nothing: every item is `added`
+    and stays pending until approved (a scan never seeds the baseline).
   - rule violations and indicator matches are reported every day until fixed or
     explicitly accepted via `approve`; indicator matches are always `critical`.
   - collector errors are always reported and can never be accepted.
@@ -20,7 +21,7 @@ Rules:
 import re
 from typing import Any, Dict, List
 
-from security_scan.model import FindingKind, FindingStatus, SEVERITY_ORDER, SeverityHint, make_finding
+from security_scan.model import SETUP_SECTION_NAME, FindingKind, FindingStatus, SEVERITY_ORDER, SeverityHint, make_finding
 
 DIGITS = re.compile(r"\d+")
 
@@ -82,14 +83,12 @@ def violation_and_indicator_findings(name: str, section: Dict[str, Any]) -> List
     return findings
 
 
-def compute_findings(baseline: Dict[str, Any], snapshot: Dict[str, Any], diff_items: bool = True) -> List[Dict[str, Any]]:
+def compute_findings(baseline: Dict[str, Any], snapshot: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Every finding for today, accepted ones removed, sorted by severity then category.
 
     Args:
-        baseline: the approved state (may have no collectors yet).
+        baseline: the approved state.
         snapshot: today's snapshot.
-        diff_items: False on the run that creates the baseline (only violations,
-            indicator matches and errors are reported then).
     """
     accepted = baseline.get("accepted", {})
     approved_collectors = baseline.get("collectors", {})
@@ -98,8 +97,8 @@ def compute_findings(baseline: Dict[str, Any], snapshot: Dict[str, Any], diff_it
         findings.extend(error_findings(name, section))
         findings.extend(finding for finding in violation_and_indicator_findings(name, section)
                         if finding["id"] not in accepted)
-        if diff_items and name in approved_collectors:
-            findings.extend(diff_collector(name, approved_collectors[name], section))
+        if name != SETUP_SECTION_NAME:
+            findings.extend(diff_collector(name, approved_collectors.get(name, {}), section))
     findings.sort(key=lambda finding: (SEVERITY_ORDER[SeverityHint(finding["severity_hint"])],
                                        finding["category"], finding["kind"], finding["subject"]))
     return findings
