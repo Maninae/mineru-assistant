@@ -37,6 +37,11 @@ READ_ONLY_DURING_AGENT="baseline.json approvals.log"
 paused_until_guard "$JOB_NAME"
 cd "$WORKSPACE"
 
+# A previous run killed mid-step must not leave the trust files read-only: reset at the START.
+for name in baseline.json approvals.log; do
+  [ -f "$WORKSPACE/security/$name" ] && chmod u+w "$WORKSPACE/security/$name"
+done
+
 MECHANICAL_LOG_DIR="$WORKSPACE/logs/$JOB_NAME"
 MECHANICAL_LOG="$MECHANICAL_LOG_DIR/mechanical-$(_today).log"
 mkdir -p "$MECHANICAL_LOG_DIR"
@@ -80,7 +85,6 @@ restore_guarded_modes() {
   done
   SAVED_MODES=""
 }
-trap restore_guarded_modes EXIT
 for name in $READ_ONLY_DURING_AGENT; do
   if [ -f "$SECURITY_DIR/$name" ]; then
     SAVED_MODES="$SAVED_MODES $name:$(stat -f '%Lp' "$SECURITY_DIR/$name")"
@@ -110,53 +114,77 @@ PAUSE_FILE="$WORKSPACE/cache/paused-jobs/$JOB_NAME.until"
 PAUSE_EXISTED_BEFORE=0
 [ -e "$PAUSE_FILE" ] && PAUSE_EXISTED_BEFORE=1
 
-# --- review agent: restricted (dontAsk + allowlist + reviewer agent), never bypassPermissions ---
+# --- finishing the agent step: runs exactly once, on the normal path AND from the EXIT trap ---
+# (a SIGTERM or timeout kill must not skip verification). Order: code/config fingerprint,
+# trust-file guard, file modes, alerts.
+AGENT_STEP_STARTED=0
+AGENT_STEP_FINISHED=0
 cc_rc=0
+fingerprint_rc=0
+guard_rc=0
+finish_agent_step() {
+  if [ "$AGENT_STEP_STARTED" -ne 1 ] || [ "$AGENT_STEP_FINISHED" -ne 0 ]; then
+    restore_guarded_modes
+    return 0
+  fi
+  AGENT_STEP_FINISHED=1
+  local after expected name
+  after="$(fingerprint_code_and_config)"
+  if [ "$FINGERPRINT_BEFORE" != "$after" ]; then
+    fingerprint_rc=1
+    diff <(echo "$FINGERPRINT_BEFORE") <(echo "$after") > "$GUARD_DIR/code-and-config-changes.txt" 2>&1
+    # Restore the trust files from backups whose hash matches the in-memory value, without Python.
+    for name in $GUARDED_FILES; do
+      expected="$(guard_expected_hash "$name")"
+      if [ "$expected" != "absent" ] && [ "$(file_sha "$SECURITY_DIR/$name")" != "$expected" ] \
+         && [ "$(file_sha "$GUARD_DIR/$name")" = "$expected" ]; then
+        chmod u+w "$SECURITY_DIR/$name" 2>/dev/null
+        cp -p "$GUARD_DIR/$name" "$SECURITY_DIR/$name"
+      fi
+    done
+    # A pause file that appeared during the agent step would silently skip the next run: set it aside.
+    if [ "$PAUSE_EXISTED_BEFORE" -eq 0 ] && [ -e "$PAUSE_FILE" ]; then
+      mv "$PAUSE_FILE" "$GUARD_DIR/pause-file-created-during-agent-step.until"
+    fi
+    cc_alert "$JOB_NAME" 1 "CRITICAL: code, instructions, agent definitions, settings, or pause files changed outside the allowed paths during the agent step; see $GUARD_DIR/code-and-config-changes.txt"
+  fi
+  run_with_timeout "$GUARD_STEP_TIMEOUT_SECONDS" "$JOB_NAME" -- \
+    scan_python verify-agent-writes --backup "$GUARD_DIR" "${GUARD_EXPECT_ARGS[@]}" || guard_rc=$?
+  restore_guarded_modes
+  if [ "$guard_rc" -ne 0 ]; then
+    cc_alert "$JOB_NAME" "$guard_rc" "agent-write guard restored security files the review agent changed; see $GUARD_DIR/guard-report.md"
+  fi
+  trap - TERM INT HUP
+  return 0
+}
+on_trigger_exit() {
+  local exit_code=$?
+  finish_agent_step
+  exit "$exit_code"
+}
+trap on_trigger_exit EXIT
+trap 'exit 143' TERM INT HUP
+
+# --- review agent: restricted (dontAsk + allowlist + reviewer agent), never bypassPermissions ---
 AGENT_HOME="$WORKSPACE/cache/$JOB_NAME/agent-home"
 mkdir -p "$AGENT_HOME"
 if scan_python agent-setup --settings-out "$GUARD_DIR/agent-settings.json" --args-out "$GUARD_DIR/cc-args.txt" \
      >>"$MECHANICAL_LOG" 2>&1; then
+  AGENT_STEP_STARTED=1
   CC_JOB_ARGS_FILE="$GUARD_DIR/cc-args.txt" CC_JOB_WORKDIR="$AGENT_HOME" \
     run_cc_job "$JOB_NAME" "$JOB_MODEL" "$WORKSPACE/recurring/security-scan.md" \
     "briefs_security/security-scan-*.md" || cc_rc=$?
+  # run_with_timeout resets the signal traps when it returns; put ours back.
+  trap 'exit 143' TERM INT HUP
 else
   cc_rc=1
   cc_alert "$JOB_NAME" 1 "review agent not started: its restricted setup failed (see logs/$JOB_NAME/mechanical-$(_today).log)"
 fi
+finish_agent_step
 
-# --- fingerprint check: anything that alters future runs must be unchanged ---
-FINGERPRINT_AFTER="$(fingerprint_code_and_config)"
-fingerprint_rc=0
-if [ "$FINGERPRINT_BEFORE" != "$FINGERPRINT_AFTER" ]; then
-  fingerprint_rc=1
-  diff <(echo "$FINGERPRINT_BEFORE") <(echo "$FINGERPRINT_AFTER") > "$GUARD_DIR/code-and-config-changes.txt" 2>&1
-  # Restore the trust files from backups whose hash matches the in-memory value, without Python.
-  for name in $GUARDED_FILES; do
-    expected="$(guard_expected_hash "$name")"
-    if [ "$expected" != "absent" ] && [ "$(file_sha "$SECURITY_DIR/$name")" != "$expected" ] \
-       && [ "$(file_sha "$GUARD_DIR/$name")" = "$expected" ]; then
-      chmod u+w "$SECURITY_DIR/$name" 2>/dev/null
-      cp -p "$GUARD_DIR/$name" "$SECURITY_DIR/$name"
-    fi
-  done
-  # A pause file that appeared during the agent step would silently skip the next run: set it aside.
-  if [ "$PAUSE_EXISTED_BEFORE" -eq 0 ] && [ -e "$PAUSE_FILE" ]; then
-    mv "$PAUSE_FILE" "$GUARD_DIR/pause-file-created-during-agent-step.until"
-  fi
-  cc_alert "$JOB_NAME" 1 "CRITICAL: code, instructions, agent definitions, settings, or pause files changed outside the allowed paths during the agent step; see $GUARD_DIR/code-and-config-changes.txt"
-fi
-
-# --- guard check: restore anything the agent broke, then put modes back ---
-guard_rc=0
-run_with_timeout "$GUARD_STEP_TIMEOUT_SECONDS" "$JOB_NAME" -- \
-  scan_python verify-agent-writes --backup "$GUARD_DIR" "${GUARD_EXPECT_ARGS[@]}" || guard_rc=$?
-restore_guarded_modes
-if [ "$guard_rc" -ne 0 ]; then
-  cc_alert "$JOB_NAME" "$guard_rc" "agent-write guard restored security files the review agent changed; see $GUARD_DIR/guard-report.md"
-fi
-
-# --- delivery: the trigger (never the agent) sends the agent's Telegram text, sanitized, only after the guard passed ---
-if [ "$guard_rc" -eq 0 ] && [ "$fingerprint_rc" -eq 0 ] && scan_python telegram-message --out "$GUARD_DIR/telegram-message.md" >>"$MECHANICAL_LOG" 2>&1; then
+# --- delivery: the trigger (never the agent) sends the agent's Telegram text, sanitized, only after both checks passed ---
+if [ "$AGENT_STEP_STARTED" -eq 1 ] && [ "$guard_rc" -eq 0 ] && [ "$fingerprint_rc" -eq 0 ] \
+   && scan_python telegram-message --out "$GUARD_DIR/telegram-message.md" >>"$MECHANICAL_LOG" 2>&1; then
   # DELIVER_BIN may be a multi-word command.
   # shellcheck disable=SC2086
   $DELIVER_BIN "$GUARD_DIR/telegram-message.md" || echo "[$(_timestamp)] telegram delivery failed"
