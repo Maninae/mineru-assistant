@@ -7,7 +7,9 @@ or name into a shell command (a file can be named `x;$(curl ...|sh)`). Instead i
 only a finding id, which is validated against the safe alphabet and must exist in today's
 raw report. Everything else is derived here and run as argument lists:
   - the local paths the finding names (subject and evidence), never under /Volumes
-  - per path: type, mode, owner, size, dates, sha256, symlink target, parent listing
+  - per path (lstat only; symlinks are never followed): type, mode, owner, size, dates, symlink
+    target, parent listing; regular files only: a capped sha256 (opened O_NOFOLLOW|O_NONBLOCK and
+    re-checked with fstat, so a FIFO or device is never read)
   - code signature, owning installer package, owning app bundle / Homebrew formula
   - no git: a repo's own config can make git run any program (gpg.program, fsmonitor),
     so file birth time, mtime, and snapshot dates stand in for history
@@ -18,13 +20,14 @@ Every output line goes through untrusted_text.clean_untrusted.
 """
 
 import datetime as dt
+import hashlib
 import os
 import plistlib
 import stat
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
-from security_scan.bounded_io import describe_failure, display_path, run_command, sha256_of_file
+from security_scan.bounded_io import display_path, run_command
 from security_scan.collectors.persistence import summarize_launchd_plist
 from security_scan.config import HOMEBREW_PREFIXES, SNAPSHOT_NAME_PREFIX
 from security_scan.local_walk import list_directory
@@ -35,6 +38,9 @@ from security_scan.untrusted_text import clean_untrusted
 from security_scan.workspace_files import WorkspacePaths, read_json
 
 MAX_PATHS_INSPECTED = 5
+# Bytes of a file hashed by inspect (a larger file is hashed over this prefix and says so).
+MAX_INSPECT_HASH_BYTES = 64 * 1024 * 1024
+HASH_CHUNK_BYTES = 1024 * 1024
 MAX_LISTING_NAMES = 30
 PATH_EVIDENCE_KEYS = frozenset({"path", "file", "executable", "plist", "plists", "program", "example_locations", "example_repos"})
 CODESIGN_ARGV = ["/usr/bin/codesign", "-dv", "--verbose=2"]
@@ -91,14 +97,49 @@ def timestamp(seconds: float) -> str:
     return dt.datetime.fromtimestamp(seconds).isoformat(timespec="seconds")
 
 
+def file_kind(mode: int) -> str:
+    """lstat type name: file, directory, symlink, fifo, device, socket, other."""
+    if stat.S_ISREG(mode):
+        return "file"
+    if stat.S_ISDIR(mode):
+        return "directory"
+    if stat.S_ISLNK(mode):
+        return "symlink"
+    if stat.S_ISFIFO(mode):
+        return "fifo"
+    if stat.S_ISCHR(mode) or stat.S_ISBLK(mode):
+        return "device"
+    return "socket" if stat.S_ISSOCK(mode) else "other"
+
+
+def capped_regular_file_digest(path: Path, max_bytes: int) -> str:
+    """sha256 of at most max_bytes of a REGULAR file, opened without following a symlink and
+    without blocking; re-checked with fstat after opening (a swap to a FIFO/device is refused)."""
+    descriptor = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            return "not hashed: not a regular file"
+        digest = hashlib.sha256()
+        remaining = max_bytes
+        while remaining > 0:
+            chunk = os.read(descriptor, min(HASH_CHUNK_BYTES, remaining))
+            if not chunk:
+                return "sha256 %s" % digest.hexdigest()
+            digest.update(chunk)
+            remaining -= len(chunk)
+        return "sha256 %s (first %d bytes only)" % (digest.hexdigest(), max_bytes)
+    finally:
+        os.close(descriptor)
+
+
 def file_facts(path: Path) -> List[str]:
-    """lstat facts, symlink target, sha256 (regular files), and the parent listing."""
+    """lstat facts, symlink target, capped sha256 (regular files only), and the parent listing."""
     facts = []  # type: List[str]
     try:
         info = os.lstat(str(path))
     except OSError as stat_error:
         return ["missing or unreadable: %s" % type(stat_error).__name__]
-    kind = "symlink" if stat.S_ISLNK(info.st_mode) else "directory" if stat.S_ISDIR(info.st_mode) else "file"
+    kind = file_kind(info.st_mode)
     facts.append("type %s, mode %04o, owner %s, size %d" % (kind, stat.S_IMODE(info.st_mode), owner_label(info.st_uid), info.st_size))
     birth = getattr(info, "st_birthtime", None)
     facts.append("created %s, modified %s, status changed %s" % (
@@ -107,9 +148,9 @@ def file_facts(path: Path) -> List[str]:
         facts.append("symlink target: %s" % os.readlink(str(path)))
     elif kind == "file":
         try:
-            facts.append("sha256 %s" % sha256_of_file(path))
+            facts.append(capped_regular_file_digest(path, MAX_INSPECT_HASH_BYTES))
         except OSError as read_error:
-            facts.append("sha256 unavailable: %s" % type(read_error).__name__)
+            facts.append("hash unavailable: %s" % type(read_error).__name__)
     try:
         subdirectories, files, links = list_directory(path.parent)
         names = sorted(subdirectories + files + links)
@@ -188,6 +229,14 @@ def snapshot_history(paths: WorkspacePaths, finding: Dict[str, Any]) -> List[str
     return ["item present in %d retained snapshots, first %s, last %s" % (len(dates), dates[0], dates[-1])]
 
 
+def is_regular_file_no_follow(path: Path) -> bool:
+    """True only for a regular file reached without following a final symlink."""
+    try:
+        return stat.S_ISREG(os.lstat(str(path)).st_mode)
+    except OSError:
+        return False
+
+
 def inspect_finding(paths: WorkspacePaths, today: str, finding_identifier: str, home: Path) -> List[str]:
     """All sanitized output lines for one finding (raises FindingNotFound)."""
     finding = load_finding(paths, today, finding_identifier)
@@ -201,7 +250,7 @@ def inspect_finding(paths: WorkspacePaths, today: str, finding_identifier: str, 
             lines.append("  on a removable volume: not inspected")
             continue
         details = file_facts(path)
-        if path.is_file() and not path.is_symlink():
+        if is_regular_file_no_follow(path):
             details += ownership_facts(path) + process_facts(path)
             if path.suffix == ".plist":
                 details += plist_facts(path)

@@ -43,7 +43,8 @@ from security_scan.model import FindingKind
 from security_scan.agent_write_guard import verify_agent_writes
 from security_scan.baseline_integrity import append_approvals_log
 from security_scan.faq_sections import append_owner_note
-from security_scan.investigation import FindingNotFound, inspect_finding
+from security_scan.collector_runner import run_with_thread_deadline
+from security_scan.investigation import FindingNotFound, inspect_finding, load_finding
 from security_scan.live_indicator_check import check_indicators_now, is_iso_date
 from security_scan.scan_pipeline import build_context, run_init, run_scan
 from security_scan.untrusted_text import clean_untrusted, is_safe_finding_id
@@ -51,6 +52,9 @@ from security_scan.workspace_files import WorkspacePaths, prune_dated_files, rea
 
 logger = logging.getLogger("security_scan")
 GUARD_RUN_PREFIX = "run-"
+# Hard wall-clock limits for the agent-facing commands (a stuck step is abandoned; os._exit ends the process).
+INSPECT_DEADLINE_SECONDS = 60
+CHECK_INDICATORS_DEADLINE_SECONDS = 180
 RETAINED_GUARD_RUN_COUNT = 30
 
 
@@ -164,10 +168,15 @@ def command_inspect(paths: WorkspacePaths, finding_identifier: str) -> int:
         print("not a finding id: %s" % clean_untrusted(finding_identifier, 40), file=sys.stderr)
         return 2
     try:
-        lines = inspect_finding(paths, today_text(), finding_identifier, Path.home())
+        load_finding(paths, today_text(), finding_identifier)
     except FindingNotFound as missing:
         print("finding %s: %s" % (finding_identifier, missing), file=sys.stderr)
         return 2
+    lines, error, _seconds = run_with_thread_deadline(
+        lambda: inspect_finding(paths, today_text(), finding_identifier, Path.home()), INSPECT_DEADLINE_SECONDS)
+    if error:
+        print("inspect %s stopped: %s" % (finding_identifier, clean_untrusted(error)), file=sys.stderr)
+        return 1
     print("\n".join(lines))
     return 0
 
@@ -178,7 +187,12 @@ def command_check_indicators(paths: WorkspacePaths, since: str) -> int:
         print("--only-new-since needs YYYY-MM-DD", file=sys.stderr)
         return 2
     context, max_depth = machine_context_for(paths)
-    print("\n".join(check_indicators_now(paths, context, max_depth, since, build_context)))
+    lines, error, _seconds = run_with_thread_deadline(
+        lambda: check_indicators_now(paths, context, max_depth, since, build_context), CHECK_INDICATORS_DEADLINE_SECONDS)
+    if error:
+        print("check-indicators stopped: %s" % clean_untrusted(error), file=sys.stderr)
+        return 1
+    print("\n".join(lines))
     return 0
 
 
