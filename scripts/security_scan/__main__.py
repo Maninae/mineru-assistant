@@ -8,6 +8,8 @@ Python 3.9 compatible (see config.py).
                                with findings; 3 when the baseline is missing/unusable (never created here)
   pending                      list findings that differ from the baseline (newest snapshot)
   inspect <finding-id>         read-only investigation of one finding in today's report (no shell)
+  verify-agent-writes --backup <dir>
+                               after the agent step: restore any trust file it broke; non-zero if so
   check-indicators [--only-new-since YYYY-MM-DD]
                                evaluate watch-list entries against the machine now
   approve --all|--id ID... --note "why"
@@ -38,15 +40,18 @@ from security_scan.config import (
 from security_scan.diffing import compute_findings
 from security_scan.machine_context import MachineContext
 from security_scan.model import FindingKind
+from security_scan.agent_write_guard import verify_agent_writes
 from security_scan.baseline_integrity import append_approvals_log
 from security_scan.faq_sections import append_owner_note
 from security_scan.investigation import FindingNotFound, inspect_finding
 from security_scan.live_indicator_check import check_indicators_now, is_iso_date
 from security_scan.scan_pipeline import build_context, run_init, run_scan
 from security_scan.untrusted_text import clean_untrusted, is_safe_finding_id
-from security_scan.workspace_files import WorkspacePaths, read_json, write_json_atomically
+from security_scan.workspace_files import WorkspacePaths, prune_dated_files, read_json, write_json_atomically
 
 logger = logging.getLogger("security_scan")
+GUARD_RUN_PREFIX = "run-"
+RETAINED_GUARD_RUN_COUNT = 30
 
 
 def today_text() -> str:
@@ -177,6 +182,21 @@ def command_check_indicators(paths: WorkspacePaths, since: str) -> int:
     return 0
 
 
+def command_verify_agent_writes(paths: WorkspacePaths, backup: str) -> int:
+    """Check the agent's writes against the pre-run backup; restore violations; non-zero if any."""
+    backup_path = Path(backup)
+    guard_root = paths.mineru_home / "cache" / "security-scan" / "guard"
+    if not backup_path.is_dir() or guard_root.resolve() not in backup_path.resolve().parents:
+        print("--backup must be a run folder under %s" % guard_root, file=sys.stderr)
+        return 2
+    findings = verify_agent_writes(paths, backup_path)
+    for finding in findings:
+        print("GUARD %s: %s" % (finding["id"], clean_untrusted(finding["summary"])))
+    prune_dated_files(guard_root, GUARD_RUN_PREFIX, RETAINED_GUARD_RUN_COUNT)
+    print("verify-agent-writes: %d violations%s" % (len(findings), ", files restored" if findings else ""))
+    return 1 if findings else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """argparse definition for the three commands."""
     parser = argparse.ArgumentParser(prog="python3 -m security_scan", description="Daily security scan.")
@@ -193,6 +213,8 @@ def build_parser() -> argparse.ArgumentParser:
     approve.add_argument("--note", required=True, help="why this is approved")
     inspect = commands.add_parser("inspect", help="read-only investigation of one finding in today's report")
     inspect.add_argument("finding_id", help="a finding id from today's raw report")
+    guard = commands.add_parser("verify-agent-writes", help="enforce the trust rules after the agent step")
+    guard.add_argument("--backup", required=True, help="the run's backup folder under cache/security-scan/guard/")
     check = commands.add_parser("check-indicators", help="evaluate the watch list against the machine now")
     check.add_argument("--only-new-since", default="", help="only entries added on or after YYYY-MM-DD")
     return parser
@@ -211,6 +233,8 @@ def main(argv: List[str]) -> int:
             return command_init(paths, arguments.force_reinit, arguments.note)
         if arguments.command == "inspect":
             return command_inspect(paths, arguments.finding_id)
+        if arguments.command == "verify-agent-writes":
+            return command_verify_agent_writes(paths, arguments.backup)
         if arguments.command == "check-indicators":
             return command_check_indicators(paths, arguments.only_new_since)
         if arguments.command == "pending":

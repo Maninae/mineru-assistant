@@ -20,7 +20,7 @@ import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Tuple
 
 from security_scan.bounded_io import display_path, read_text_bounded
 from security_scan.local_walk import safe_glob
@@ -136,6 +136,18 @@ def check_git_remote_host(check: Dict[str, object], context: MachineContext) -> 
             for item in context.items_of("git_remotes")
             if item["facts"]["host_owner"].split("/", 1)[0] == host]
 
+
+# Fields each check type needs ("a|b" = either one), used to validate agent additions.
+REQUIRED_CHECK_FIELDS = {
+    "path_exists": ("path",),
+    "path_glob": ("pattern",),
+    "file_contains": ("path", "literal|regex"),
+    "launchd_label": ("label",),
+    "process_name": ("name",),
+    "listening_port": ("port",),
+    "authorized_keys_comment": ("contains",),
+    "git_remote_host": ("host",),
+}  # type: Dict[str, Tuple[str, ...]]
 
 CHECKS = {
     "path_exists": check_path_exists,
