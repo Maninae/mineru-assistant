@@ -26,6 +26,7 @@ from security_scan.config import LARGE_SETUP_JS_BYTES
 from security_scan.machine_context import MachineContext
 from security_scan.removable_volumes import lands_on_removable_volume, safe_is_dir, safe_is_file
 from security_scan.model import CollectorResult, make_item, make_violation
+from security_scan.referenced_scripts import add_script_items, local_files_in_command
 
 
 def load_json_file(path: Path, result: CollectorResult, source: str) -> Any:
@@ -39,15 +40,21 @@ def load_json_file(path: Path, result: CollectorResult, source: str) -> Any:
 
 
 def add_settings_items(path: Path, settings: Any, result: CollectorResult, source: str) -> None:
-    """Hooks, status line, and env key names of one settings file."""
+    """Hooks, status line, env key names of one settings file, and the local scripts its hooks run.
+
+    Relative hook paths resolve against the folder holding `.claude/` (or `hooks/` for a plugin).
+    """
     where = display_path(path)
+    project_dir = path.parent.parent
     for hook in parsing.extract_hooks(settings):
+        add_script_items(local_files_in_command(hook["command"], project_dir), "hook-scripts", True, result)
         result.items.append(make_item(
             "hook|%s|%s|%s|%s" % (where, hook["event"], hook["matcher"], parsing.command_digest(hook["command"])),
             source, facts=parsing.stored_command(hook["command"]),
             info={"file": where, "event": hook["event"]}, alert_high=True))
     status_command = parsing.extract_status_line_command(settings)
     if status_command:
+        add_script_items(local_files_in_command(status_command, project_dir), "hook-scripts", True, result)
         result.items.append(make_item(
             "statusline|%s" % where, source, facts=parsing.stored_command(status_command), alert_high=True))
     keys = parsing.env_key_names(settings)

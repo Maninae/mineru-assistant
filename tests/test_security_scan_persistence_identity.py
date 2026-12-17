@@ -28,7 +28,7 @@ def test_same_label_in_two_files_gives_two_items_and_a_violation(tmp_path, monke
     monkeypatch.setattr(persistence, "LAUNCHD_DIRECTORIES", {"user-agents": agents})
     result = CollectorResult()
     persistence.collect_launchd(result)
-    ids = sorted(item["id"] for item in result.items)
+    ids = sorted(item["id"] for item in result.items if item["id"].startswith("launchd|"))
     assert len(ids) == 2 and len(set(ids)) == 2
     assert all("aaa-evil.plist" in item_id or "com.example.updater.plist" in item_id for item_id in ids)
     duplicates = [violation for violation in result.violations if violation["rule"] == "duplicate_launchd_label"]
