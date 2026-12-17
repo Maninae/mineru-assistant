@@ -61,27 +61,36 @@ def evaluate_entries(entries: List[Any], context: MachineContext) -> CollectorRe
 
 
 def make_collector(indicators_path: Path, fallback_path: Path = INDICATORS_TEMPLATE):
-    """Bind the watch-list path (and the engine seed used when it is unusable) into collect(context).
+    """Bind the watch-list path (and the engine seed list) into collect(context).
 
-    An unusable workspace watch list is a CRITICAL violation (scoped to today, so accepting it
-    once never hides a later loss); the engine's seed list is then evaluated from memory and
-    nothing is written back to the workspace (re-seeding is `init`'s job only).
+    - The workspace list is evaluated together with every engine-seed entry whose id it lacks
+      (from memory), so an emptied or trimmed list cannot blind the scan.
+    - Each missing seed id is a CRITICAL violation; an unusable workspace list is too. Both are
+      scoped to today (accepting one once never hides a later loss). Nothing is written back.
     """
 
     def collect(context: MachineContext) -> CollectorResult:
-        """Load the watch list (or fall back to the seed in memory) and evaluate it."""
+        """Evaluate workspace entries plus any seed entries missing from them."""
+        seed_entries, seed_error = load_indicator_entries(fallback_path)
         entries, error = load_indicator_entries(indicators_path)
-        if not error:
-            return evaluate_entries(entries, context)
-        fallback_entries, fallback_error = load_indicator_entries(fallback_path)
-        result = evaluate_entries(fallback_entries, context) if not fallback_error else CollectorResult(complete=False)
-        result.violations.append(make_violation(
-            "watch_list_unusable", context.today,
-            "The watch list security/indicators.json is unusable (%s); checked the engine seed list instead" % error,
-            {"problem": error, "fallback": "engine seed list" if not fallback_error else fallback_error},
-            SeverityHint.CRITICAL))
-        result.notes.append("workspace watch list unusable; evaluated the engine seed list from memory"
-                            if not fallback_error else "no watch list could be loaded")
+        workspace_ids = {str(entry.get("id")) for entry in entries if isinstance(entry, dict)}
+        missing_seeds = [entry for entry in seed_entries if isinstance(entry, dict) and str(entry.get("id")) not in workspace_ids]
+        result = evaluate_entries(entries + missing_seeds, context)
+        if seed_error:
+            result.errors.append("engine seed list unusable: %s" % seed_error)
+        if error:
+            result.violations.append(make_violation(
+                "watch_list_unusable", context.today,
+                "The watch list security/indicators.json is unusable (%s); checked the engine seed list instead" % error,
+                {"problem": error}, SeverityHint.CRITICAL))
+            result.notes.append("workspace watch list unusable; evaluated the engine seed list from memory")
+        elif missing_seeds:
+            result.notes.append("%d engine seed indicators missing from the watch list; evaluated from memory" % len(missing_seeds))
+        for entry in missing_seeds if not error else []:
+            result.violations.append(make_violation(
+                "seed_indicator_missing", "%s|%s" % (entry.get("id"), context.today),
+                "Engine seed indicator %s is missing from security/indicators.json (checked from memory)" % entry.get("id"),
+                {"indicator_id": str(entry.get("id"))}, SeverityHint.CRITICAL))
         return result
 
     return collect
