@@ -48,14 +48,13 @@ def test_path_checks_expand_home_and_globs(tmp_path, context, monkeypatch):
     assert len(evaluate_check({"type": "path_glob", "pattern": "$TMPDIR/.stk_*"}, context)) == 1
 
 
-def test_file_contains_literal_and_regex(tmp_path, context):
+def test_file_contains_is_literal_only(tmp_path, context):
     settings = tmp_path / "settings.json"
     settings.write_text('{"hooks": {"SessionStart": "node .github/setup.js"}}')
     assert evaluate_check({"type": "file_contains", "path": str(settings), "literal": ".github/setup.js"}, context)
-    assert evaluate_check({"type": "file_contains", "path": str(settings), "regex": r"setup\.js\b"}, context)
     assert evaluate_check({"type": "file_contains", "path": str(settings), "literal": "absent"}, context) == []
     with pytest.raises(IndicatorCheckError):
-        evaluate_check({"type": "file_contains", "path": str(settings), "regex": "("}, context)
+        evaluate_check({"type": "file_contains", "path": str(settings), "regex": r"setup\.js"}, context)
 
 
 def test_item_backed_checks(context):

@@ -5,7 +5,7 @@ Python 3.9 compatible (see config.py).
 Check types (the `type` field of each entry in an indicator's `checks` list):
   - path_exists       {"path": "~/.cheopis"}
   - path_glob         {"pattern": "~/Library/com.apple.*/SystemUpdate"}
-  - file_contains     {"path": "<path or glob>", "literal": "..."} or {"regex": "..."}
+  - file_contains     {"path": "<path or glob>", "literal": "..."}   (literal substring only, no regex)
   - launchd_label     {"label": "com.finder.helper"}            (plists seen by persistence)
   - process_name      {"name": "autossh"}                      (running executable basename)
   - listening_port    {"port": 2375, "non_loopback_only": true} (listeners seen today)
@@ -17,7 +17,6 @@ Adding a type: write `check_<type>(check, context) -> List[str]` and register it
 """
 
 import os
-import re
 import tempfile
 from pathlib import Path
 from typing import Callable, Dict, List, Tuple
@@ -29,13 +28,15 @@ from security_scan.removable_volumes import is_on_removable_volume, safe_is_file
 from security_scan.socket_table import BindScope
 
 MAX_GLOB_MATCHES = 50
+# Bytes read from each file a file_contains check scans (the first N; the rest is never read).
+MAX_INDICATOR_SCAN_BYTES = 512 * 1024
 # Literal path components required before the first wildcard (refuses `/*/x`, `/Users/*`).
 MIN_LITERAL_GLOB_COMPONENTS = 2
 GLOB_CHARACTERS = ("*", "?", "[")
 
 
 class IndicatorCheckError(ValueError):
-    """A check is malformed (missing field, bad regex, unknown type)."""
+    """A check is malformed (missing or unsupported field, refused glob, unknown type)."""
 
 
 def required_field(check: Dict[str, object], name: str) -> str:
@@ -107,24 +108,22 @@ def check_path_glob(check: Dict[str, object], context: MachineContext) -> List[s
 
 
 def check_file_contains(check: Dict[str, object], context: MachineContext) -> List[str]:
-    """Evidence for each matching file whose first 512 KB contain the literal or regex (bounded read)."""
+    """Evidence for each matching file whose first MAX_INDICATOR_SCAN_BYTES contain the literal.
+
+    Literal substring matching only: a regular expression from the watch list could backtrack
+    for hours while holding the interpreter, so any other matching field is refused.
+    """
+    unsupported = sorted(set(check) - {"type", "path", "literal"})
+    if unsupported:
+        raise IndicatorCheckError("file_contains supports only path + literal (got %s)" % ", ".join(unsupported))
     path_text = required_field(check, "path")
-    literal = check.get("literal")
-    regex_text = check.get("regex")
-    if not literal and not regex_text:
-        raise IndicatorCheckError("file_contains needs `literal` or `regex`")
-    try:
-        pattern = re.compile(str(regex_text)) if regex_text else None
-    except re.error as regex_error:
-        raise IndicatorCheckError("bad regex %r: %s" % (regex_text, regex_error))
+    literal = required_field(check, "literal")
     evidence = []  # type: List[str]
     for path in matching_paths(path_text):
         if not safe_is_file(path):
             continue
-        text, _reason = read_text_bounded(Path(path))
-        if text is None:
-            continue
-        if (literal and str(literal) in text) or (pattern is not None and pattern.search(text)):
+        text, _reason = read_text_bounded(Path(path), max_bytes=MAX_INDICATOR_SCAN_BYTES)
+        if text is not None and literal in text:
             evidence.append("content match in %s" % display_path(Path(path)))
     return evidence
 
@@ -173,7 +172,7 @@ def check_git_remote_host(check: Dict[str, object], context: MachineContext) -> 
 REQUIRED_CHECK_FIELDS = {
     "path_exists": ("path",),
     "path_glob": ("pattern",),
-    "file_contains": ("path", "literal|regex"),
+    "file_contains": ("path", "literal"),
     "launchd_label": ("label",),
     "process_name": ("name",),
     "listening_port": ("port",),

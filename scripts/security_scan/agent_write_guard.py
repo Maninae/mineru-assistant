@@ -75,6 +75,9 @@ def addition_problem(entry: Any) -> str:
             return "unknown check type"
         if not all(any(check.get(option) for option in field.split("|")) for field in fields):
             return "check %s lacks a required field" % check.get("type")
+        unexpected = set(check) - set(fields) - {"type", "non_loopback_only"}
+        if unexpected:
+            return "check %s has unsupported fields %s" % (check.get("type"), ", ".join(sorted(unexpected)))
         for key in ("pattern", "path"):
             if isinstance(check.get(key), str) and any(mark in check[key] for mark in "*?["):
                 problem = glob_problem(check[key])
