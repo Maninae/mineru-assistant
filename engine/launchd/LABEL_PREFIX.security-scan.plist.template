@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{{LAUNCHD_PREFIX}}.security-scan</string>
+
+    <!-- bash must be the job's program: the Full Disk Access grant that lets the scan read
+         the privacy-permission databases follows the launchd job's main program. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>{{MINERU_HOME}}/scripts/trigger-security-scan-claude-code.sh</string>
+    </array>
+
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>5</integer>
+        <key>Minute</key>
+        <integer>15</integer>
+    </dict>
+
+    <key>TimeOut</key>
+    <integer>4500</integer>
+
+    <key>StandardOutPath</key>
+    <string>{{MINERU_HOME}}/logs/security-scan/launchd-stdout.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>{{MINERU_HOME}}/logs/security-scan/launchd-stderr.log</string>
+
+    <key>WorkingDirectory</key>
+    <string>{{MINERU_HOME}}</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>{{MINERU_HOME}}/bin:{{USER_HOME}}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <key>HOME</key>
+        <string>{{USER_HOME}}</string>
+        <key>MINERU_HOME</key>
+        <string>{{MINERU_HOME}}</string>
+        <key>MINERU_LAUNCHD_PREFIX</key>
+        <string>{{LAUNCHD_PREFIX}}</string>
+        <key>MINERU_KEYCHAIN_ACCOUNT</key>
+        <string>{{KEYCHAIN_ACCOUNT}}</string>
+        <key>MINERU_INJECT_QUEUE_DIR</key>
+        <string>{{MINERU_INJECT_QUEUE_DIR}}</string>
+        <key>MINERU_BROWSER_PORT</key>
+        <string>{{BROWSER_PORT}}</string>
+        <key>MINERU_BROWSER_PID_FILE</key>
+        <string>{{BROWSER_PID_FILE}}</string>{{#if GOG_ACCOUNT}}
+        <key>GOG_ACCOUNT</key>
+        <string>{{GOG_ACCOUNT}}</string>{{/if}}{{#if CLAUDE_CONFIG_DIR}}
+        <key>CLAUDE_CONFIG_DIR</key>
+        <string>{{CLAUDE_CONFIG_DIR}}</string>{{/if}}
+    </dict>
+</dict>
+</plist>
