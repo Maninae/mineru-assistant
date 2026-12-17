@@ -24,7 +24,13 @@ from typing import Callable, Dict, List, Tuple
 from security_scan.bounded_io import display_path, read_text_bounded
 from security_scan.local_walk import safe_glob
 from security_scan.machine_context import MachineContext
-from security_scan.removable_volumes import is_on_removable_volume, safe_is_file, strip_data_firmlink
+from security_scan.removable_volumes import (
+    is_on_removable_volume,
+    is_system_volumes_prefix,
+    is_volume_prefix,
+    safe_is_file,
+    strip_data_firmlink,
+)
 from security_scan.socket_table import BindScope
 
 MAX_GLOB_MATCHES = 50
@@ -73,8 +79,8 @@ def glob_problem(pattern: str) -> str:
         return ""
     if len(literal) < MIN_LITERAL_GLOB_COMPONENTS:
         return "wildcard too close to the filesystem root"
-    if literal[:1] == ["Volumes"] or literal[:2] == ["System", "Volumes"] or literal == ["System"]:
-        return "glob reaches into /Volumes or /System/Volumes"
+    if is_volume_prefix(literal) or is_system_volumes_prefix(literal):
+        return "glob reaches into /Volumes, /System/Volumes, or an autofs mount"
     if is_on_removable_volume("/" + "/".join(literal)):
         return "glob prefix resolves onto a removable volume"
     return ""

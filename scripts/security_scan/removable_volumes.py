@@ -19,12 +19,16 @@ removable volume is ever stat'ed, listed, opened, hashed, or code-signed by this
 import errno
 import os
 import stat
+import unicodedata
 from pathlib import Path
 from typing import List, Optional, Union
 
 REMOVABLE_VOLUME_ROOT = "/Volumes"
 SYSTEM_VOLUMES_ROOT = "/System/Volumes"
 DATA_FIRMLINK_PREFIX = "/System/Volumes/Data"
+DATA_FIRMLINK_KEYS = ["system", "volumes", "data"]
+# Roots never touched: removable/external disks, and autofs mount points (network homes and shares).
+OFF_LIMITS_ROOT_KEYS = frozenset({"volumes", "home", "network", "net"})
 MAX_SYMLINK_HOPS = 40
 
 
@@ -32,22 +36,47 @@ class RemovableVolumePathError(OSError):
     """Raised instead of touching a path that is, or resolves into, a removable volume."""
 
 
+def component_key(part: str) -> str:
+    """How the filesystem compares a path component: NFC-normalized and case-folded.
+
+    APFS on macOS is case-insensitive and normalization-insensitive, so `/volumes`,
+    `/VOLUMES`, and a decomposed spelling all name `/Volumes`. EVERY path comparison in
+    this package goes through this function.
+    """
+    return unicodedata.normalize("NFC", part).casefold()
+
+
+def component_keys(parts: List[str]) -> List[str]:
+    """component_key of each part."""
+    return [component_key(part) for part in parts]
+
+
+def strip_data_firmlink_parts(parts: List[str]) -> List[str]:
+    """Components with a leading `/System/Volumes/Data` (any case) removed: the same folder through the firmlink."""
+    if component_keys(parts[:3]) == DATA_FIRMLINK_KEYS:
+        return parts[3:]
+    return parts
+
+
 def strip_data_firmlink(text: str) -> str:
-    """`/System/Volumes/Data/x` -> `/x` (the same directory through the firmlink)."""
-    if text == DATA_FIRMLINK_PREFIX:
-        return "/"
-    if text.startswith(DATA_FIRMLINK_PREFIX + "/"):
-        return text[len(DATA_FIRMLINK_PREFIX):]
-    return text
+    """`/System/Volumes/Data/x` (any case) -> `/x`."""
+    return "/" + "/".join(strip_data_firmlink_parts([part for part in text.split("/") if part]))
 
 
 def is_volume_prefix(parts: List[str]) -> bool:
-    """True when resolved components are under /Volumes (removable and external disks mount there).
+    """True when resolved components are under an off-limits root: /Volumes (removable and external
+    disks) or an autofs mount point (/home, /Network, /net), compared case-insensitively.
 
     Other `/System/Volumes/*` volumes (Preboot, VM, Update, ...) are internal system volumes:
     `/System/Cryptexes/App` resolves into Preboot and holds ordinary Apple daemons.
     """
-    return parts[:1] == ["Volumes"]
+    return bool(parts) and component_key(parts[0]) in OFF_LIMITS_ROOT_KEYS
+
+
+def is_system_volumes_prefix(parts: List[str]) -> bool:
+    """True for `/System` alone or `/System/Volumes/...` (any case): a glob there could reach a volume."""
+    keys = component_keys(parts[:2])
+    return keys == ["system"] or keys == ["system", "volumes"]
 
 
 def is_on_removable_volume(path: Union[str, Path]) -> bool:
@@ -75,9 +104,7 @@ def resolved_real_path(path: Union[str, Path]) -> Optional[str]:
             if resolved:
                 resolved.pop()
             continue
-        resolved.append(part)
-        stripped = strip_data_firmlink("/" + "/".join(resolved))
-        resolved = [piece for piece in stripped.split("/") if piece]
+        resolved = strip_data_firmlink_parts(resolved + [part])
         if is_volume_prefix(resolved):
             return None
         candidate = "/" + "/".join(resolved)
@@ -122,4 +149,4 @@ def safe_is_dir(path: Union[str, Path]) -> bool:
 
 def is_volume_path_text(text: str) -> bool:
     """Text-only check (no filesystem access) used for paths read from the process table."""
-    return is_volume_prefix([part for part in strip_data_firmlink(os.path.normpath(text)).split("/") if part])
+    return is_volume_prefix(strip_data_firmlink_parts([part for part in os.path.normpath(text).split("/") if part]))
