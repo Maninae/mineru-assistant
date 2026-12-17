@@ -66,6 +66,46 @@ fi
 GUARD_DIR="$WORKSPACE/cache/$JOB_NAME/guard/run-$(_timestamp)"
 mkdir -p "$GUARD_DIR"
 
+# --- the trigger's own verdict, computed before the agent runs: the agent can neither suppress nor shape it ---
+ATTENTION_FILE="$GUARD_DIR/attention-line.txt"
+ATTENTION_SENT=0
+# A message that never went out is a failed run (EX_TEMPFAIL), never a silent exit 0.
+DELIVERY_FAILED=0
+DELIVERY_FAILED_EXIT=75
+attention_rc=0
+scan_python attention-line --out "$ATTENTION_FILE" >>"$MECHANICAL_LOG" 2>&1 || attention_rc=$?
+if [ "$attention_rc" -ne 0 ] && [ "$attention_rc" -ne 3 ]; then
+  printf 'Security scan %s: needs attention. The attention check itself failed (exit %s); see logs/%s/.\n' \
+    "$(_today)" "$attention_rc" "$JOB_NAME" > "$ATTENTION_FILE"
+fi
+deliver_attention_line() {
+  if [ "$ATTENTION_SENT" -ne 0 ] || [ ! -s "$ATTENTION_FILE" ]; then
+    return 0
+  fi
+  ATTENTION_SENT=1
+  # shellcheck disable=SC2086
+  if ! $DELIVER_BIN --plain-file "$ATTENTION_FILE"; then
+    DELIVERY_FAILED=1
+    echo "[$(_timestamp)] attention line delivery failed"
+  fi
+}
+
+# The EXIT trap goes in BEFORE research, so a kill at any later point still sends the line above.
+# finish_agent_step is defined further down; until then there is no agent step to finish.
+on_trigger_exit() {
+  local exit_code=$?
+  if declare -F finish_agent_step >/dev/null; then
+    finish_agent_step
+  fi
+  deliver_attention_line
+  if [ "$exit_code" -eq 0 ] && [ "$DELIVERY_FAILED" -ne 0 ]; then
+    exit_code=$DELIVERY_FAILED_EXIT
+  fi
+  exit "$exit_code"
+}
+trap on_trigger_exit EXIT
+trap 'exit 143' TERM INT HUP
+
 # --- threat research: a separate search-only call (WebSearch, no WebFetch) BEFORE the review. Fixed prompt (only a date filled
 # in, no scan data), no settings sources, no file or shell tools, empty working folder. Its stdout
 # is sanitized into cache/security-scan/research/<date>.md; a failure writes a note, never blocks. ---
@@ -85,6 +125,7 @@ if scan_python research-setup --settings-out "$GUARD_DIR/research-settings.json"
 else
   research_rc=1
 fi
+trap 'exit 143' TERM INT HUP
 echo "[$(_timestamp)] research step exit code: $research_rc" >>"$MECHANICAL_LOG"
 scan_python research-capture --raw "$GUARD_DIR/research-raw.txt" --exit-code "$research_rc" >>"$MECHANICAL_LOG" 2>&1 || true
 
@@ -119,30 +160,6 @@ for name in $READ_ONLY_DURING_AGENT; do
     chmod 0444 "$SECURITY_DIR/$name"
   fi
 done
-
-# --- the trigger's own verdict, computed before the agent runs: the agent can neither suppress nor shape it ---
-ATTENTION_FILE="$GUARD_DIR/attention-line.txt"
-ATTENTION_SENT=0
-# A message that never went out is a failed run (EX_TEMPFAIL), never a silent exit 0.
-DELIVERY_FAILED=0
-DELIVERY_FAILED_EXIT=75
-attention_rc=0
-scan_python attention-line --out "$ATTENTION_FILE" >>"$MECHANICAL_LOG" 2>&1 || attention_rc=$?
-if [ "$attention_rc" -ne 0 ] && [ "$attention_rc" -ne 3 ]; then
-  printf 'Security scan %s: needs attention. The attention check itself failed (exit %s); see logs/%s/.\n' \
-    "$(_today)" "$attention_rc" "$JOB_NAME" > "$ATTENTION_FILE"
-fi
-deliver_attention_line() {
-  if [ "$ATTENTION_SENT" -ne 0 ] || [ ! -s "$ATTENTION_FILE" ]; then
-    return 0
-  fi
-  ATTENTION_SENT=1
-  # shellcheck disable=SC2086
-  if ! $DELIVER_BIN --plain-file "$ATTENTION_FILE"; then
-    DELIVERY_FAILED=1
-    echo "[$(_timestamp)] attention line delivery failed"
-  fi
-}
 
 # --- code and config fingerprint (second layer behind the allowlist), kept in memory ---
 # Shell tools only, so a neutered Python package cannot hide its own change. Bytecode is
@@ -213,17 +230,6 @@ finish_agent_step() {
   trap - TERM INT HUP
   return 0
 }
-on_trigger_exit() {
-  local exit_code=$?
-  finish_agent_step
-  deliver_attention_line
-  if [ "$exit_code" -eq 0 ] && [ "$DELIVERY_FAILED" -ne 0 ]; then
-    exit_code=$DELIVERY_FAILED_EXIT
-  fi
-  exit "$exit_code"
-}
-trap on_trigger_exit EXIT
-trap 'exit 143' TERM INT HUP
 
 # --- review agent: restricted (dontAsk + allowlist + reviewer agent), never bypassPermissions ---
 if scan_python agent-setup --settings-out "$GUARD_DIR/agent-settings.json" --args-out "$GUARD_DIR/cc-args.txt" \
