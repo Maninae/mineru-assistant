@@ -70,7 +70,7 @@ def listener_snapshot(pid, port):
 def test_pid_ephemeral_port_and_version_changes_produce_no_finding():
     baseline = create_baseline(listener_snapshot(pid=100, port=50001), "2026-01-01")
     assert compute_findings(baseline, listener_snapshot(pid=200, port=61234)) == []
-    new_port = compute_findings(baseline, listener_snapshot(pid=200, port=8080))
+    new_port = compute_findings(baseline, listener_snapshot(pid=200, port=7070))
     assert [(finding["kind"], finding["severity_hint"]) for finding in new_port] == [("added", "high")]
 
 

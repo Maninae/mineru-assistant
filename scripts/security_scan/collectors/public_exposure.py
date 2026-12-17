@@ -6,8 +6,8 @@ For every TCP port listening on a non-loopback address (from network_listeners)
 and every Tailscale-served port, connect to each of this Mac's global IPv6
 addresses and LAN IPv4 addresses with a short timeout. Only ports that ANSWER
 become items, identity = (port, address family scope): global addresses rotate,
-so they are never stored. A Tailscale-served port that answers on a global IPv6
-address is a `high` rule violation (served HTTPS meant for the tailnet is public).
+so they are never stored. ANY port that answers on a global IPv6 address is a `high`
+rule violation (a global address is routable from the internet unless a firewall stops it).
 
 Limit: this tests what the socket is bound to, from the Mac itself. It cannot see
 the router's firewall, so "answers" means "reachable if the network lets it through".
@@ -93,11 +93,12 @@ def collect(context: MachineContext) -> CollectorResult:
             result.items.append(make_item("answers|%d|%s" % (port, scope), scope,
                                           facts={"port": port, "scope": scope}, info={"tailscale_served": served},
                                           alert_high=served))
-            if served and scope == GLOBAL_IPV6:
+            if scope == GLOBAL_IPV6:
                 result.violations.append(make_violation(
-                    "served_port_answers_on_global_address", "%d|%s" % (port, scope),
-                    "Tailscale-served port %d answers on this Mac's global IPv6 address" % port,
-                    {"port": port, "scope": scope}))
+                    "port_answers_on_global_address", "%d|%s" % (port, scope),
+                    "Port %d answers on this Mac's global IPv6 address%s" % (
+                        port, " (a Tailscale-served port)" if served else ""),
+                    {"port": port, "scope": scope, "tailscale_served": served}))
     result.notes.append("probed %d ports on %d global IPv6 and %d LAN IPv4 addresses" % (
         len(ports), len(addresses[GLOBAL_IPV6]), len(addresses[LAN_IPV4])))
     return result

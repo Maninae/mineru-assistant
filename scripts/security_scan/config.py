@@ -99,6 +99,32 @@ REMOTE_ACCESS_PORTS = {
     "printer_sharing_cups": 631,
 }  # type: Dict[str, int]
 
+# Remote-access and developer services that must not listen on a LAN/all-interfaces address
+# (loopback and tailnet-only binds are fine). A listener here is a `high` rule violation.
+EXPOSED_SERVICE_PORTS = {
+    22: "ssh",
+    445: "smb file sharing",
+    548: "afp file sharing",
+    631: "cups printer sharing",
+    3000: "dev server",
+    3283: "apple remote desktop",
+    3306: "mysql",
+    5173: "vite dev server",
+    5432: "postgres",
+    5555: "adb",
+    5900: "vnc / screen sharing",
+    6379: "redis",
+    8000: "dev server",
+    8080: "dev server",
+    8888: "jupyter",
+    9200: "elasticsearch",
+    9229: "node inspector",
+    2375: "docker api",
+    2376: "docker api (tls)",
+    11434: "ollama api",
+    27017: "mongodb",
+}  # type: Dict[int, str]
+
 # Executables running from these locations are rule violations.
 SUSPICIOUS_EXECUTABLE_PREFIXES = (
     "/tmp/", "/private/tmp/", "/private/var/tmp/", "/var/tmp/", "/Users/Shared/",
