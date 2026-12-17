@@ -135,7 +135,7 @@ def short_hash(*parts: str) -> str:
 def finding_id(kind: FindingKind, category: str, subject: str) -> str:
     """Typable, stable id for a finding: `<kind-initial>-<12 hex>` (only [a-z0-9-], whatever the inputs)."""
     identifier = "%s-%s" % (kind.value[0], short_hash(kind.value, category, subject))
-    if not SAFE_FINDING_ID.match(identifier):
+    if not SAFE_FINDING_ID.fullmatch(identifier):
         raise ValueError("finding id outside the safe alphabet")
     return identifier
 

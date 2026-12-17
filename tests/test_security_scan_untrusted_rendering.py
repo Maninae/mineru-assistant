@@ -68,4 +68,4 @@ def test_long_values_are_capped_with_a_hash_suffix():
 
 def test_finding_ids_use_a_fixed_safe_alphabet():
     for kind in FindingKind:
-        assert SAFE_FINDING_ID.match(finding_id(kind, "c\n`x", "## subject\n`"))
+        assert SAFE_FINDING_ID.fullmatch(finding_id(kind, "c\n`x", "## subject\n`"))
