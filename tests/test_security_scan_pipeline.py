@@ -119,14 +119,14 @@ def test_approve_cli_is_the_writer_and_clears_the_finding(workspace, monkeypatch
 
 def test_only_init_and_approve_write_the_baseline_file():
     sources = {path.name: path.read_text() for path in (SCRIPTS_DIR / "security_scan").rglob("*.py")}
-    writers = sorted(name for name, text in sources.items() if "write_json_atomically(paths.baseline_file" in text)
+    writers = sorted(name for name, text in sources.items() if "write_bytes_atomically(paths.baseline_file" in text)
     assert writers == ["__main__.py", "scan_pipeline.py"]
-    assert sources["__main__.py"].count("write_json_atomically(paths.baseline_file") == 1
+    assert sources["__main__.py"].count("write_bytes_atomically(paths.baseline_file") == 1
     assert "outcome.baseline" in sources["__main__.py"]
     pipeline = sources["scan_pipeline.py"]
-    assert pipeline.count("write_json_atomically(paths.baseline_file") == 1
-    assert pipeline.index("write_json_atomically(paths.baseline_file") > pipeline.index("def run_init")
-    assert pipeline.index("write_json_atomically(paths.baseline_file") < pipeline.index("def load_usable_baseline")
+    assert pipeline.count("write_bytes_atomically(paths.baseline_file") == 1
+    assert pipeline.index("write_bytes_atomically(paths.baseline_file") > pipeline.index("def run_init")
+    assert pipeline.index("write_bytes_atomically(paths.baseline_file") < pipeline.index("def load_usable_baseline")
 
 
 def test_retention_keeps_newest_dates_and_never_unlinks(tmp_path):

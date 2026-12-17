@@ -56,7 +56,9 @@ from security_scan.workspace_files import (
     WorkspacePaths,
     prune_dated_files,
     read_json,
+    json_bytes,
     seed_from_templates,
+    write_bytes_atomically,
     write_json_atomically,
     write_text_atomically,
 )
@@ -152,8 +154,9 @@ def run_init(paths: WorkspacePaths, context: MachineContext, max_depth: int, not
     seeded_files = seed_from_templates(paths)
     snapshot = collect_snapshot(paths, context, max_depth)
     baseline = create_baseline(snapshot, context.today)
-    write_json_atomically(paths.baseline_file, baseline)
-    append_approvals_log(paths.approvals_log, "init", context.today, [], note, paths.baseline_file, baseline)
+    baseline_bytes = json_bytes(baseline)
+    append_approvals_log(paths.approvals_log, "init", context.today, [], note, baseline_bytes, baseline)
+    write_bytes_atomically(paths.baseline_file, baseline_bytes)
     return {"items": sum(len(section) for section in baseline["collectors"].values()),
             "sections": len(baseline["collectors"]), "seeded_files": seeded_files}
 

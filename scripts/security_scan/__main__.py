@@ -47,7 +47,7 @@ from security_scan.investigation import FindingNotFound, inspect_finding, load_f
 from security_scan.live_indicator_check import check_indicators_now, is_iso_date
 from security_scan.scan_pipeline import build_context, run_init, run_scan
 from security_scan.untrusted_text import clean_untrusted, is_safe_finding_id, is_safe_note
-from security_scan.workspace_files import WorkspacePaths, prune_dated_files, read_json, write_json_atomically
+from security_scan.workspace_files import WorkspacePaths, json_bytes, prune_dated_files, read_json, write_bytes_atomically
 
 logger = logging.getLogger("security_scan")
 GUARD_RUN_PREFIX = "run-"
@@ -156,10 +156,11 @@ def command_approve(paths: WorkspacePaths, approve_all: bool, requested_ids: Lis
     if not outcome.approved:
         print("nothing approved")
         return 2
-    write_json_atomically(paths.baseline_file, outcome.baseline)
     approved_ids = [finding["id"] for finding in outcome.approved]
+    baseline_bytes = json_bytes(outcome.baseline)
     append_approvals_log(paths.approvals_log, "approve", today_text(), approved_ids, note.strip(),
-                         paths.baseline_file, outcome.baseline)
+                         baseline_bytes, outcome.baseline)
+    write_bytes_atomically(paths.baseline_file, baseline_bytes)
     append_owner_note(paths.faq_file, today_text(), approved_ids, note.strip())
     for finding in outcome.approved:
         print("approved %s  %s" % (finding["id"], clean_untrusted(finding["summary"])))

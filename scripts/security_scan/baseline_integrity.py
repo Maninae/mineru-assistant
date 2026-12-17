@@ -66,10 +66,14 @@ def read_approvals_log(path: Path) -> List[Dict[str, Any]]:
 
 
 def append_approvals_log(path: Path, event: str, date: str, ids: List[str], note: str,
-                         baseline_path: Path, baseline: Dict[str, Any]) -> None:
-    """Append one JSON line (init/approve only); records the sha256 of the baseline just written."""
-    entry = {"date": date, "event": event, "ids": ids, "note": note, "baseline_sha256": file_sha256(baseline_path),
-             "section_counts": section_counts(baseline)}
+                         baseline_bytes: bytes, baseline: Dict[str, Any]) -> None:
+    """Append one JSON line (init/approve only) BEFORE the baseline is written.
+
+    Records the sha256 of the exact bytes about to be written, so an interrupted run leaves a
+    log entry the next scan flags and a re-run of the same command completes.
+    """
+    entry = {"date": date, "event": event, "ids": ids, "note": note,
+             "baseline_sha256": hashlib.sha256(baseline_bytes).hexdigest(), "section_counts": section_counts(baseline)}
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry, sort_keys=True) + "\n")

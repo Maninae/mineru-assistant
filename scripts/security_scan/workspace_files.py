@@ -93,14 +93,25 @@ def ensure_directory(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
-def write_json_atomically(path: Path, payload: Any) -> None:
-    """Write JSON via a temp file + os.replace so a crash never leaves half a file."""
+def json_bytes(payload: Any) -> bytes:
+    """The exact bytes write_json_atomically writes (callers hash these before writing)."""
+    return (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+def write_bytes_atomically(path: Path, data: bytes) -> None:
+    """Write bytes via a temp file, fsync, then os.replace: readers see the old or the new file, never half."""
     ensure_directory(path.parent)
     temporary = path.with_name(path.name + ".tmp")
-    with open(temporary, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=2, sort_keys=True)
-        handle.write("\n")
+    with open(temporary, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
     os.replace(str(temporary), str(path))
+
+
+def write_json_atomically(path: Path, payload: Any) -> None:
+    """Write JSON atomically (see write_bytes_atomically)."""
+    write_bytes_atomically(path, json_bytes(payload))
 
 
 def write_text_atomically(path: Path, text: str) -> None:
