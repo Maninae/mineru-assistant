@@ -130,7 +130,7 @@ scan_pipeline.py         init | scan: baseline check -> shared context -> collec
   - runs under `run_with_deadline` (TERM, then KILL, then abandon a child stuck in the kernel);
   - in the case of `sqlite3`, gets `-init /dev/null`.
 - **Removable volumes.** `is_on_removable_volume` decides from path text and symlink text:
-  - it strips the `/System/Volumes/Data` firmlink and resolves components with lstat/readlink, applying `..` after links;
+  - it resolves components literally with lstat/readlink, applying `..` after links as the kernel does, and judges each resolved prefix with the `/System/Volumes/Data` firmlink stripped (so `/System/Volumes/Data/../Data/Volumes/x` is a volume);
   - it stops as soon as the resolved prefix is under `/Volumes` (internal system volumes such as `/System/Volumes/Preboot` are not removable), and treats loops and errors as removable.
   - Callers check it before any stat, open, list, hash, or codesign, so nothing resolving onto a removable volume is touched. Deciding does lstat path components that are not on a volume.
   - Walks and globs never follow symlinks (`local_walk`). Watch-list globs must have two or more literal components and cannot reach `/Volumes` or `/System/Volumes`.

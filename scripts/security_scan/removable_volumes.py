@@ -65,11 +65,13 @@ def strip_data_firmlink(text: str) -> str:
 
 def is_volume_prefix(parts: List[str]) -> bool:
     """True when resolved components are under an off-limits root: /Volumes (removable and external
-    disks) or an autofs mount point (/home, /Network, /net), compared case-insensitively.
+    disks) or an autofs mount point (/home, /Network, /net), compared case-insensitively, seen
+    directly or through the `/System/Volumes/Data` firmlink (stripped here, on resolved parts only).
 
     Other `/System/Volumes/*` volumes (Preboot, VM, Update, ...) are internal system volumes:
     `/System/Cryptexes/App` resolves into Preboot and holds ordinary Apple daemons.
     """
+    parts = strip_data_firmlink_parts(parts)
     return bool(parts) and component_key(parts[0]) in OFF_LIMITS_ROOT_KEYS
 
 
@@ -88,9 +90,13 @@ def is_on_removable_volume(path: Union[str, Path]) -> bool:
 
 
 def resolved_real_path(path: Union[str, Path]) -> Optional[str]:
-    """The path with every symlink and `..` resolved (firmlink stripped), or None when it is, or
-    may be, on a removable volume (see module docstring). Never touches a volume."""
-    text = strip_data_firmlink(os.fspath(path))
+    """The path with every symlink and `..` resolved (firmlink stripped from the answer), or None when
+    it is, or may be, on a removable volume (see module docstring). Never touches a volume.
+
+    - Components resolve literally, as the kernel does: `/System/Volumes/Data/..` is `/System/Volumes`,
+      so the firmlink is never stripped from unresolved text (that would let `..` hide a volume).
+    """
+    text = os.fspath(path)
     if not text.startswith("/"):
         text = os.path.join(os.getcwd(), text)
     pending = [part for part in text.split("/") if part]
@@ -104,7 +110,7 @@ def resolved_real_path(path: Union[str, Path]) -> Optional[str]:
             if resolved:
                 resolved.pop()
             continue
-        resolved = strip_data_firmlink_parts(resolved + [part])
+        resolved = resolved + [part]
         if is_volume_prefix(resolved):
             return None
         candidate = "/" + "/".join(resolved)
@@ -126,9 +132,8 @@ def resolved_real_path(path: Union[str, Path]) -> Optional[str]:
         resolved.pop()
         if target.startswith("/"):
             resolved = []
-            target = strip_data_firmlink(target)
         pending = [piece for piece in target.split("/") if piece] + pending
-    return None if is_volume_prefix(resolved) else "/" + "/".join(resolved)
+    return None if is_volume_prefix(resolved) else "/" + "/".join(strip_data_firmlink_parts(resolved))
 
 
 def guard_path(path: Union[str, Path]) -> None:
@@ -149,4 +154,4 @@ def safe_is_dir(path: Union[str, Path]) -> bool:
 
 def is_volume_path_text(text: str) -> bool:
     """Text-only check (no filesystem access) used for paths read from the process table."""
-    return is_volume_prefix(strip_data_firmlink_parts([part for part in os.path.normpath(text).split("/") if part]))
+    return is_volume_prefix([part for part in os.path.normpath(text).split("/") if part])
