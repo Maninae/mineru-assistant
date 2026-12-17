@@ -130,9 +130,10 @@ EXPOSED_SERVICE_PORTS = {
     27017: "mongodb",
 }  # type: Dict[int, str]
 
-# Apple daemons on SIP-protected paths: not inventoried by the observational network
-# collectors (they come and go all day; replacing them needs SIP off, itself a violation).
-# Command-line tools such as /usr/bin/curl or python3 are deliberately NOT listed.
+# Apple daemons: not inventoried by the observational network collectors when BOTH the
+# resolved path is under these prefixes AND codesign says Apple platform binary (they come
+# and go all day). Anything else found here is reported `high`. Command-line tools such as
+# /usr/bin/curl or python3 are deliberately NOT listed.
 SIP_PROTECTED_DAEMON_PREFIXES = ("/System/", "/usr/libexec/")
 
 # Executables running from these locations are rule violations.

@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from security_scan.bounded_io import run_command
-from security_scan.config import CODESIGN_DEADLINE_SECONDS
-from security_scan.removable_volumes import is_on_removable_volume
+from security_scan.config import CODESIGN_DEADLINE_SECONDS, SIP_PROTECTED_DAEMON_PREFIXES
+from security_scan.removable_volumes import is_on_removable_volume, resolved_real_path
 
 PS_ARGV = ["/bin/ps", "-axo", "pid=,ppid=,user=,comm="]
 CODESIGN_BIN = "/usr/bin/codesign"
@@ -124,6 +124,15 @@ def normalize_executable_for_identity(executable: str) -> str:
     for pattern, replacement in VERSIONED_PATH_SEGMENTS:
         normalized = pattern.sub(replacement, normalized)
     return normalized
+
+
+def system_daemon_status(executable: str, signatures: "CodeSignatureCache") -> str:
+    """"exempt" (Apple-signed, resolved path under SIP_PROTECTED_DAEMON_PREFIXES), "suspicious"
+    (under those prefixes but not an Apple platform binary), or "ordinary"."""
+    real = resolved_real_path(executable) if executable.startswith("/") else None
+    if real is None or not (real + "/").startswith(SIP_PROTECTED_DAEMON_PREFIXES):
+        return "ordinary"
+    return "exempt" if signatures.signer_of(real) == "apple" else "suspicious"
 
 
 def executables_for_pids(pids: List[int], inventory: Dict[int, ProcessRecord]) -> Dict[int, str]:

@@ -20,7 +20,7 @@ import errno
 import os
 import stat
 from pathlib import Path
-from typing import List, Union
+from typing import List, Optional, Union
 
 REMOVABLE_VOLUME_ROOT = "/Volumes"
 SYSTEM_VOLUMES_ROOT = "/System/Volumes"
@@ -53,6 +53,12 @@ def is_on_removable_volume(path: Union[str, Path]) -> bool:
 
     Never stats, reads, or lists anything once the resolved prefix is on a volume.
     """
+    return resolved_real_path(path) is None
+
+
+def resolved_real_path(path: Union[str, Path]) -> Optional[str]:
+    """The path with every symlink and `..` resolved (firmlink stripped), or None when it is, or
+    may be, on a removable volume (see module docstring). Never touches a volume."""
     text = strip_data_firmlink(os.fspath(path))
     if not text.startswith("/"):
         text = os.path.join(os.getcwd(), text)
@@ -71,29 +77,29 @@ def is_on_removable_volume(path: Union[str, Path]) -> bool:
         stripped = strip_data_firmlink("/" + "/".join(resolved))
         resolved = [piece for piece in stripped.split("/") if piece]
         if is_volume_prefix(resolved):
-            return True
+            return None
         candidate = "/" + "/".join(resolved)
         try:
             mode = os.lstat(candidate).st_mode
         except OSError as stat_error:
             if stat_error.errno in (errno.ENOENT, errno.ENOTDIR):
                 continue
-            return True
+            return None
         if not stat.S_ISLNK(mode):
             continue
         hops += 1
         if hops > MAX_SYMLINK_HOPS:
-            return True
+            return None
         try:
             target = os.readlink(candidate)
         except OSError:
-            return True
+            return None
         resolved.pop()
         if target.startswith("/"):
             resolved = []
             target = strip_data_firmlink(target)
         pending = [piece for piece in target.split("/") if piece] + pending
-    return is_volume_prefix(resolved)
+    return None if is_volume_prefix(resolved) else "/" + "/".join(resolved)
 
 
 def guard_path(path: Union[str, Path]) -> None:

@@ -6,13 +6,14 @@ Aggregated per executable: identity = executable path, so a NEW program talking 
 the network is the finding, not every new IP. Remote ports and the count of distinct
 remote hosts are info only (they change every minute). Connections to loopback and
 inbound connections to a local listening port are not outbound and are skipped, as
-are Apple daemons on SIP-protected paths (config.SIP_PROTECTED_DAEMON_PREFIXES).
+are Apple-signed daemons whose resolved path is under config.SIP_PROTECTED_DAEMON_PREFIXES;
+a non-Apple binary under those prefixes is reported `high`.
 """
 
 from typing import Dict, Set
 
-from security_scan.config import SIP_PROTECTED_DAEMON_PREFIXES
 from security_scan.machine_context import MachineContext
+from security_scan.process_inventory import system_daemon_status
 from security_scan.model import CollectorResult, make_item
 from security_scan.socket_table import BindScope, classify_bind_scope
 
@@ -26,15 +27,19 @@ def collect(context: MachineContext) -> CollectorResult:
             "sockets", "unknown")])
     listening_ports = {row.local_port for row in context.sockets if row.is_listening}
     ports_by_executable = {}  # type: Dict[str, Set[str]]
+    suspicious = set()  # type: Set[str]
     remotes_by_executable = {}  # type: Dict[str, Set[str]]
     for row in context.sockets:
         if not row.is_established or classify_bind_scope(row.remote_host) == BindScope.LOOPBACK:
             continue
         if row.local_port in listening_ports:
             continue
-        if context.executable_of(row.pid, row.process_name).startswith(SIP_PROTECTED_DAEMON_PREFIXES):
+        daemon_status = system_daemon_status(context.executable_of(row.pid, row.process_name), context.signatures)
+        if daemon_status == "exempt":
             continue
         executable = context.identity_executable_of(row.pid, row.process_name)
+        if daemon_status == "suspicious":
+            suspicious.add(executable)
         ports_by_executable.setdefault(executable, set()).add(row.remote_port)
         remotes_by_executable.setdefault(executable, set()).add(row.remote_host)
     result = CollectorResult(report_removed=False)
@@ -43,5 +48,6 @@ def collect(context: MachineContext) -> CollectorResult:
         result.items.append(make_item(
             "outbound|%s" % executable, "netstat", facts={"executable": executable},
             info={"remote_ports": ports[:MAX_REMOTE_PORTS_LISTED],
-                  "distinct_remotes": len(remotes_by_executable[executable])}))
+                  "distinct_remotes": len(remotes_by_executable[executable])},
+            alert_high=executable in suspicious))
     return result

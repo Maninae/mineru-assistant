@@ -22,7 +22,8 @@ import os
 from pathlib import Path
 from typing import Dict, Set
 
-from security_scan.config import HOMEBREW_PREFIXES, SIP_PROTECTED_DAEMON_PREFIXES, SUSPICIOUS_EXECUTABLE_PREFIXES
+from security_scan.config import HOMEBREW_PREFIXES, SUSPICIOUS_EXECUTABLE_PREFIXES
+from security_scan.process_inventory import system_daemon_status
 from security_scan.bounded_io import display_path
 from security_scan.machine_context import MachineContext
 from security_scan.model import CollectorResult, SeverityHint, make_item, make_violation
@@ -61,13 +62,16 @@ def collect(context: MachineContext) -> CollectorResult:
     items = {}  # type: Dict[str, dict]
     for pid in sorted(network_pids(context)):
         record = context.processes.get(pid)
-        if record is None or record.executable.startswith(SIP_PROTECTED_DAEMON_PREFIXES):
+        if record is None:
+            continue
+        daemon_status = system_daemon_status(record.executable, context.signatures)
+        if daemon_status == "exempt":
             continue
         signer = context.signatures.signer_of(record.executable)
         item_id = "net-process|%s|%s" % (context.identity_executable_of(pid, ""), signer)
         items.setdefault(item_id, make_item(item_id, "network-facing", facts={"signer": signer},
                                             info={"user": record.user},
-                                            alert_high=is_untrusted_signer(signer, record.executable)))
+                                            alert_high=daemon_status == "suspicious" or is_untrusted_signer(signer, record.executable)))
     for pid, record in sorted(context.processes.items()):
         executable = record.executable
         shown = display_path(Path(executable))
