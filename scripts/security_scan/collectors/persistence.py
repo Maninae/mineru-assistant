@@ -14,15 +14,17 @@ Every item here is `high` when new or changed. Login/background items are NOT
 collected: the only listing tool (`sfltool dumpbtm`) asks for an admin password.
 """
 
+import json
 import plistlib
 import re
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from security_scan.bounded_io import describe_failure, display_path, run_command, sha256_of_file
 from security_scan.config import HOME
 from security_scan.machine_context import MachineContext
-from security_scan.model import CollectorResult, make_item, make_violation, short_hash
+from security_scan.model import CollectorResult, make_item, make_violation
+from security_scan.redaction import redact_argv, redact_text, redact_with_digest, value_digest
 
 LAUNCHD_DIRECTORIES = {
     "user-agents": HOME / "Library" / "LaunchAgents",
@@ -39,17 +41,26 @@ NOT_COLLECTED_NOTE = "login/background items not collected: `sfltool dumpbtm` ne
 
 
 def summarize_launchd_plist(plist: Dict[str, Any]) -> Dict[str, Any]:
-    """The comparable facts of one parsed plist (Program/ProgramArguments, RunAtLoad, KeepAlive)."""
+    """The comparable facts of one parsed plist, with arguments and env values redacted.
+
+    The digests of the raw arguments/environment keep a changed secret detectable.
+    """
     arguments = [str(argument) for argument in plist.get("ProgramArguments", []) or []]
     if not arguments and plist.get("Program"):
         arguments = [str(plist["Program"])]
     keepalive = plist.get("KeepAlive", False)
-    return {
+    environment = plist.get("EnvironmentVariables") if isinstance(plist.get("EnvironmentVariables"), dict) else {}
+    summary = {
         "label": str(plist.get("Label", "")),
-        "program_arguments": arguments,
+        "program_arguments": redact_argv(arguments),
+        "arguments_sha256": value_digest(json.dumps(arguments)),
         "run_at_load": bool(plist.get("RunAtLoad", False)),
         "keep_alive": bool(keepalive) if not isinstance(keepalive, dict) else "conditional",
-    }
+    }  # type: Dict[str, Any]
+    if environment:
+        summary["environment"] = {str(key): redact_text(str(value)) for key, value in sorted(environment.items())}
+        summary["environment_sha256"] = value_digest(json.dumps(environment, sort_keys=True, default=str))
+    return summary
 
 
 def collect_launchd(result: CollectorResult) -> None:
@@ -83,9 +94,15 @@ def collect_launchd(result: CollectorResult) -> None:
                     {"path": display_path(plist_path), "program_arguments": summary.get("program_arguments")}))
 
 
+def parse_crontab_entries(text: str) -> List[Tuple[str, str]]:
+    """(redacted line, digest of the original) for each non-empty, non-comment crontab line."""
+    return [redact_with_digest(line.strip()) for line in text.splitlines()
+            if line.strip() and not line.strip().startswith("#")]
+
+
 def parse_crontab_lines(text: str) -> List[str]:
-    """Non-empty, non-comment crontab lines."""
-    return [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
+    """Redacted crontab lines (display form)."""
+    return [redacted for redacted, _digest in parse_crontab_entries(text)]
 
 
 def collect_crontab(result: CollectorResult) -> None:
@@ -99,8 +116,9 @@ def collect_crontab(result: CollectorResult) -> None:
         result.errors.append("crontab: %s" % describe_failure(outcome))
         result.failed_sources.append("crontab")
         return
-    for line in parse_crontab_lines(outcome.stdout):
-        result.items.append(make_item("cron|%s" % short_hash(line), "crontab", facts={"line": line}, alert_high=True))
+    for line, digest in parse_crontab_entries(outcome.stdout):
+        result.items.append(make_item("cron|%s" % digest, "crontab", facts={"line": line, "line_sha256": digest},
+                                      alert_high=True))
 
 
 def collect_privileged_helpers(result: CollectorResult) -> None:

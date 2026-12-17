@@ -106,8 +106,8 @@ def test_crontab_and_system_extensions():
 def test_launchd_plist_summary():
     summary = summarize_launchd_plist({"Label": "com.example.agent", "ProgramArguments": ["/bin/bash", "x.sh"],
                                        "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}})
-    assert summary == {"label": "com.example.agent", "program_arguments": ["/bin/bash", "x.sh"],
-                       "run_at_load": True, "keep_alive": "conditional"}
+    assert summary["label"] == "com.example.agent" and summary["program_arguments"] == ["/bin/bash", "x.sh"]
+    assert summary["run_at_load"] is True and summary["keep_alive"] == "conditional" and summary["arguments_sha256"]
 
 
 def test_authorized_key_fingerprint_matches_ssh_keygen_format():
@@ -212,7 +212,7 @@ def test_mcp_summary_never_keeps_secret_values():
     assert stdio["fetches_code_at_runtime"] is True and stdio["package_or_script"] == "example-mcp"
     assert "abc123" not in json.dumps(stdio)
     remote = parsing.summarize_mcp_server({"type": "http", "url": "https://mcp.example/v1?token=abc123"})
-    assert remote == {"transport": "http", "url": "https://mcp.example/v1"}
+    assert remote["url"] == "https://mcp.example/v1?<redacted>" and "abc123" not in json.dumps(remote)
 
 
 def test_vscode_folder_open_tasks_from_jsonc():

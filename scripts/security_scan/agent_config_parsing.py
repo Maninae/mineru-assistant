@@ -7,27 +7,40 @@ MCP server commands on its own, and VS Code runs `folderOpen` tasks on open. The
 current repo-poisoning worm (AI Hulud) plants exactly these, so every one is
 inventoried with its full command text (bounded) for the reviewer to read.
 
-Secrets: MCP `env` values, headers, and URL query strings can hold tokens, so only
-env KEY NAMES, the URL without its query, and a hash of the arguments are kept.
+Secrets: every stored command goes through redaction.redact_text (the readable copy)
+plus a digest of the original (the compared copy). MCP servers keep only the launcher
+basename, the runtime-fetch flag, the package/script name when unambiguous, env KEY
+NAMES, the redacted URL, and an argument digest.
 """
 
 import hashlib
 import json
 import re
 from typing import Any, Dict, List
-from urllib.parse import urlsplit
 
 from security_scan.config import MAX_STORED_COMMAND_CHARS
+from security_scan.redaction import redact_text, redact_url, looks_like_token, value_digest
 
 RUNTIME_FETCHERS = ("npx", "uvx", "bunx", "pnpx", "pipx", "dlx")
+# Launcher flags known to take no value; any other flag is assumed to consume the next argument.
+VALUELESS_LAUNCHER_FLAGS = frozenset({"-y", "--yes", "-q", "--quiet", "--silent", "--no-install", "--prefer-offline", "-p"})
+PACKAGE_SPEC = re.compile(r"^(@[a-z0-9][\w.-]*/)?[a-z0-9][\w.-]*(@[\w.^~<>=*-]+)?$")
+LOCAL_SCRIPT = re.compile(r"^(/|\./|\.\./|~/)?[\w./ -]+\.(js|mjs|cjs|ts|py|sh)$")
+AMBIGUOUS = "<ambiguous>"
 JSONC_LINE_COMMENT = re.compile(r"^\s*//.*$", re.MULTILINE)
 JSONC_TRAILING_COMMA = re.compile(r",(\s*[}\]])")
 FOLDER_OPEN_RUN_ON = "folderOpen"
 
 
 def bounded_command(text: str) -> str:
-    """Command text cut to the stored maximum (the hash keeps full identity)."""
-    return text if len(text) <= MAX_STORED_COMMAND_CHARS else text[:MAX_STORED_COMMAND_CHARS] + "..."
+    """REDACTED command text cut to the stored maximum (the digest keeps full identity)."""
+    redacted = redact_text(text)
+    return redacted if len(redacted) <= MAX_STORED_COMMAND_CHARS else redacted[:MAX_STORED_COMMAND_CHARS] + "..."
+
+
+def stored_command(text: str) -> Dict[str, str]:
+    """What an item stores for a command: the redacted text and the digest of the original."""
+    return {"command": bounded_command(text), "command_sha256": value_digest(text)}
 
 
 def command_digest(text: str) -> str:
@@ -74,28 +87,49 @@ def env_key_names(settings: Dict[str, Any]) -> List[str]:
     return sorted(str(key) for key in environment) if isinstance(environment, dict) else []
 
 
+def package_or_script_argument(arguments: List[str]) -> str:
+    """The package spec or local script a launcher runs, or "<ambiguous>".
+
+    Flags are skipped; an unknown flag is assumed to take the next argument as its value
+    (so `--api-key VALUE pkg` yields `pkg`, never VALUE). Only a clean package spec or a
+    script path is returned, never anything token-like.
+    """
+    skip_next = False
+    for argument in arguments:
+        if skip_next:
+            skip_next = False
+            continue
+        if argument.startswith("-"):
+            skip_next = "=" not in argument and argument not in VALUELESS_LAUNCHER_FLAGS
+            continue
+        if looks_like_token(argument, 16):
+            return AMBIGUOUS
+        if PACKAGE_SPEC.match(argument) or LOCAL_SCRIPT.match(argument):
+            return bounded_command(argument)
+        return AMBIGUOUS
+    return AMBIGUOUS
+
+
 def summarize_mcp_server(server: Dict[str, Any]) -> Dict[str, Any]:
     """Comparable, secret-free summary of one MCP server entry.
 
-    - stdio servers: command, argument hash, first package-like argument, runtime fetch flag.
-    - http/sse servers: scheme://host/path without the query string.
+    - stdio: launcher basename, runtime-fetch flag, package/script (when unambiguous),
+      env KEY names, digest of the full argument list.
+    - http/sse: transport and the redacted URL (no userinfo, query, or credential-like segments).
     """
     if not isinstance(server, dict):
         return {"malformed": True}
     if server.get("url"):
-        parts = urlsplit(str(server["url"]))
-        return {"transport": str(server.get("type", "http")), "url": "%s://%s%s" % (parts.scheme, parts.netloc, parts.path)}
-    command = str(server.get("command", ""))
+        return {"transport": str(server.get("type", "http")), "url": redact_url(str(server["url"])),
+                "url_sha256": value_digest(str(server["url"]))}
+    launcher = str(server.get("command", "")).rsplit("/", 1)[-1]
     arguments = [str(argument) for argument in server.get("args", []) or []]
-    command_name = command.rsplit("/", 1)[-1]
-    package = next((argument for argument in arguments if not argument.startswith("-")), "")
     return {
         "transport": str(server.get("type", "stdio")),
-        "command": bounded_command(command),
-        "package_or_script": bounded_command(package),
-        "args_sha256": command_digest(json.dumps(arguments)),
-        "fetches_code_at_runtime": command_name in RUNTIME_FETCHERS or any(
-            argument in RUNTIME_FETCHERS or argument == "dlx" for argument in arguments[:2]),
+        "launcher": redact_text(launcher),
+        "package_or_script": package_or_script_argument(arguments),
+        "args_sha256": value_digest(json.dumps([str(server.get("command", ""))] + arguments)),
+        "fetches_code_at_runtime": launcher in RUNTIME_FETCHERS or any(argument in RUNTIME_FETCHERS for argument in arguments[:2]),
         "env_keys": sorted(str(key) for key in (server.get("env") or {})) if isinstance(server.get("env"), dict) else [],
     }
 

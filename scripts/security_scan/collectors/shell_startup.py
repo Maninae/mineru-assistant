@@ -8,12 +8,13 @@ Python 3.9 compatible (see config.py).
 """
 
 import re
-from typing import List
+from typing import List, Tuple
 
 from security_scan.bounded_io import display_path, read_text_in_process, sha256_of_file
 from security_scan.config import HOME
 from security_scan.machine_context import MachineContext
-from security_scan.model import CollectorResult, make_item, short_hash
+from security_scan.model import CollectorResult, make_item
+from security_scan.redaction import redact_with_digest
 
 SHELL_STARTUP_FILE_NAMES = (
     ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".bash_profile", ".bashrc", ".profile",
@@ -28,16 +29,21 @@ REMOTE_EXECUTION_PATTERNS = (
 )
 
 
-def remote_execution_lines(text: str) -> List[str]:
-    """Lines that fetch remote content and execute it (comments ignored)."""
-    hits = []  # type: List[str]
+def remote_execution_hits(text: str) -> List[Tuple[str, str]]:
+    """(redacted line, digest of the original) for lines that fetch remote content and run it."""
+    hits = []  # type: List[Tuple[str, str]]
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
         if any(pattern.search(stripped) for pattern in REMOTE_EXECUTION_PATTERNS):
-            hits.append(stripped)
+            hits.append(redact_with_digest(stripped))
     return hits
+
+
+def remote_execution_lines(text: str) -> List[str]:
+    """Redacted remote-execution lines (display form)."""
+    return [redacted for redacted, _digest in remote_execution_hits(text)]
 
 
 def collect(context: MachineContext) -> CollectorResult:
@@ -57,8 +63,8 @@ def collect(context: MachineContext) -> CollectorResult:
             continue
         result.items.append(make_item(
             "file|%s" % name, name, facts={"sha256": digest}, info={"mtime": modified}, alert_high=True))
-        for line in remote_execution_lines(text):
+        for line, digest in remote_execution_hits(text):
             result.items.append(make_item(
-                "remote-exec-line|%s|%s" % (name, short_hash(line)), name,
-                facts={"line": line[:300]}, alert_high=True))
+                "remote-exec-line|%s|%s" % (name, digest), name,
+                facts={"line": line[:300], "line_sha256": digest}, alert_high=True))
     return result

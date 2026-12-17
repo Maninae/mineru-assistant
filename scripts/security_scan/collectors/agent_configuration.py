@@ -43,12 +43,12 @@ def add_settings_items(path: Path, settings: Any, result: CollectorResult, sourc
     for hook in parsing.extract_hooks(settings):
         result.items.append(make_item(
             "hook|%s|%s|%s|%s" % (where, hook["event"], hook["matcher"], parsing.command_digest(hook["command"])),
-            source, facts={"command": parsing.bounded_command(hook["command"])},
+            source, facts=parsing.stored_command(hook["command"]),
             info={"file": where, "event": hook["event"]}, alert_high=True))
     status_command = parsing.extract_status_line_command(settings)
     if status_command:
         result.items.append(make_item(
-            "statusline|%s" % where, source, facts={"command": parsing.bounded_command(status_command)}, alert_high=True))
+            "statusline|%s" % where, source, facts=parsing.stored_command(status_command), alert_high=True))
     keys = parsing.env_key_names(settings)
     if keys:
         result.items.append(make_item("settings-env|%s" % where, source, facts={"env_keys": keys}))
@@ -162,7 +162,7 @@ def collect_repo_files(context: MachineContext, result: CollectorResult) -> None
         for task in parsing.folder_open_tasks(document):
             result.items.append(make_item(
                 "vscode-folder-open|%s|%s" % (display_path(path), task["label"]), "repo-files",
-                facts={"command": parsing.bounded_command(task["command"])}, alert_high=True))
+                facts=parsing.stored_command(task["command"]), alert_high=True))
     for path in tree.github_setup_js_files:
         size = path.stat().st_size
         result.items.append(make_item("github-setup-js|%s" % display_path(path), "repo-files",
