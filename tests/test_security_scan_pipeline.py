@@ -15,7 +15,6 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 from health_watchdog.config import JOB_COMMAND_MARKERS  # noqa: E402
-from mineru_cli.install.plan_constants import DEFAULT_USER_DATA_DIRS  # noqa: E402
 from security_scan import __main__ as cli  # noqa: E402
 from security_scan import scan_pipeline  # noqa: E402
 from security_scan.machine_context import MachineContext  # noqa: E402
@@ -142,7 +141,8 @@ def test_dangling_security_symlink_target_is_created(tmp_path):
 def test_job_is_registered_with_installer_watchdog_and_pulse():
     repo = SCRIPTS_DIR.parent
     assert "-m security_scan" in JOB_COMMAND_MARKERS
-    assert "security" in DEFAULT_USER_DATA_DIRS
+    # Read as text: importing mineru_cli needs the dev venv, these tests also run on /usr/bin/python3.
+    assert '    "security",\n' in (repo / "mineru_cli" / "install" / "plan_constants.py").read_text()
     registry = json.loads((repo / "app" / "launchd-jobs.default.json").read_text())
     assert "security-scan" in [job["label_suffix"] for job in registry["jobs"]]
     plist = (repo / "engine" / "launchd" / "LABEL_PREFIX.security-scan.plist.template").read_text()
