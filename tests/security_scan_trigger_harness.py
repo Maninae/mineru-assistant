@@ -60,8 +60,8 @@ def run_trigger(tmp_path: Path, workspace: Path, agent_body: str, extra_env: Opt
                        % (record, agent_body))
     deliveries = tmp_path / "deliveries.txt"
     write_stub(tmp_path / "deliver.sh",
-               "if [ \"$1\" = \"--raw\" ]; then echo \"RAW:$2\" >> %s; else echo \"FILE:$1\" >> %s; cat \"$1\" >> %s; echo >> %s; fi\n"
-               % (deliveries, deliveries, deliveries, deliveries))
+               "if [ \"$1\" = \"--raw\" ]; then echo \"RAW:$2\" >> %s; elif [ \"$1\" = \"--plain-file\" ]; then echo \"PLAIN:$2\" >> %s; cat \"$2\" >> %s; echo >> %s; else echo \"FILE:$1\" >> %s; fi\n"
+               % (deliveries, deliveries, deliveries, deliveries, deliveries))
     environment = dict(os.environ, WORKSPACE=str(workspace), MINERU_HOME=str(workspace), CC_BIN=str(agent),
                        DELIVER_BIN=str(tmp_path / "deliver.sh"), HOME=str(tmp_path))
     environment.pop("PYTHONPATH", None)

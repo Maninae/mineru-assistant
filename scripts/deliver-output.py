@@ -657,6 +657,30 @@ def extract_photo_args(argv: List[str]) -> Tuple[List[str], Optional[str], Optio
     return out, photo, caption
 
 
+def deliver_plain_file(arguments: list) -> None:
+    """Send a file's text exactly as written: no Markdown-to-HTML step and no Telegram parse mode.
+
+    For text another program wrote (the security-scan agent's message): nothing in it can become
+    markup or a formatted link. Telegram still auto-links bare URLs, so the caller defangs them.
+    """
+    if len(arguments) != 1:
+        print("Usage: deliver-output.py --plain-file <path>", file=sys.stderr)
+        sys.exit(1)
+    plain_path = Path(arguments[0])
+    if not plain_path.is_file():
+        print(f"File not found: {plain_path}", file=sys.stderr)
+        sys.exit(1)
+    content = plain_path.read_text(encoding="utf-8")
+    if not content.strip():
+        print("Empty content, skipping delivery", file=sys.stderr)
+        sys.exit(1)
+    token, chat_id = load_telegram_config()
+    if not send_telegram(content, token, chat_id, parse_mode=""):
+        sys.exit(1)
+    print(f"Delivered {len(content)} chars via Telegram as plain text")
+    enqueue_for_session(plain_path.stem, content)
+
+
 def main() -> None:
     argv = sys.argv[1:]
     argv, imsg_number = extract_imessage_recipient(argv)
@@ -683,9 +707,14 @@ def main() -> None:
             send_imessage_photo(photo_path, photo_caption, imsg_number)
         return
 
+    if argv and argv[0] == "--plain-file":
+        deliver_plain_file(argv[1:])
+        return
+
     if not argv:
         print("Usage: deliver-output.py <file_path> [--imessage <number> | --imessage-keychain <service>] [--imessage-format <name>]", file=sys.stderr)
         print("       deliver-output.py --raw <text>", file=sys.stderr)
+        print("       deliver-output.py --plain-file <path>", file=sys.stderr)
         print("       deliver-output.py --photo <path> [--caption <text>] [--imessage <number> | --imessage-keychain <service>]", file=sys.stderr)
         sys.exit(1)
 

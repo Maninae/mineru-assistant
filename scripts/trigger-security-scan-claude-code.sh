@@ -182,12 +182,12 @@ else
 fi
 finish_agent_step
 
-# --- delivery: the trigger (never the agent) sends the agent's Telegram text, sanitized, only after both checks passed ---
+# --- delivery: the trigger (never the agent) sends the agent's Telegram text, sanitized and as plain text (no parse mode), only after both checks passed ---
 if [ "$AGENT_STEP_STARTED" -eq 1 ] && [ "$guard_rc" -eq 0 ] && [ "$fingerprint_rc" -eq 0 ] \
    && scan_python telegram-message --out "$GUARD_DIR/telegram-message.md" >>"$MECHANICAL_LOG" 2>&1; then
   # DELIVER_BIN may be a multi-word command.
   # shellcheck disable=SC2086
-  $DELIVER_BIN "$GUARD_DIR/telegram-message.md" || echo "[$(_timestamp)] telegram delivery failed"
+  $DELIVER_BIN --plain-file "$GUARD_DIR/telegram-message.md" || echo "[$(_timestamp)] telegram delivery failed"
 fi
 
 if [ "$guard_rc" -ne 0 ]; then
