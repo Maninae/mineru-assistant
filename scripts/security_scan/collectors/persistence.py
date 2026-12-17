@@ -64,7 +64,12 @@ def summarize_launchd_plist(plist: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def collect_launchd(result: CollectorResult) -> None:
-    """Add one item per plist in the three launchd directories; flag Apple labels in the user dir."""
+    """One item per plist file in the three launchd directories (identity = file path).
+
+    Violations: an Apple-style label in the USER LaunchAgents dir, and any label used by two
+    or more plist files (a second plist can shadow a trusted job under the same name).
+    """
+    plists_by_label = {}  # type: Dict[str, List[str]]
     for directory_kind, directory in LAUNCHD_DIRECTORIES.items():
         if not directory.is_dir():
             continue
@@ -85,13 +90,19 @@ def collect_launchd(result: CollectorResult) -> None:
             label = summary.get("label") or plist_path.stem
             summary["plist_sha256"] = digest
             result.items.append(make_item(
-                "launchd|%s|%s" % (directory_kind, label), directory_kind, facts=summary,
+                "launchd|%s" % display_path(plist_path), directory_kind, facts=summary,
                 info={"path": display_path(plist_path)}, alert_high=True))
+            plists_by_label.setdefault(label, []).append(display_path(plist_path))
             if directory_kind == "user-agents" and label.startswith(APPLE_LABEL_PREFIX):
                 result.violations.append(make_violation(
                     "apple_label_in_user_launch_agents", label,
                     "LaunchAgent with an Apple-style label `%s` in the user LaunchAgents folder" % label,
                     {"path": display_path(plist_path), "program_arguments": summary.get("program_arguments")}))
+    for label, plist_paths in sorted(plists_by_label.items()):
+        if len(plist_paths) > 1:
+            result.violations.append(make_violation(
+                "duplicate_launchd_label", label,
+                "%d launchd plists share the label %s" % (len(plist_paths), label), {"plists": sorted(plist_paths)}))
 
 
 def parse_crontab_entries(text: str) -> List[Tuple[str, str]]:
