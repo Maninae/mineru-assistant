@@ -10,6 +10,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 ENGINE_DIR = Path(__file__).resolve().parent.parent / "engine"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+from security_scan import indicator_checks  # noqa: E402
 from security_scan.collectors.known_bad_indicators import evaluate_entries, load_indicator_entries  # noqa: E402
 from security_scan.indicator_checks import CHECKS, IndicatorCheckError, evaluate_check  # noqa: E402
 from security_scan.machine_context import MachineContext  # noqa: E402
@@ -44,7 +45,7 @@ def test_path_checks_expand_home_and_globs(tmp_path, context, monkeypatch):
     (tmp_path / "stage" / ".stk_1").write_text("x")
     assert evaluate_check({"type": "path_exists", "path": "~/.cheopis"}, context) == ["exists: ~/.cheopis"]
     assert evaluate_check({"type": "path_exists", "path": "~/missing"}, context) == []
-    monkeypatch.setenv("TMPDIR", str(tmp_path / "stage") + "/")
+    monkeypatch.setattr(indicator_checks, "darwin_user_temp_dir", lambda: str(tmp_path / "stage"))
     assert len(evaluate_check({"type": "path_glob", "pattern": "$TMPDIR/.stk_*"}, context)) == 1
 
 

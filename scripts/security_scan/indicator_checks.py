@@ -17,7 +17,6 @@ Adding a type: write `check_<type>(check, context) -> List[str]` and register it
 """
 
 import os
-import tempfile
 from pathlib import Path
 from typing import Callable, Dict, List, Tuple
 
@@ -34,6 +33,8 @@ from security_scan.removable_volumes import (
 from security_scan.socket_table import BindScope
 
 MAX_GLOB_MATCHES = 50
+# _CS_DARWIN_USER_TEMP_DIR from <unistd.h>; Python 3.9 has no name for it in os.confstr_names.
+DARWIN_USER_TEMP_DIR_CONFSTR = 65537
 # Bytes read from each file a file_contains check scans (the first N; the rest is never read).
 MAX_INDICATOR_SCAN_BYTES = 512 * 1024
 # Literal path components required before the first wildcard (refuses `/*/x`, `/Users/*`).
@@ -53,10 +54,18 @@ def required_field(check: Dict[str, object], name: str) -> str:
     return str(value)
 
 
+def darwin_user_temp_dir() -> str:
+    """The per-user temp folder as macOS defines it (confstr), independent of the environment.
+
+    The wrapper empties the environment and launchd may not set TMPDIR; reading it from the
+    environment would also let a caller point `$TMPDIR` checks somewhere else.
+    """
+    return os.confstr(DARWIN_USER_TEMP_DIR_CONFSTR).rstrip("/")
+
+
 def expand_path_text(text: str) -> str:
-    """`~` -> home, `$TMPDIR` -> the per-user temp dir, `$HOME` -> home."""
-    temporary = os.environ.get("TMPDIR") or tempfile.gettempdir()
-    return os.path.expanduser(text.replace("$TMPDIR", temporary.rstrip("/")).replace("$HOME", str(Path.home())))
+    """`~` -> home, `$TMPDIR` -> the OS per-user temp dir, `$HOME` -> home."""
+    return os.path.expanduser(text.replace("$TMPDIR", darwin_user_temp_dir()).replace("$HOME", str(Path.home())))
 
 
 def glob_problem(pattern: str) -> str:
