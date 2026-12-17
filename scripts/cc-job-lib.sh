@@ -13,6 +13,9 @@
 #                                              expiry alert, kill the process tree, return 124
 #
 # Notes:
+#   - run_cc_job honours two optional variables, unset for every job but security-scan:
+#     CC_JOB_ARGS_FILE (one CLI argument per line, replacing `--permission-mode
+#     bypassPermissions`) and CC_JOB_WORKDIR (folder the CLI runs in).
 #   - run_cc_job calls setup_logging + the CC invocation internally. The CC run is
 #     capped at CC_JOB_TIMEOUT_SECONDS (default 3600); a trigger script overrides it
 #     by assigning the variable after sourcing this file, before run_cc_job.
@@ -423,6 +426,16 @@ cc_alert() {
 }
 
 # ----------------------------------------------------------------------------
+# _cc_job_run_in <dir> <command...>: run a command from <dir> (used by run_cc_job when
+# CC_JOB_WORKDIR is set; the caller's own working directory is untouched).
+_cc_job_run_in() {
+  local dir="$1"
+  shift
+  cd "$dir" || return 1
+  exec "$@"
+}
+
+# ----------------------------------------------------------------------------
 # run_cc_job <job-name> <model> <instruction-file> [expected-output-glob]
 #
 # The standard wrapper:
@@ -454,11 +467,38 @@ run_cc_job() {
   paused_until_guard "$job"
   echo "[$(_timestamp)] CC model=$model instruction=$instr timeout=${CC_JOB_TIMEOUT_SECONDS}s"
 
+  # Optional restricted invocation (unset for every job but security-scan): one CLI
+  # argument per line of CC_JOB_ARGS_FILE replaces `--permission-mode bypassPermissions`,
+  # and CC_JOB_WORKDIR is the folder the CLI runs in. An unreadable or empty file fails
+  # closed (no run), never falls back to bypassPermissions.
+  local -a cc_permission_args
+  cc_permission_args=(--permission-mode bypassPermissions)
+  if [ -n "${CC_JOB_ARGS_FILE:-}" ]; then
+    cc_permission_args=()
+    local cc_arg_line
+    if [ -r "$CC_JOB_ARGS_FILE" ]; then
+      while IFS= read -r cc_arg_line || [ -n "$cc_arg_line" ]; do
+        [ -n "$cc_arg_line" ] && cc_permission_args+=("$cc_arg_line")
+      done < "$CC_JOB_ARGS_FILE"
+    fi
+    if [ "${#cc_permission_args[@]}" -eq 0 ]; then
+      echo "[$(_timestamp)] run_cc_job: CC_JOB_ARGS_FILE '$CC_JOB_ARGS_FILE' is missing or empty; refusing to run"
+      _send_failure_alert "$job" 2 "restricted CLI arguments missing; the agent step did not run"
+      return 2
+    fi
+  fi
+
   local rc=0
   # Run CC under the hard ceiling. Note: $CC_BIN may be overridden in tests (e.g. /bin/echo).
-  run_with_timeout "$CC_JOB_TIMEOUT_SECONDS" "$job" -- \
-    "$CC_BIN" --permission-mode bypassPermissions --model "$model" --verbose --print \
-    "Read $instr and execute the job." || rc=$?
+  if [ -n "${CC_JOB_WORKDIR:-}" ]; then
+    run_with_timeout "$CC_JOB_TIMEOUT_SECONDS" "$job" -- \
+      _cc_job_run_in "$CC_JOB_WORKDIR" "$CC_BIN" "${cc_permission_args[@]}" --model "$model" --verbose --print \
+      "Read $instr and execute the job." || rc=$?
+  else
+    run_with_timeout "$CC_JOB_TIMEOUT_SECONDS" "$job" -- \
+      "$CC_BIN" "${cc_permission_args[@]}" --model "$model" --verbose --print \
+      "Read $instr and execute the job." || rc=$?
+  fi
 
   echo "[$(_timestamp)] CC exited with code $rc"
 
