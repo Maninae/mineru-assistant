@@ -41,8 +41,10 @@ LANDLINE_DAEMON_LOG = MINERU_HOME / "logs" / "telegram-daemon" / "daemon.log"
 TCC_PROBE_DB = Path.home() / "Library" / "Messages" / "chat.db"
 TCC_PROBE_SQLITE_BIN = "/usr/bin/sqlite3"
 TCC_PROBE_QUERY = "select count(*) from chat;"
+# The hung probe cannot tell which daemon is wedged: sandboxd blocked on tccd looks
+# identical to tccd itself being stuck, so the fix restarts both.
 TCC_FIX_TEXT = (
-    "Fix: run `sudo killall tccd` (safe, launchd respawns it) or reboot."
+    "Fix: run `sudo killall sandboxd tccd` (safe, launchd respawns both) or reboot."
 )
 
 DRY_RUN = os.environ.get("DRY_RUN", "").strip().lower() not in ("", "0", "false", "no")

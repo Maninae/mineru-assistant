@@ -79,7 +79,7 @@ def evaluate_tcc(result: TccProbeResult) -> Optional[Finding]:
     if result.status == STATUS_HUNG:
         return Finding(
             CHECK_TCC, Severity.CRITICAL,
-            "macOS permission daemon (tccd) is stuck; protected file reads are freezing.",
+            "macOS permission daemons (tccd/sandboxd) are stuck; protected file reads are freezing.",
             [result.detail, TCC_FIX_TEXT],
         )
     if result.status == STATUS_ERROR:
@@ -319,7 +319,7 @@ def survivors_finding(survivor_pids: List[int]) -> Optional[Finding]:
     """Standing CRITICAL while previously reported SIGKILL survivors are still alive.
 
     Not an action finding, so the CRITICAL cooldown applies and it recovers once the
-    processes finally disappear (after `sudo killall tccd` or a reboot).
+    processes finally disappear (after `sudo killall sandboxd tccd` or a reboot).
     """
     if not survivor_pids:
         return None
