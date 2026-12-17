@@ -18,10 +18,19 @@ FAQ = "# FAQ\n\n## Threats to watch for\n\n### Old threat (added 2026-01-01)\n- 
 
 
 def make_workspace(tmp_path: Path, copy_package: bool = False) -> Path:
-    """A workspace with trust files, scripts (linked or copied), agent definitions, and instructions."""
+    """A workspace laid out like a real install: trust files, scripts (linked or copied), agent definitions,
+    and instructions.
+
+    As `mineru profile install` does, `security/` and `briefs_security/` are links into
+    `profiles/example/`, and `scripts/*` and `.claude/agents/*` are links into the engine checkout.
+    """
     workspace = tmp_path / "ws"
+    profile = workspace / "profiles" / "example"
+    (profile / "security").mkdir(parents=True)
+    (profile / "briefs_security").mkdir()
+    (workspace / "security").symlink_to(profile / "security")
+    (workspace / "briefs_security").symlink_to(profile / "briefs_security")
     security = workspace / "security"
-    security.mkdir(parents=True)
     (security / "baseline.json").write_text(json.dumps({"collectors": {"x": {}}, "integrity": {}}))
     (security / "approvals.log").write_text('{"event": "init"}\n')
     (security / "indicators.json").write_text(json.dumps({"indicators": [INDICATOR]}, indent=2))
@@ -40,7 +49,6 @@ def make_workspace(tmp_path: Path, copy_package: bool = False) -> Path:
         (agents / definition.name).symlink_to(definition)
     (workspace / "recurring").mkdir()
     (workspace / "recurring" / "security-scan.md").write_text("# instructions\n")
-    (workspace / "briefs_security").mkdir()
     return workspace
 
 

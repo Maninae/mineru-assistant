@@ -25,6 +25,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from security_scan.removable_volumes import resolved_real_path
 from security_scan.engine_env_check import ENGINE_RENDERED_ENV_KEYS, engine_env_problems  # noqa: F401
 
 REVIEWER_AGENT = "security-scan-reviewer"
@@ -74,35 +75,97 @@ def instruction_file_excludes(start_folder: Path, user_home: Path) -> List[str]:
     return excludes + list(INSTRUCTION_FILE_GLOBS)
 
 
+# Workspace-relative locations the agent may read (folders get `/**`), write, and must never write.
+READ_FOLDERS = ("security", "cache/security-scan", "briefs_security")
+READ_FILES = ("recurring/security-scan.md",)
+EDIT_FILES = ("security/SECURITY-FAQ.md", "security/indicators.json")
+DENIED_EDIT_FILES = ("security/baseline.json", "security/approvals.log")
+DENIED_EDIT_FOLDERS = ("scripts", ".claude")
+# Linked from the engine checkout in a real install; their resolved folders are denied too.
+ENGINE_LINKED_PATHS = ("scripts/security_scan", WRAPPER_RELATIVE_PATH, "scripts/trigger-security-scan-claude-code.sh",
+                       "scripts/cc-job-lib.sh", ".claude/agents/%s.md" % REVIEWER_AGENT)
+ENGINE_DENIED_FOLDERS = ("scripts", "engine")
+
+
+def path_forms(path: Path) -> List[str]:
+    """The path as written and, when different, its fully resolved form (links and `..`, component-wise).
+
+    Claude Code checks a rule against the path the tool was given and against the resolved path,
+    so in a real install (security/ and briefs_security/ are links into profiles/<name>/) a rule
+    naming only the link path never matches. A path that resolves onto a removable volume keeps
+    only its written form; environment_problems refuses to start the agent in that case.
+    """
+    forms = [str(path)]
+    resolved = resolved_real_path(path)
+    if resolved is not None and resolved not in forms:
+        forms.append(resolved)
+    return forms
+
+
+def engine_root_of(mineru_home: Path) -> Optional[Path]:
+    """The engine checkout that `scripts/security_scan` resolves into (the workspace itself when copied)."""
+    resolved = resolved_real_path(mineru_home / "scripts" / "security_scan")
+    return Path(resolved).parent.parent if resolved is not None else None
+
+
+def rule_targets(mineru_home: Path, today: str) -> Dict[str, List[str]]:
+    """Every path a rule names, grouped by rule kind, each in all its forms (`//`-prefixed globs included)."""
+    def files(relatives):
+        return [form for relative in relatives for form in path_forms(mineru_home / relative)]
+
+    def folders(relatives):
+        return ["%s/**" % form for relative in relatives for form in path_forms(mineru_home / relative)]
+
+    edits = files(("briefs_security/security-scan-%s.md" % today,
+                   "cache/security-scan/telegram/security-scan-telegram-%s.md" % today) + EDIT_FILES)
+    denied = files(DENIED_EDIT_FILES) + folders(DENIED_EDIT_FOLDERS)
+    engine_root = engine_root_of(mineru_home)
+    for relative in ENGINE_LINKED_PATHS:
+        resolved = resolved_real_path(mineru_home / relative)
+        if resolved is not None:
+            resolved_path = Path(resolved)
+            denied.append("%s/**" % (resolved_path if relative == "scripts/security_scan" else resolved_path.parent))
+    if engine_root is not None:
+        denied += ["%s/**" % (engine_root / name) for name in ENGINE_DENIED_FOLDERS]
+    return {"read": folders(READ_FOLDERS) + files(READ_FILES), "edit": edits,
+            "deny_edit": list(dict.fromkeys(denied))}
+
+
 def agent_settings(mineru_home: Path, today: str, user_home: Path) -> Dict[str, Any]:
-    """The --settings JSON for today's agent run."""
-    home = absolute_rule_path(mineru_home)
+    """The --settings JSON for today's agent run (every Read/Edit rule in link and resolved form)."""
     user_claude = absolute_rule_path(user_home / ".claude")
     wrapper = str(mineru_home / WRAPPER_RELATIVE_PATH)
-    allow = [
-        "Read(%s/security/**)" % home,
-        "Read(%s/cache/security-scan/**)" % home,
-        "Read(%s/briefs_security/**)" % home,
-        "Read(%s/recurring/security-scan.md)" % home,
-        "Edit(%s/briefs_security/security-scan-%s.md)" % (home, today),
-        "Edit(%s/cache/security-scan/telegram/security-scan-telegram-%s.md)" % (home, today),
-        "Edit(%s/security/SECURITY-FAQ.md)" % home,
-        "Edit(%s/security/indicators.json)" % home,
+    targets = rule_targets(mineru_home, today)
+    allow = ["Read(/%s)" % path for path in targets["read"]] + ["Edit(/%s)" % path for path in targets["edit"]]
+    # The wrapper finds its workspace from the path it was invoked by: only the workspace form is allowed.
+    allow += [
         "Bash(%s pending)" % wrapper,
         "Bash(%s inspect *)" % wrapper,
         "Bash(%s check-indicators)" % wrapper,
         "Bash(%s check-indicators *)" % wrapper,
-    ]  # type: List[str]
-    deny = list(DENIED_TOOLS) + [
-        "Edit(%s/security/baseline.json)" % home,
-        "Edit(%s/security/approvals.log)" % home,
-        "Edit(%s/scripts/**)" % home,
-        "Edit(%s/.claude/**)" % home,
+    ]
+    deny = list(DENIED_TOOLS) + ["Edit(/%s)" % path for path in targets["deny_edit"]] + [
         "Edit(%s/**)" % user_claude,
         "Read(%s/**)" % user_claude,
     ]
     return {"permissions": {"defaultMode": "dontAsk", "allow": allow, "deny": deny}, "disableAllHooks": True,
             "autoMemoryEnabled": False, "claudeMdExcludes": instruction_file_excludes(agent_home_path(mineru_home), user_home)}
+
+
+def layout_problems(mineru_home: Path) -> List[str]:
+    """Allowed locations whose links resolve onto a removable volume or outside the workspace and engine roots."""
+    roots = [Path(resolved_real_path(mineru_home) or str(mineru_home))]
+    engine_root = engine_root_of(mineru_home)
+    if engine_root is not None:
+        roots.append(engine_root)
+    problems = []  # type: List[str]
+    for relative in READ_FOLDERS + READ_FILES + EDIT_FILES + ("briefs_security", "cache/security-scan/telegram"):
+        resolved = resolved_real_path(mineru_home / relative)
+        if resolved is None:
+            problems.append("%s resolves onto a removable volume" % relative)
+        elif not any(resolved == str(root) or resolved.startswith(str(root) + "/") for root in roots):
+            problems.append("%s resolves outside the workspace and engine roots (%s)" % (relative, resolved))
+    return problems
 
 
 def agent_cli_arguments(settings_path: Path) -> List[str]:
@@ -147,7 +210,7 @@ def environment_problems(mineru_home: Path) -> List[str]:
       permissions or change the agent's environment;
     - an agent definition or the wrapper is missing.
     """
-    problems = []  # type: List[str]
+    problems = layout_problems(mineru_home)
     agent_home = agent_home_path(mineru_home)
     if agent_home.is_dir() and any(agent_home.iterdir()):
         problems.append("cache/security-scan/agent-home is not empty; the trigger keeps it empty")
