@@ -19,6 +19,7 @@ This directory holds the instruction markdown files for every scheduled {{PERSON
 | Curiosity, filing-only run | same 11:30 AM slot, only on days the backlog gate has paused questions and web-app answers are waiting | `curiosity-file-pending-answers.md` | none (stamps the answered question files) |
 | Memory Dedup | Sunday 10:30 PM (weekly) | `memory-dedup.md` | `briefs_dedup/` |
 | Model Watch | Saturday 9:00 AM (weekly) | `model-watch.md` | `briefs_model_watch/` |
+| Security Scan | 5:15 AM daily (mechanical scan, then Opus review) | `security-scan.md` | `briefs_security/` (+ `security/` FAQ, watch list, baseline) |
 | Contacts & Groups Sweep | 11:00 PM daily | `group-members-sweep.md` (plain bash) | `briefs_imsg_group_members_updates/` |
 | Journal Pre-Export | 12:45 AM daily | `pre-export-journals.md` (plain Python) | `journal_exports/` |
 | Daemon Watchdog | every 5 min | `{{USER_DEV_ROOT}}/claude-landline/deploy/watchdog.sh` (plain bash) | `logs/` |

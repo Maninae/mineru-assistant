@@ -32,6 +32,8 @@ scripts/
 |------|---------|-------------|
 | `monarch/` | Monarch Money finance CLI | `bin/monarch` → `scripts/monarch/monarch` |
 | `firewall/` | Prompt injection screening | Used by `bin/*-firewall` wrappers |
+| `health_watchdog/` | 5-minute machine health checks (tccd, memory, hung jobs, missed runs) | `python3 -m health_watchdog` via `health_watchdog/run-health-watchdog.sh` |
+| `security_scan/` | Daily read-only security scan: snapshot, diff vs approved baseline, known-bad watch list | `python3 -m security_scan scan\|pending\|approve` via `trigger-security-scan-claude-code.sh` |
 
 ## Adding Scripts
 

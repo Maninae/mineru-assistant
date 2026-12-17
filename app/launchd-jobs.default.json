@@ -19,6 +19,7 @@
     {"label_suffix": "exercise-suggestion", "display_name": "Daily Exercise Suggestion"},
     {"label_suffix": "house-scan", "display_name": "House Deal Scanner", "freshness": {"kind": "file_mtime", "path": "logs/house-scan/house-scan.log"}},
     {"label_suffix": "model-watch", "display_name": "Model Watch", "freshness": {"kind": "newest_in_dir", "dir": "briefs_model_watch"}},
+    {"label_suffix": "security-scan", "display_name": "Security Scan", "freshness": {"kind": "newest_in_dir", "dir": "briefs_security"}},
     {"label_suffix": "telegram-daemon", "display_name": "Telegram Daemon"},
     {"label_suffix": "webapp", "display_name": "Mineru Web App"}
   ]

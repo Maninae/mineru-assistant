@@ -47,7 +47,7 @@ The install verb was called `hydrate` before 2026-09-16; the old name still work
 | `bin/`, `bin_shims/` | user-facing shell wrappers |
 | `scripts/` | firewall, delivery, memory tooling, and other helpers |
 | `lib/` | shared library modules |
-| `engine/` | install input: `charter/` `prompts/` `recurring/` `launchd/` templates |
+| `engine/` | install input: `charter/` `prompts/` `recurring/` `launchd/` templates; `security/` seeds for the security scan's FAQ and watch list |
 | `tests/`, `fixtures/` | pytest suite plus a public synthetic profile for the install rehearsal |
 
 ## Keeping the engine operator-agnostic

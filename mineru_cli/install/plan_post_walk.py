@@ -8,6 +8,8 @@ returns new actions (the caller appends them and updates the set).
   * `plan_wholesale_code_dirs`: `<target>/lib -> <clone>/lib` and friends.
   * `plan_overlay_dir`: `<target>/bin/` as a real dir of per-entry links
     from the engine side and the profile side (`bin`, `scripts`, `config`).
+  * `plan_engine_claude_agents`: `<target>/.claude/agents/<name>.md` ->
+    `engine/claude-agents/<name>.md`, one link per definition.
   * `plan_user_data_dirs`: `memory`, `briefs_*`, ... -> the profile.
   * `plan_private_data_files`: `landline.json` -> the profile, always.
   * `apply_conditional_private_data_files`: `MEMORY.md` and friends link
@@ -24,6 +26,7 @@ from typing import List, Optional, Set
 
 from mineru_cli.install.plan_constants import (
     OVERLAY_IGNORED_NAMES,
+    WORKSPACE_CLAUDE_AGENTS_RELPATH,
     canonical_name_for_leading_glob,
     matches_user_data_pattern,
 )
@@ -156,6 +159,34 @@ def plan_overlay_dir(
                     logical_parent=dir_location,
                 )
             )
+    return actions
+
+
+def plan_engine_claude_agents(
+    *,
+    engine_agents_dir: Path,
+    target_root: Path,
+    target_root_resolved: Path,
+    already_dests: Set[Path],
+) -> List[HydrationAction]:
+    """MKDIR `<target>/.claude/agents` and one SYMLINK per `engine/claude-agents/*.md`.
+
+    Linked, not copied, so an agent definition always matches the engine checkout; the
+    files are engine-owned and a profile cannot shadow them here.
+    """
+    if not engine_agents_dir.is_dir():
+        return []
+    agents_dir = target_root.joinpath(*WORKSPACE_CLAUDE_AGENTS_RELPATH)
+    assert_dest_inside_target(agents_dir, target_root_resolved, source=engine_agents_dir)
+    actions = [HydrationAction(kind=HydrationActionKind.MKDIR, source=None, dest=agents_dir,
+                               note="engine agent definitions dir")]  # type: List[HydrationAction]
+    for definition in sorted(engine_agents_dir.glob("*.md")):
+        dest = agents_dir / definition.name
+        if dest in already_dests:
+            continue
+        actions.append(make_symlink_action(source=definition, dest=dest, note="engine agent definition",
+                                           target_root_resolved=target_root_resolved))
+        already_dests.add(dest)
     return actions
 
 

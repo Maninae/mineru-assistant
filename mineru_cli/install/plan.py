@@ -27,6 +27,7 @@ from mineru_cli.install.plan_constants import (  # noqa: F401 (re-exports)
     DEFAULT_ENGINE_CODE_DIRS,
     DEFAULT_PRIVATE_DATA_FILES,
     DEFAULT_USER_DATA_DIRS,
+    ENGINE_CLAUDE_AGENTS_DIR_NAME,
     FRAMEWORK_RESERVED_NAMES,
     OVERLAY_ENGINE_CODE_DIRS,
     OVERLAY_ENGINE_TREE_DIRS,
@@ -46,6 +47,7 @@ from mineru_cli.install.plan_guards import (
 )
 from mineru_cli.install.plan_post_walk import (
     apply_conditional_private_data_files,
+    plan_engine_claude_agents,
     plan_overlay_dir,
     plan_private_data_files,
     plan_user_data_dirs,
@@ -226,6 +228,8 @@ def build_plan(
             continue
         if entry.is_dir() and entry.name in OVERLAY_ENGINE_TREE_DIRS:
             continue  # handled by the overlay pass below
+        if entry.is_dir() and entry.name == ENGINE_CLAUDE_AGENTS_DIR_NAME:
+            continue  # linked into <target>/.claude/agents/ by the agents pass below
         action = _classify_entry(
             entry=entry,
             target_root=target_root,
@@ -314,6 +318,16 @@ def build_plan(
         )
 
         extend([_plan_session_settings(target_root, target_root_resolved)])
+
+    # After the session-settings pass, so a `.claude` symlink escaping the install gets its own message.
+    extend(
+        plan_engine_claude_agents(
+            engine_agents_dir=engine_root / ENGINE_CLAUDE_AGENTS_DIR_NAME,
+            target_root=target_root,
+            target_root_resolved=target_root_resolved,
+            already_dests=already_dests,
+        )
+    )
 
     # Stable order: MKDIRs keep walk order (top-down materialization); every
     # other action sorts by basename so `plan.render()` diffs stay readable.

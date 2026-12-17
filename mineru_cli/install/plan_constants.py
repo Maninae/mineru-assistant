@@ -41,6 +41,9 @@ DEFAULT_USER_DATA_DIRS: List[str] = [
     "inbox",
     "outbox",
     "archive",
+    # Security-scan state (baseline, watch list, FAQ): private per install. Without this
+    # the walk would link `<target>/security` to the engine's seed-template dir.
+    "security",
     # Leading-`*` glob so an older operator's `owen_journal_exports/` links
     # too. With no match in the profile, the canonical `journal_exports`
     # is linked anyway (see `canonical_name_for_leading_glob`).
@@ -80,6 +83,12 @@ OVERLAY_ENGINE_TREE_DIRS = ("config",)
 # Profile `.template` files are refused here; a variant of an engine
 # template belongs under `overrides/`.
 PROFILE_OVERLAY_TEMPLATE_DIRS = ("recurring",)
+
+# Engine dir of Claude Code agent definitions (`engine/claude-agents/<name>.md`), linked
+# one file at a time into `<target>/.claude/agents/` so headless jobs can run them by name
+# (the security scan's restricted reviewer).
+ENGINE_CLAUDE_AGENTS_DIR_NAME = "claude-agents"
+WORKSPACE_CLAUDE_AGENTS_RELPATH = (".claude", "agents")
 
 # Entry names never linked by an overlay pass (bytecode caches, Finder
 # litter). Both sides routinely carry them, so linking them would raise
