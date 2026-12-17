@@ -4,8 +4,9 @@ Python 3.9 compatible (see config.py). The trigger runs `attention-line` BEFORE 
 starts and sends the result after the agent step whatever the agent did, so a silent, failed,
 hung, or misbehaving agent cannot hide a finding from the owner.
 
-- Attention needed: any NEW critical/high finding, any watch-list match (new or standing), any
-  collector error, or no completed comparison today (scan failed, hung, or baseline unusable).
+- Attention needed: any NEW critical/high finding (new = first day in its current state, so a pending
+  item that changes again is new again), any watch-list match, any STANDING critical finding (broken
+  approvals chain, unrestored guard marker, ...), any collector error, or no completed comparison.
 - Standing items (status `pending`, not watch-list matches) stay quiet on weekdays and are counted
   in the Sunday status line.
 - The line carries counts and finding ids only, never finding text: ids are re-validated against
@@ -67,9 +68,11 @@ def attention_message(report: Optional[Dict[str, Any]], today: str, weekly: bool
     standing = [finding for finding in findings
                 if finding.get("kind") != FindingKind.INDICATOR_MATCH.value
                 and finding.get("status") == FindingStatus.PENDING.value]
+    standing_critical = [finding for finding in standing
+                         if finding.get("severity_hint") == SeverityHint.CRITICAL.value]
     state = str(report.get("baseline_state", ""))
     uncompared = state != COMPARED_STATE
-    if not (uncompared or new_urgent or watch or errors):
+    if not (uncompared or new_urgent or watch or standing_critical or errors):
         if not weekly:
             return None
         return "Security scan %s weekly status: nothing new needs attention. Standing items: %s. %s" % (
@@ -80,6 +83,7 @@ def attention_message(report: Optional[Dict[str, Any]], today: str, weekly: bool
         parts.append("No comparison against the baseline today (state: %s)." % state_text)
     parts.append("New critical/high: %s." % listed_ids(new_urgent))
     parts.append("Watch-list matches: %s." % listed_ids(watch))
+    parts.append("Standing critical: %s." % listed_ids(standing_critical))
     parts.append("Collector errors: %s." % listed_ids(errors))
     parts.append("Standing items: %s." % standing_counts(standing))
     parts.append(brief)

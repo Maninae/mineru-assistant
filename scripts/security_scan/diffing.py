@@ -18,6 +18,8 @@ Rules:
   - collector errors are always reported and can never be accepted.
 """
 
+import hashlib
+import json
 import re
 from typing import Any, Dict, List
 
@@ -104,14 +106,43 @@ def compute_findings(baseline: Dict[str, Any], snapshot: Dict[str, Any]) -> List
     return findings
 
 
+# Evidence keys that are display-only (versions, mtimes): a change there is not news.
+DISPLAY_ONLY_EVIDENCE_KEYS = ("info",)
+
+
+def finding_state_digest(finding: Dict[str, Any]) -> str:
+    """Short digest of what the finding says about the machine today (its compared evidence).
+
+    The finding id is (kind, category, subject) only, so a pending item that changes AGAIN keeps
+    its id; this digest is what makes that second change new. Digits in collector-error text are
+    masked, as in the error's id, so timings do not churn.
+    """
+    evidence = {key: value for key, value in finding.get("evidence", {}).items()
+                if key not in DISPLAY_ONLY_EVIDENCE_KEYS}
+    if finding.get("kind") == FindingKind.COLLECTOR_ERROR.value:
+        evidence = {"error": DIGITS.sub("#", str(evidence.get("error", "")))}
+    canonical = json.dumps(evidence, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def first_seen_key(finding: Dict[str, Any]) -> str:
+    """History key: the finding id plus the digest of its current state."""
+    return "%s|%s" % (finding["id"], finding_state_digest(finding))
+
+
 def annotate_first_seen(findings: List[Dict[str, Any]], first_seen: Dict[str, str], today: str) -> Dict[str, str]:
-    """Fill each finding's first_seen/status from history; return the history for today's findings only."""
+    """Fill each finding's first_seen/status from history; return the history for today's findings only.
+
+    - History is keyed by `first_seen_key` (id + state digest): a finding is `new` on the first day
+      it is seen in its current state, so a pending item that changes again is `new` again.
+    """
     updated = {}  # type: Dict[str, str]
     for finding in findings:
-        seen = first_seen.get(finding["id"], today)
+        key = first_seen_key(finding)
+        seen = first_seen.get(key, today)
         if seen > today:
             seen = today
         finding["first_seen"] = seen
         finding["status"] = (FindingStatus.NEW if seen == today else FindingStatus.PENDING).value
-        updated[finding["id"]] = seen
+        updated[key] = seen
     return updated
