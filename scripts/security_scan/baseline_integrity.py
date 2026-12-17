@@ -5,7 +5,10 @@ Python 3.9 compatible (see config.py).
 Two independent records protect the baseline from being silently re-blessed:
   - an integrity header inside baseline.json: schema, created date, approved-item count per section;
   - `security/approvals.log`, append-only JSON lines written ONLY by `init` and `approve`, each
-    carrying the sha256 of the baseline file it just wrote.
+    carrying the sha256 of the baseline bytes it is about to write and a running hash chain
+    over all previous lines (an edited or deleted line breaks the chain).
+Residual risk: a process with the owner's rights that rewrites the baseline AND appends a
+correctly chained log line is not detected; the chain proves the log was not edited in place.
 A scan reports a CRITICAL `baseline_integrity` finding when the baseline is missing or
 unusable, a section is missing or its count differs from the header, the file's sha256
 differs from the last log entry, or the log itself is missing. These findings cannot be
@@ -65,6 +68,26 @@ def read_approvals_log(path: Path) -> List[Dict[str, Any]]:
     return entries
 
 
+def chain_hash(previous_chain: str, entry: Dict[str, Any]) -> str:
+    """Running hash: sha256 of the previous entry's chain value plus this entry's content."""
+    content = json.dumps({key: value for key, value in entry.items() if key != "chain_sha256"}, sort_keys=True)
+    return hashlib.sha256((previous_chain + "\n" + content).encode("utf-8")).hexdigest()
+
+
+def chain_is_intact(path: Path) -> bool:
+    """True when every log line parses and its chain value follows from the line before."""
+    previous_chain = ""
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            return False
+        if not isinstance(entry, dict) or entry.get("chain_sha256") != chain_hash(previous_chain, entry):
+            return False
+        previous_chain = entry["chain_sha256"]
+    return True
+
+
 def append_approvals_log(path: Path, event: str, date: str, ids: List[str], note: str,
                          baseline_bytes: bytes, baseline: Dict[str, Any]) -> None:
     """Append one JSON line (init/approve only) BEFORE the baseline is written.
@@ -74,6 +97,8 @@ def append_approvals_log(path: Path, event: str, date: str, ids: List[str], note
     """
     entry = {"date": date, "event": event, "ids": ids, "note": note,
              "baseline_sha256": hashlib.sha256(baseline_bytes).hexdigest(), "section_counts": section_counts(baseline)}
+    previous = read_approvals_log(path) if path.exists() else []
+    entry["chain_sha256"] = chain_hash(previous[-1].get("chain_sha256", "") if previous else "", entry)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry, sort_keys=True) + "\n")
@@ -116,6 +141,9 @@ def integrity_findings(baseline: Dict[str, Any], baseline_path: Path, log_path: 
     if not log_path.exists():
         findings.append(integrity_finding("approvals_log_missing", "security/approvals.log is missing", {}))
         return findings
+    if not chain_is_intact(log_path):
+        findings.append(integrity_finding("approvals_log_chain_broken",
+                                          "security/approvals.log was edited or had lines removed (its hash chain is broken)", {}))
     entries = read_approvals_log(log_path)
     recorded = entries[-1].get("baseline_sha256") if entries else None
     if recorded != file_sha256(baseline_path):
