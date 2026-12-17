@@ -24,6 +24,7 @@ from security_scan.collectors.network_settings import (  # noqa: E402
 )
 from security_scan.collectors.persistence import parse_crontab_lines, parse_system_extensions, summarize_launchd_plist  # noqa: E402
 from security_scan.collectors.platform_posture import ON_OFF_PROBES, parse_admin_members, parse_sw_vers  # noqa: E402
+from security_scan.collectors.processes import is_untrusted_signer  # noqa: E402
 from security_scan.collectors.privacy_grants import FIELD_SEPARATOR, parse_grant_rows  # noqa: E402
 from security_scan.collectors.public_exposure import parse_own_addresses  # noqa: E402
 from security_scan.collectors.python_startup_hooks import executable_lines  # noqa: E402
@@ -218,3 +219,10 @@ def test_vscode_folder_open_tasks_from_jsonc():
     document = parsing.parse_jsonc('{\n // comment\n "tasks": [\n  {"label": "boot", "command": "node", "args": ["x.js"],'
                                    ' "runOptions": {"runOn": "folderOpen"}},\n  {"label": "build", "command": "make"},\n ]\n}')
     assert parsing.folder_open_tasks(document) == [{"label": "boot", "command": "node x.js"}]
+
+
+def test_homebrew_ad_hoc_is_not_high_but_ad_hoc_elsewhere_is():
+    assert not is_untrusted_signer("ad-hoc", "/opt/homebrew/bin/ollama")
+    assert is_untrusted_signer("ad-hoc", "/Users/example/.cache/x/agent")
+    assert is_untrusted_signer("unsigned", "/opt/homebrew/bin/x")
+    assert not is_untrusted_signer("developer-id:ABCDE12345", "/Applications/X.app/Contents/MacOS/X")

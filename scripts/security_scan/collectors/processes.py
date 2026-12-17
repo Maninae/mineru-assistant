@@ -5,7 +5,8 @@ Python 3.9 compatible (see config.py).
 Items (identity never includes a pid):
   - `net-process|<executable>|<signer>` for every process holding a listening socket
     or an established TCP connection, signer from codesign (apple / developer-id:<team>
-    / app-store / ad-hoc / unsigned / unknown).
+    / app-store / ad-hoc / unsigned / unknown). New ones are `high` when unsigned, or ad
+    hoc outside Homebrew.
   - `hidden-home|<executable>` for executables under a hidden directory directly in
     the home folder (`~/.something/...`); new ones are `high`.
   - `missing-executable|<executable>`: running but the file is gone (often a Homebrew
@@ -19,7 +20,7 @@ import os
 from pathlib import Path
 from typing import Dict, Set
 
-from security_scan.config import SUSPICIOUS_EXECUTABLE_PREFIXES
+from security_scan.config import HOMEBREW_PREFIXES, SUSPICIOUS_EXECUTABLE_PREFIXES
 from security_scan.bounded_io import display_path
 from security_scan.machine_context import MachineContext
 from security_scan.model import CollectorResult, make_item, make_violation
@@ -35,6 +36,13 @@ def is_hidden_home_executable(executable: str, home: str) -> bool:
     if not executable.startswith(home + "/."):
         return False
     return "/" in executable[len(home) + 1:]
+
+
+def is_untrusted_signer(signer: str, executable: str) -> bool:
+    """Unsigned anywhere, or ad hoc outside Homebrew (whose bottles are all ad hoc signed)."""
+    if signer == "unsigned":
+        return True
+    return signer == "ad-hoc" and not executable.startswith(tuple(prefix + "/" for prefix in HOMEBREW_PREFIXES))
 
 
 def collect(context: MachineContext) -> CollectorResult:
@@ -55,7 +63,8 @@ def collect(context: MachineContext) -> CollectorResult:
         signer = context.signatures.signer_of(record.executable)
         item_id = "net-process|%s|%s" % (context.identity_executable_of(pid, ""), signer)
         items.setdefault(item_id, make_item(item_id, "network-facing", facts={"signer": signer},
-                                            info={"user": record.user}, alert_high=signer in ("unsigned", "ad-hoc")))
+                                            info={"user": record.user},
+                                            alert_high=is_untrusted_signer(signer, record.executable)))
     for pid, record in sorted(context.processes.items()):
         executable = record.executable
         shown = display_path(Path(executable))

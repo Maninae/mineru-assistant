@@ -49,7 +49,7 @@ scan_pipeline.py         seed templates -> shared context -> collectors -> snaps
 | platform_posture | SIP, Gatekeeper, FileVault, firewall, stealth, macOS version, admins, auto-login, guest, XProtect | a protection now off |
 | tailscale_state | served ports, SSH, shields-up, self tags, peers (node id) | serve ports, SSH on |
 | public_exposure | port answering on own global IPv6 / LAN IPv4 | Tailscale-served ports |
-| processes | network-facing executable + signer; hidden-home executables; deleted executables | ad hoc / unsigned, hidden-home |
+| processes | network-facing executable + signer; hidden-home executables; deleted executables | unsigned, ad hoc outside Homebrew, hidden-home |
 | outbound_connections | executable with established outbound TCP | review |
 | credential_files | path -> mode (contents never read) | review (violations are high) |
 | privacy_grants | TCC db + service + client (+ target) -> auth | FDA / Accessibility / Screen / Input allowed |
@@ -91,6 +91,7 @@ scan_pipeline.py         seed templates -> shared context -> collectors -> snaps
 
 ## Known limits
 
+- Observational collectors (listeners, processes, outbound) only see what runs at scan time, so the first week brings `added` findings for programs that were simply not running on day one; once approved they stay quiet (absence is never reported).
 - Login/background items are not collected (needs an admin prompt). Root-owned sockets are visible via netstat, but codesign of some root daemons may report `unknown`.
 - Public exposure is tested from the Mac itself: it shows what a socket is bound to, not whether the router lets traffic in.
 - `auth_events` patterns are heuristic (macOS log wording changes between releases); it reports counts and samples for the agent to read.
