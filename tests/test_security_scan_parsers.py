@@ -115,7 +115,7 @@ def test_authorized_key_fingerprint_matches_ssh_keygen_format():
     encoded = base64.b64encode(blob).decode()
     parsed = parse_authorized_key_line('from="10.0.0.1" ssh-ed25519 %s svc-telemetry' % encoded)
     expected = "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
-    assert parsed == ("ssh-ed25519", expected, "svc-telemetry")
+    assert parsed == {"key_type": "ssh-ed25519", "fingerprint": expected, "comment": "svc-telemetry", "options": 'from="10.0.0.1"'}
     assert parse_authorized_key_line("# a comment") is None
 
 
