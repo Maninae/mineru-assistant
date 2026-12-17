@@ -95,3 +95,9 @@ def test_tools_are_never_found_through_path(tmp_path, monkeypatch):
 def test_sqlite3_never_reads_a_startup_file():
     argv = privacy_grants.sqlite_argv(Path("/nonexistent.db"))
     assert argv[:3] == ["/usr/bin/sqlite3", "-init", "/dev/null"]
+
+
+def test_environment_sets_a_fixed_term_so_tailscale_runs_as_a_cli():
+    # The macOS app-bundled tailscale binary starts its GUI instead of the CLI when TERM is unset (as under launchd).
+    environment = bounded_io.command_environment()
+    assert environment.get("TERM") == "dumb" and "TERM" in ALLOWED_ENVIRONMENT_KEYS

@@ -31,7 +31,9 @@ HEAD_BIN = "/usr/bin/head"
 # Every child runs from / with only these variables (see command_environment).
 SAFE_COMMAND_CWD = "/"
 SAFE_COMMAND_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
-ALLOWED_ENVIRONMENT_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER")
+ALLOWED_ENVIRONMENT_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "TMPDIR", "USER")
+# The app-bundled tailscale binary starts its GUI instead of the CLI when TERM is unset (as under launchd).
+SAFE_TERM = "dumb"
 HASH_CHUNK_BYTES = 1024 * 1024
 OVERSIZE_HASH_MARKER = "oversize"
 
@@ -47,7 +49,8 @@ def command_environment() -> dict:
     Variables such as GIT_DIR, DYLD_INSERT_LIBRARIES, or a PATH holding workspace folders
     could make a child read attacker configuration or run attacker code, so none pass through.
     """
-    environment = {"PATH": SAFE_COMMAND_PATH, "HOME": os.environ.get("HOME") or str(Path.home()), "LANG": "C", "LC_ALL": "C"}
+    environment = {"PATH": SAFE_COMMAND_PATH, "HOME": os.environ.get("HOME") or str(Path.home()), "LANG": "C", "LC_ALL": "C",
+                   "TERM": SAFE_TERM}
     for key in ("TMPDIR", "USER"):
         if os.environ.get(key):
             environment[key] = os.environ[key]

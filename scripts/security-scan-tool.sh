@@ -38,7 +38,7 @@ cd / || exit 1
 exec /usr/bin/env -i \
   PATH=/usr/bin:/bin:/usr/sbin:/sbin \
   HOME="$HOME" \
-  LANG=C LC_ALL=C \
+  LANG=C LC_ALL=C TERM=dumb \
   MINERU_HOME="$WORKSPACE_FROM_LOCATION" \
   PYTHONPATH="$SCRIPT_DIR" \
   /usr/bin/python3 -m security_scan "$@"

@@ -8,7 +8,7 @@ removable volume is ever stat'ed, listed, opened, hashed, or code-signed by this
 
 `is_on_removable_volume` is the ONE decision every file-touching path uses:
   - `/System/Volumes/Data` is stripped first (it is a firmlink: `/System/Volumes/Data/Volumes/x`
-    is the same directory as `/Volumes/x`); any other `/System/Volumes/*` path is refused.
+    is the same directory as `/Volumes/x`); other `/System/Volumes/*` volumes are internal.
   - The path is resolved one component at a time with lstat + os.readlink (never realpath);
     `..` pops the RESOLVED prefix, so `link/..` after a link into a volume stays on the volume.
   - The moment the resolved prefix is under `/Volumes`, the answer is True and nothing further
@@ -42,10 +42,12 @@ def strip_data_firmlink(text: str) -> str:
 
 
 def is_volume_prefix(parts: List[str]) -> bool:
-    """True when resolved components are under /Volumes or (non-Data) /System/Volumes."""
-    if parts[:1] == ["Volumes"]:
-        return True
-    return parts[:2] == ["System", "Volumes"] and parts[2:3] != ["Data"]
+    """True when resolved components are under /Volumes (removable and external disks mount there).
+
+    Other `/System/Volumes/*` volumes (Preboot, VM, Update, ...) are internal system volumes:
+    `/System/Cryptexes/App` resolves into Preboot and holds ordinary Apple daemons.
+    """
+    return parts[:1] == ["Volumes"]
 
 
 def is_on_removable_volume(path: Union[str, Path]) -> bool:

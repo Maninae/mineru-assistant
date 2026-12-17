@@ -34,7 +34,7 @@ def spy(monkeypatch):
     def guard(path):
         text = os.fsdecode(path)
         seen.append(text)
-        assert not text.startswith(("/Volumes/", "/System/Volumes/")), "touched %s" % text
+        assert not text.startswith(("/Volumes/", "/System/Volumes/Data/Volumes/")), "touched %s" % text
 
     monkeypatch.setattr(os, "lstat", lambda path, *a, **k: (guard(path), real_lstat(path, *a, **k))[1])
     monkeypatch.setattr(os, "readlink", lambda path, *a, **k: (guard(path), real_readlink(path, *a, **k))[1])
@@ -44,7 +44,6 @@ def spy(monkeypatch):
 def test_plain_and_firmlink_volume_paths(spy):
     assert is_on_removable_volume(VOLUME + "/x")
     assert is_on_removable_volume(FIRMLINK_VOLUME + "/x")
-    assert is_on_removable_volume("/System/Volumes/Preboot/x")
     assert not is_on_removable_volume("/usr/bin/true")
 
 
@@ -100,3 +99,9 @@ def test_guard_rejects_an_agent_addition_with_a_dangerous_glob():
     entry = {"id": "x", "name": "X", "added": "2026-01-02", "source_url": "https://example.invalid",
              "checks": [{"type": "path_glob", "pattern": "/System/Volumes/Data/Volumes/*/.hidden-loader"}]}
     assert "glob" in addition_problem(entry)
+
+
+def test_internal_system_volumes_are_not_removable(spy):
+    # /System/Cryptexes/App resolves into /System/Volumes/Preboot: an internal system volume, not removable.
+    assert not is_on_removable_volume("/System/Volumes/Preboot/Cryptexes/App/usr/libexec/x")
+    assert not is_on_removable_volume("/System/Cryptexes/App/usr/libexec/SafariLaunchAgent")
