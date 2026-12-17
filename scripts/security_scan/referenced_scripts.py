@@ -20,7 +20,7 @@ import stat
 from pathlib import Path
 from typing import List, Optional
 
-from security_scan.bounded_io import display_path, sha256_of_file
+from security_scan.bounded_io import display_path, sha256_of_executable
 from security_scan.model import CollectorResult, make_item, make_violation
 from security_scan.removable_volumes import resolved_real_path
 
@@ -132,9 +132,9 @@ def add_script_items(paths: List[Path], source: str, alert_high: bool, result: C
         try:
             file_stat = os.stat(str(path))
             parent_stat = os.stat(str(path.parent))
-            digest = sha256_of_file(path)
+            digest = sha256_of_executable(path)
         except OSError as read_error:
-            result.errors.append("cannot read %s: %s" % (shown, type(read_error).__name__))
+            result.errors.append("cannot hash %s: %s" % (shown, type(read_error).__name__))
             continue
         result.items.append(make_item(item_id, source, facts={
             "sha256": digest, "mode": "%04o" % stat.S_IMODE(file_stat.st_mode), "owner": owner_label(file_stat.st_uid),

@@ -15,6 +15,7 @@ Python 3.9 compatible (see config.py).
 import hashlib
 import os
 import stat
+import time
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -73,6 +74,9 @@ def describe_failure(outcome: CommandOutcome) -> str:
 def sha256_of_file(path: Path) -> str:
     """Hex sha256 of a regular file; files over the size cap hash as "oversize:<size>".
 
+    For content that is only compared, never executed. Programs and scripts that something runs
+    use sha256_of_executable (no size cap).
+
     Raises OSError when the file cannot be read (callers record it as a failed source),
     including RemovableVolumePathError for anything on a removable volume (never touched).
     """
@@ -85,6 +89,42 @@ def sha256_of_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(HASH_CHUNK_BYTES), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+# Per-file wall-clock limit for stream-hashing an executable (no size cap); also bounded by the
+# collector's own deadline.
+EXECUTABLE_HASH_DEADLINE_SECONDS = 30.0
+
+
+class ExecutableHashTimeout(OSError):
+    """Raised when an executable's stream hash runs out of time (recorded as a collector error)."""
+
+
+def sha256_of_executable(path: Path) -> str:
+    """Hex sha256 of a program or script something will execute, whatever its size.
+
+    - No size cap and no size-only fallback: a same-size replacement of a large binary must change
+      the digest. Read in HASH_CHUNK_BYTES chunks, never held in memory.
+    - Regular files only: opened O_NOFOLLOW | O_NONBLOCK and checked with fstat, so a FIFO or
+      device never blocks the scan. Never on a removable volume (RemovableVolumePathError).
+    - Raises ExecutableHashTimeout (an OSError) past EXECUTABLE_HASH_DEADLINE_SECONDS.
+    """
+    guard_path(path)
+    deadline = time.monotonic() + EXECUTABLE_HASH_DEADLINE_SECONDS
+    descriptor = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError("not a regular file: %s" % path)
+        digest = hashlib.sha256()
+        while True:
+            if time.monotonic() > deadline:
+                raise ExecutableHashTimeout("hashing %s took longer than %.0fs" % (path, EXECUTABLE_HASH_DEADLINE_SECONDS))
+            chunk = os.read(descriptor, HASH_CHUNK_BYTES)
+            if not chunk:
+                return digest.hexdigest()
+            digest.update(chunk)
+    finally:
+        os.close(descriptor)
 
 
 def read_text_in_process(path: Path, max_bytes: int = MAX_TEXT_READ_BYTES) -> str:

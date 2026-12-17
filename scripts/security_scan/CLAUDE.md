@@ -140,6 +140,7 @@ scan_pipeline.py         init | scan: baseline check -> shared context -> collec
 - **Bounded, with one caveat.** Each scan step runs in a daemon thread under min(its deadline, what is left of `SCAN_TOTAL_BUDGET_SECONDS`), and budget plus reserve stay below the trigger's 600 s ceiling (a test checks).
   - A stuck or slow step is abandoned and reported, and the partial report is still written.
   - The caveat: a thread can only be abandoned between Python bytecodes. A C-level loop that never releases the interpreter (for example a backtracking regular expression) would block every thread. That is why watch-list matching is literal substring only and no untrusted pattern is ever compiled.
+- **Executables are fully hashed.** Scripts and programs that hooks and launchd jobs run, and privileged helpers, are stream-hashed with no size cap (`sha256_of_executable`: regular files only, O_NOFOLLOW/O_NONBLOCK, never on a removable volume, 30 s per file); running out of time is a collector error, never a size-only pass. Other compared content keeps the 4 MB cap (`oversize:<size>`).
 - **Identity never contains volatile values.** No PIDs, no ephemeral ports, no rotating addresses, version folders collapsed in paths, versions and mtimes in `info`. Two back-to-back runs must be quiet.
 - **Observational collectors do not report `removed`** (listeners, processes, outbound, exposure).
   - Apple daemons are exempt from the network inventories only when the resolved path is under `config.SIP_PROTECTED_DAEMON_PREFIXES` AND codesign says Apple platform binary.

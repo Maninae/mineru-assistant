@@ -20,7 +20,14 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-from security_scan.bounded_io import describe_failure, display_path, run_command, sha256_of_file
+from security_scan.bounded_io import (
+    ExecutableHashTimeout,
+    describe_failure,
+    display_path,
+    run_command,
+    sha256_of_executable,
+    sha256_of_file,
+)
 from security_scan.config import HOME
 from security_scan.machine_context import MachineContext
 from security_scan.removable_volumes import is_on_removable_volume, safe_is_dir, safe_is_file
@@ -161,7 +168,11 @@ def collect_privileged_helpers(result: CollectorResult) -> None:
         return
     for helper_path in sorted(PRIVILEGED_HELPERS_DIRECTORY.iterdir()):
         try:
-            digest = sha256_of_file(helper_path) if safe_is_file(helper_path) else "not-a-file"
+            digest = sha256_of_executable(helper_path) if safe_is_file(helper_path) else "not-a-file"
+        except ExecutableHashTimeout as timeout_error:
+            # Out of time is never a pass: a collector error raises the trigger's attention line.
+            result.errors.append("privileged helper %s: %s" % (helper_path.name, timeout_error))
+            continue
         except OSError as read_error:
             digest = "unreadable:%s" % type(read_error).__name__
         result.items.append(make_item(
