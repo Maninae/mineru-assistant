@@ -43,19 +43,20 @@ def test_reviewer_has_no_agent_or_web_tools(tmp_path):
 
 def test_research_invocation_is_web_only(tmp_path):
     settings = research_settings(tmp_path / "ws", tmp_path / "home")
-    assert settings["permissions"]["allow"] == ["WebSearch", "WebFetch"]
-    assert {"Read", "Edit", "Write", "Bash", "Agent"} <= set(settings["permissions"]["deny"])
+    assert settings["permissions"]["allow"] == ["WebSearch"]
+    assert {"Read", "Edit", "Write", "Bash", "Agent", "WebFetch"} <= set(settings["permissions"]["deny"])
     assert settings["disableAllHooks"] is True and settings["autoMemoryEnabled"] is False
     assert "%s/.claude/CLAUDE.md" % (tmp_path / "home") in settings["claudeMdExcludes"]
     arguments = research_cli_arguments(tmp_path / "r.json")
     for flag in ("--setting-sources=", "--strict-mcp-config", "--no-session-persistence"):
         assert flag in arguments
-    assert arguments[arguments.index("--tools") + 1] == "WebSearch,WebFetch"
+    assert arguments[arguments.index("--tools") + 1] == "WebSearch"
     assert "--agent" not in arguments and "bypassPermissions" not in arguments
 
 
 def test_prompt_is_the_fixed_file_with_only_a_date_filled_in():
     template = RESEARCH_PROMPT_FILE.read_text()
+    assert "WebFetch" not in template and "read web pages" not in template
     prompt = filled_research_prompt("2026-01-20")
     assert "2026-01-06" in prompt and prompt == template.replace("{SINCE}", "2026-01-06")
 
@@ -75,7 +76,7 @@ def test_trigger_runs_research_before_the_review_and_stores_it(tmp_path):
     record = (tmp_path / "research-record.txt").read_text().splitlines()
     arguments = [line[4:] for line in record if line.startswith("ARG:")]
     assert record[0].endswith("cache/security-scan/research-home")
-    assert "--setting-sources=" in arguments and arguments[arguments.index("--tools") + 1] == "WebSearch,WebFetch"
+    assert "--setting-sources=" in arguments and arguments[arguments.index("--tools") + 1] == "WebSearch"
     assert "Find macOS malware" in arguments[-1] and str(workspace) not in arguments[-1]
     stored = list(workspace.glob(TODAY_GLOB))
     assert len(stored) == 1 and "Example campaign" in stored[0].read_text()

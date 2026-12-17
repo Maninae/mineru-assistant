@@ -1,10 +1,11 @@
-"""The web-only threat-research step the trigger runs BEFORE the review agent.
+"""The search-only threat-research step the trigger runs BEFORE the review agent.
 
 Python 3.9 compatible (see config.py). A separate, restricted `claude` call:
-- tools WebSearch and WebFetch only, no settings sources (`--setting-sources=`), no MCP, hooks off,
+- tool WebSearch only (no WebFetch, so it cannot open a URL of its choosing), no settings sources (`--setting-sources=`), no MCP, hooks off,
   auto memory off, every inherited CLAUDE.md excluded, run from an empty folder;
-- the prompt is research_prompt.md with only `{SINCE}` filled in (a date), so no scan data, no
-  workspace path, and nothing about the machine ever reaches the web;
+- the prompt is research_prompt.md with only `{SINCE}` filled in (a date): it carries no scan
+  data and no workspace path. The search queries themselves are chosen by the model and go to
+  the search provider; the call has no file or shell tools, so it has no machine data to put in them;
 - the trigger captures stdout; `captured_research_text` sanitizes and caps it into
   cache/security-scan/research/<date>.md, which the reviewer reads as untrusted data.
 A failed or hung research call writes a one-line note instead and never blocks the review.
@@ -20,7 +21,9 @@ from security_scan.untrusted_text import clean_untrusted
 RESEARCH_PROMPT_FILE = Path(__file__).resolve().parent / "research_prompt.md"
 RESEARCH_HOME_RELATIVE_PATH = "cache/security-scan/research-home"
 RESEARCH_OUTPUT_RELATIVE_DIR = "cache/security-scan/research"
-RESEARCH_TOOLS = "WebSearch,WebFetch"
+# Search only: WebFetch would let a search result or the model point the call at any URL,
+# including local addresses (reviewer 4 reached 127.0.0.1 through it).
+RESEARCH_TOOLS = "WebSearch"
 RESEARCH_WINDOW_DAYS = 14
 MAX_RESEARCH_INPUT_CHARS = 32000
 MAX_RESEARCH_LINES = 120
@@ -45,10 +48,10 @@ def filled_research_prompt(today: str) -> str:
 
 
 def research_settings(mineru_home: Path, user_home: Path) -> Dict[str, Any]:
-    """The --settings JSON for the research call: web tools allowed, everything else denied."""
+    """The --settings JSON for the research call: WebSearch allowed, everything else denied."""
     return {
-        "permissions": {"defaultMode": "dontAsk", "allow": ["WebSearch", "WebFetch"],
-                        "deny": ["Read", "Edit", "Write", "Bash", "Agent", "NotebookEdit"]},
+        "permissions": {"defaultMode": "dontAsk", "allow": ["WebSearch"],
+                        "deny": ["WebFetch", "Read", "Edit", "Write", "Bash", "Agent", "NotebookEdit"]},
         "disableAllHooks": True,
         "autoMemoryEnabled": False,
         "claudeMdExcludes": instruction_file_excludes(research_home_path(mineru_home), user_home),

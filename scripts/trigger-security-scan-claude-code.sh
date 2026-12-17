@@ -7,7 +7,7 @@
 #    Capped at SECURITY_SCAN_STEP_TIMEOUT_SECONDS; output goes to logs/security-scan/mechanical-<date>.log.
 # 2. Guard setup: the trust files are copied to cache/security-scan/guard/run-<timestamp>/ with
 #    their sha256, and baseline.json + approvals.log are made read-only (0444).
-#    Then threat research: a separate web-only `claude` call (fixed prompt, no scan data, no file or
+#    Then threat research: a separate search-only `claude` call (fixed prompt, no scan data, no file or
 #    shell tools) whose sanitized output lands in cache/security-scan/research/<date>.md.
 # 3. Review agent (recurring/security-scan.md), run headless as the restricted
 #    `security-scan-reviewer` agent: --permission-mode dontAsk + an allowlist (read its inputs,
@@ -66,7 +66,7 @@ fi
 GUARD_DIR="$WORKSPACE/cache/$JOB_NAME/guard/run-$(_timestamp)"
 mkdir -p "$GUARD_DIR"
 
-# --- threat research: a separate web-only call BEFORE the review. Fixed prompt (only a date filled
+# --- threat research: a separate search-only call (WebSearch, no WebFetch) BEFORE the review. Fixed prompt (only a date filled
 # in, no scan data), no settings sources, no file or shell tools, empty working folder. Its stdout
 # is sanitized into cache/security-scan/research/<date>.md; a failure writes a note, never blocks. ---
 RESEARCH_TIMEOUT_SECONDS="${SECURITY_SCAN_RESEARCH_TIMEOUT_SECONDS:-900}"
