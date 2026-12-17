@@ -126,7 +126,7 @@ scan_pipeline.py         init | scan: baseline check -> shared context -> collec
   - in the case of `sqlite3`, gets `-init /dev/null`.
 - **Removable volumes.** `is_on_removable_volume` decides from path text and symlink text:
   - it strips the `/System/Volumes/Data` firmlink and resolves components with lstat/readlink, applying `..` after links;
-  - it stops as soon as the resolved prefix is under `/Volumes` (or another `/System/Volumes/*`), and treats loops and errors as removable.
+  - it stops as soon as the resolved prefix is under `/Volumes` (internal system volumes such as `/System/Volumes/Preboot` are not removable), and treats loops and errors as removable.
   - Callers check it before any stat, open, list, hash, or codesign, so nothing resolving onto a removable volume is touched. Deciding does lstat path components that are not on a volume.
   - Walks and globs never follow symlinks (`local_walk`). Watch-list globs must have two or more literal components and cannot reach `/Volumes` or `/System/Volumes`.
 - **Bounded, with one caveat.** Each scan step runs in a daemon thread under min(its deadline, what is left of `SCAN_TOTAL_BUDGET_SECONDS`), and budget plus reserve stay below the trigger's 600 s ceiling (a test checks).
