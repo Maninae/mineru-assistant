@@ -84,6 +84,12 @@ OVERLAY_ENGINE_TREE_DIRS = ("config",)
 # template belongs under `overrides/`.
 PROFILE_OVERLAY_TEMPLATE_DIRS = ("recurring",)
 
+# Engine dir of Claude Code agent definitions (`engine/claude-agents/<name>.md`), linked
+# one file at a time into `<target>/.claude/agents/` so headless jobs can run them by name
+# (the security scan's restricted reviewer and its web-only researcher).
+ENGINE_CLAUDE_AGENTS_DIR_NAME = "claude-agents"
+WORKSPACE_CLAUDE_AGENTS_RELPATH = (".claude", "agents")
+
 # Entry names never linked by an overlay pass (bytecode caches, Finder
 # litter). Both sides routinely carry them, so linking them would raise
 # spurious collisions.

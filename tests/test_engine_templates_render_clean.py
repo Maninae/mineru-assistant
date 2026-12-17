@@ -46,7 +46,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ENGINE_ROOT = REPO_ROOT / "engine"
 TEMPLATE_DIRS = ("charter", "prompts", "recurring")
 # Engine shipping artifacts scanned as raw text (no render pass).
-ENGINE_SHIPPING_ARTIFACT_DIRS = ("config", "launchd", "app-deploy", "security")
+ENGINE_SHIPPING_ARTIFACT_DIRS = ("config", "launchd", "app-deploy", "security", "claude-agents")
 
 # Ships in-repo so this test runs on every fork (persona Zephyr, user Sam,
 # household Robin/Juno/Mira/Kai: nothing real).
