@@ -22,7 +22,7 @@ import os
 from pathlib import Path
 from typing import Dict, Set
 
-from security_scan.config import HOMEBREW_PREFIXES, SUSPICIOUS_EXECUTABLE_PREFIXES
+from security_scan.config import HOMEBREW_PREFIXES, SIP_PROTECTED_DAEMON_PREFIXES, SUSPICIOUS_EXECUTABLE_PREFIXES
 from security_scan.bounded_io import display_path
 from security_scan.machine_context import MachineContext
 from security_scan.model import CollectorResult, SeverityHint, make_item, make_violation
@@ -61,7 +61,7 @@ def collect(context: MachineContext) -> CollectorResult:
     items = {}  # type: Dict[str, dict]
     for pid in sorted(network_pids(context)):
         record = context.processes.get(pid)
-        if record is None:
+        if record is None or record.executable.startswith(SIP_PROTECTED_DAEMON_PREFIXES):
             continue
         signer = context.signatures.signer_of(record.executable)
         item_id = "net-process|%s|%s" % (context.identity_executable_of(pid, ""), signer)

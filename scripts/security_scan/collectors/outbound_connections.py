@@ -5,11 +5,13 @@ Python 3.9 compatible (see config.py).
 Aggregated per executable: identity = executable path, so a NEW program talking to
 the network is the finding, not every new IP. Remote ports and the count of distinct
 remote hosts are info only (they change every minute). Connections to loopback and
-inbound connections to a local listening port are not outbound and are skipped.
+inbound connections to a local listening port are not outbound and are skipped, as
+are Apple daemons on SIP-protected paths (config.SIP_PROTECTED_DAEMON_PREFIXES).
 """
 
 from typing import Dict, Set
 
+from security_scan.config import SIP_PROTECTED_DAEMON_PREFIXES
 from security_scan.machine_context import MachineContext
 from security_scan.model import CollectorResult, make_item
 from security_scan.socket_table import BindScope, classify_bind_scope
@@ -29,6 +31,8 @@ def collect(context: MachineContext) -> CollectorResult:
         if not row.is_established or classify_bind_scope(row.remote_host) == BindScope.LOOPBACK:
             continue
         if row.local_port in listening_ports:
+            continue
+        if context.executable_of(row.pid, row.process_name).startswith(SIP_PROTECTED_DAEMON_PREFIXES):
             continue
         executable = context.identity_executable_of(row.pid, row.process_name)
         ports_by_executable.setdefault(executable, set()).add(row.remote_port)
