@@ -10,7 +10,8 @@ backup copy:
   - indicators.json: every entry present before must still be present, byte-for-byte equal
     as JSON; additions must be valid (id, name, added date, https source, known check
     types with their required fields); ids unique
-  - SECURITY-FAQ.md: no pre-existing line removed (append-only by line set)
+  - SECURITY-FAQ.md: no pre-existing line removed (append-only by line set), and the owner-confirmed
+    "Resolved on this Mac" section byte-identical, in place, with no look-alike heading (faq_sections)
 Each violation is a CRITICAL finding in `guard-report.json` / `.md` inside the backup dir.
 Returns non-zero when anything was restored, so the trigger alerts.
 """
@@ -23,6 +24,7 @@ import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from security_scan.faq_sections import resolved_section_problem
 from security_scan.indicator_checks import REQUIRED_CHECK_FIELDS, glob_problem
 from security_scan.model import FindingKind, SeverityHint, make_finding
 from security_scan.report_markdown import BEGIN_UNTRUSTED_MARKER, END_UNTRUSTED_MARKER, finding_lines
@@ -121,7 +123,7 @@ def indicator_findings(before: Optional[bytes], after: Optional[bytes]) -> List[
 
 
 def faq_findings(before: Optional[bytes], after: Optional[bytes]) -> List[Dict[str, Any]]:
-    """A pre-existing line removed (append-only by line set)."""
+    """A pre-existing line removed (append-only by line set), or the owner-confirmed section touched."""
     if before is None:
         return []
     old_text = before.decode("utf-8", errors="replace")
@@ -131,6 +133,10 @@ def faq_findings(before: Optional[bytes], after: Optional[bytes]) -> List[Dict[s
     if removed:
         findings.append(guard_finding("faq_line_removed", "SECURITY-FAQ.md",
                                       "The agent removed %d existing FAQ lines" % len(removed), {"removed_lines": len(removed)}))
+    resolved_problem = resolved_section_problem(old_text, new_text)
+    if resolved_problem:
+        findings.append(guard_finding("faq_resolved_section_changed", "SECURITY-FAQ.md",
+                                      "The agent touched the owner-confirmed FAQ section: %s" % resolved_problem))
     return findings
 
 
