@@ -1,64 +1,93 @@
 # scripts/security_scan/ — Daily Security Scan (mechanical half)
 
-A launchd job (`<prefix>.security-scan`, daily 5:15) runs `scripts/trigger-security-scan-claude-code.sh`: this package scans the machine read-only, diffs the snapshot against an owner-approved baseline, evaluates a watch list of known-bad traces, and writes a raw report; then a review agent (`engine/recurring/security-scan.md.template`) explains the findings, researches new threats, and decides whether to ping Telegram; then a guard (`verify-agent-writes`) restores any trust file the agent changed against the rules.
+A launchd job (`<prefix>.security-scan`, daily 5:15) runs `scripts/trigger-security-scan-claude-code.sh`. In order:
+1. This package scans the machine read-only, diffs the snapshot against an owner-approved baseline, evaluates a watch list of known-bad traces, and writes a raw report.
+2. A review agent (`engine/recurring/security-scan.md.template`) explains the findings and researches new threats. It runs as the restricted `security-scan-reviewer` agent and writes a brief plus, when warranted, a Telegram text.
+3. The trigger checks the agent's writes: a code and config fingerprint, then `verify-agent-writes`.
+4. Only if both checks pass does the trigger deliver the sanitized Telegram text.
 
 **Python 3.9 only, stdlib only.** launchd runs it under `/usr/bin/python3`: no `X | None`, no `match`, `typing.Optional/List/Dict`. Imports are absolute from `scripts/` (`from security_scan.x import y`), same as `health_watchdog`. After any edit: `for f in $(find scripts/security_scan -name '*.py'); do /usr/bin/python3 -m py_compile "$f"; done`.
 
 ## Commands
 
-`SCAN` = `PYTHONPATH=$MINERU_HOME/scripts /usr/bin/python3 -m security_scan`.
+`SCAN` = `PYTHONPATH=$MINERU_HOME/scripts /usr/bin/python3 -m security_scan`. `TOOL` = `$MINERU_HOME/scripts/security-scan-tool.sh` (the agent's only executable; validates its own arguments, runs the scanner from `/` with an emptied environment).
 
 | Command | What it does | Who runs it |
 |---|---|---|
-| `SCAN init [--force-reinit --note "why"]` | Seeds `security/SECURITY-FAQ.md` and `security/indicators.json` from `engine/security/` if absent, scans, and CREATES `baseline.json` (with its integrity header) plus the first `approvals.log` line. Refuses if a baseline exists unless `--force-reinit` with a note. The only creator of a baseline. | The owner, once at install (or to rebuild) |
-| `SCAN scan` | Collects, writes the snapshot and raw report. Never writes the baseline or seeds anything. Exit 0 with findings; 3 when the baseline is missing/unusable (report = one critical finding, nothing compared). | The trigger |
-| `SCAN pending` | Lists approvable findings vs the newest snapshot. | Anyone |
-| `SCAN approve --id <id>... \| --all --note "why"` | Folds findings into the baseline, restamps the integrity header, appends `approvals.log`, appends the note to the FAQ's "Owner-confirmed notes". `--all` skips indicator matches; collector errors and baseline-integrity findings cannot be approved. | The owner (the agent only in an interactive session when told to) |
-| `SCAN inspect <finding-id>` | Read-only investigation of one finding in today's raw report, without a shell: file facts, sha256, signature, owning package/app/formula, git log, redacted plist, live processes, snapshot history. Id must match `^[a-z]-[0-9a-f]{12}$` and exist in today's report. | The review agent |
-| `SCAN check-indicators [--only-new-since YYYY-MM-DD]` | Evaluates watch-list entries against the machine now (sanitized output). | The review agent, after adding entries |
-| `SCAN verify-agent-writes --backup <dir>` | After the agent step: compares the trust files with the run's backup, restores violations, writes `guard-report.json/.md`, exits 1 if anything was restored. | The trigger |
+| `SCAN init [--force-reinit --note '...']` | Seeds `security/SECURITY-FAQ.md` and `security/indicators.json` from `engine/security/` if absent, scans, appends the first `approvals.log` line, then writes `baseline.json` (integrity header included). Refuses if a baseline exists unless `--force-reinit` with a note. The only creator of a baseline. | The owner, once at install (or to rebuild) |
+| `SCAN scan` | Collects, writes the snapshot and raw report. Never writes the baseline or seeds anything. Exit 0 with findings; 3 when the baseline is missing/unusable (one critical finding, nothing compared). | The trigger |
+| `SCAN pending` / `TOOL pending` | Lists approvable findings from TODAY's snapshot of a completed scan. | Owner, agent |
+| `SCAN approve --id <id>... \| --all --note '...'` | Appends `approvals.log` (sha256 of the exact new baseline bytes + hash chain), then replaces `baseline.json` atomically. Notes: letters, digits, spaces, `.`, `,`, `-` only. `--all` skips indicator matches; collector errors and integrity findings are never approvable. Reads only today's completed snapshot. | The owner only |
+| `SCAN inspect <id>` / `TOOL inspect <id>` | Read-only investigation of one finding in today's raw report, no shell, no git: lstat facts (type, mode, owner, birth/mtime/ctime), capped sha256 of regular files only (O_NOFOLLOW, O_NONBLOCK, fstat re-check), code signature, installer package, app bundle / Homebrew formula, redacted plist, live processes, snapshot history. 60 s hard deadline. | The review agent |
+| `SCAN check-indicators [--only-new-since YYYY-MM-DD]` / `TOOL ...` | Evaluates watch-list entries against the machine now; 180 s hard deadline. | The review agent |
+| `SCAN agent-setup --settings-out F --args-out F` | Writes today's agent `--settings` JSON and CLI-argument file; refuses (non-zero) when `.claude/settings.json` sets permissions/hooks/... or an agent definition or the wrapper is missing. | The trigger |
+| `SCAN verify-agent-writes --backup DIR --expect <file>=<sha256>...` | Compares the trust files with hashes the trigger held in memory, restores what broke a rule, writes `guard-report.json/.md`; exit 1 if anything was wrong. | The trigger |
+| `SCAN telegram-message --out F` | Sanitized, capped copy of the agent's Telegram text (or exit 1 if none). | The trigger |
 
 Optional per-install config `$MINERU_HOME/config/security-scan.json`: `project_roots` (default `~/Developer` and `$MINERU_HOME`), `project_walk_max_depth` (default 5); env `MINERU_SECURITY_SCAN_ROOTS` (path-separated) overrides the roots.
+
+## The review agent's sandbox
+
+`run_cc_job` (`scripts/cc-job-lib.sh`) is called with `CC_JOB_ARGS_FILE` and `CC_JOB_WORKDIR` (both unset for every other job, which keep the legacy command line). The resulting invocation, run from `cache/security-scan/agent-home/`:
+
+```
+claude --agent security-scan-reviewer --setting-sources project --tools Read,Edit,Write,Bash,Agent,WebSearch,WebFetch \
+  --permission-mode dontAsk --permission-prompts none --settings <guard dir>/agent-settings.json \
+  --strict-mcp-config --no-session-persistence --model <model> --verbose --print "Read <workspace>/recurring/security-scan.md and execute the job."
+```
+
+- `dontAsk` + `--permission-prompts none`: anything not allowlisted is denied without a prompt.
+- The settings (`agent_permissions.py`) allow reading `security/**`, `cache/security-scan/**`, `briefs_security/**`, and the instruction file. Writes are limited to today's brief, today's Telegram text, the FAQ, and `indicators.json`. Bash is limited to `TOOL pending|inspect *|check-indicators [*]`, and Agent to `security-threat-researcher`. Other agent types and edits to the baseline, the approvals log, `scripts/**`, and `.claude/**` are denied, and `disableAllHooks` is set.
+- **Tool split.** The reviewer's own tool list (`engine/claude-agents/security-scan-reviewer.md`) has no web tools. The researcher (`security-threat-researcher.md`) has only WebSearch and WebFetch, so the session-level `--tools` must include them.
+- **Project settings.** `--setting-sources project` is required for project agents to load, so the trigger refuses to start the agent if `.claude/settings.json` sets `permissions`, `hooks`, `apiKeyHelper`, `statusLine`, `enabledPlugins`, or `mcpServers`.
+- **Verified with the real CLI (2.1.351) in a scratch workspace.** The wrapper's `pending` ran. `touch` via Bash, editing `baseline.json`, writing outside the allowed paths, and reading other workspace files were denied, and WebFetch was unavailable to the main agent. The researcher could use WebSearch.
 
 ## Trust model: who may write which file, and what enforces it
 
 | File | Allowed writers | Enforced by |
 |---|---|---|
-| `security/baseline.json` | `init` (create), `approve` (change). Never `scan`, never the agent. | Integrity header (per-section item counts) + `approvals.log` recording the sha256 of every baseline `init`/`approve` wrote: any other edit, deletion, emptying, or removed section is a CRITICAL finding on the next scan. During the agent step the file is 0444 and `verify-agent-writes` restores it if it changed. |
-| `security/approvals.log` | `init`, `approve` (append-only JSON lines: date, event, ids, note, baseline sha256, section counts) | Missing log = critical; 0444 + byte comparison during the agent step |
-| `security/indicators.json` | Seeded by `init`; the agent may only ADD valid entries | Missing/malformed during `scan` = critical (engine seed list used in memory, nothing written); guard restores the file if an existing entry was removed or changed or an addition is invalid |
-| `security/SECURITY-FAQ.md` | Seeded by `init`; the agent appends under "Threats to watch for" and "Proposed by the agent (unconfirmed)"; only `approve --note` writes "Owner-confirmed notes" | Guard restores the file if the confirmed section changed or any existing line was removed |
-| `cache/security-scan/` | The scanner (snapshots, raw reports: newest 30 dates; first-seen dates), the trigger (guard backups: newest 30 runs), the agent (Telegram text) | Old files go to the Trash via `trash` |
+| `security/baseline.json` | `init` (create), `approve` (change). Never `scan`, never the agent. | **Allowlist**: no Edit permission for the agent, plus an explicit deny rule. **Guard**: 0444 during the agent step, and the live hash is compared with the in-memory value and restored from a hash-matched backup. **Scan**: integrity header plus approvals-log hash; a deleted, emptied, or edited file, or a removed section, is critical. |
+| `security/approvals.log` | `init`, `approve` (append-only JSON lines with a running hash chain) | **Allowlist** (denied). **Guard**: 0444 plus in-memory hash. **Scan**: a missing log or broken chain is critical. |
+| `security/indicators.json` | Seeded by `init`; the agent may only ADD valid entries | **Allowlist**: the agent may edit it. **Guard**: a removed or changed entry, or an invalid addition (unknown type or field, refused glob), restores the file. **Scan**: a missing or malformed list is critical, every missing seed id is critical, and the engine seeds are always evaluated from memory. |
+| `security/SECURITY-FAQ.md` | Seeded by `init`; the agent appends under "Threats to watch for" and "Proposed by the agent (unconfirmed)" | **Allowlist**: the agent may edit it. **Guard**: a removed line restores the file. Which section an appended line goes in is enforced by **instruction only**. Owner notes are not stored here: each report renders "Owner-approved items and notes" from `approvals.log`. |
+| `briefs_security/security-scan-<today>.md`, `cache/security-scan/telegram/security-scan-telegram-<today>.md` | The agent | **Allowlist** (today's names only). Telegram text is sanitized and capped by the trigger and sent only when the guard and fingerprint pass. |
+| `scripts/`, `recurring/security-scan.md`, `.claude/agents/`, `.claude/settings.json`, `config/security-scan.json`, `cache/paused-jobs/` | The owner / installer | **Allowlist** (no Edit or Write for the agent). **Fingerprint**: the trigger hashes them in memory with shell tools before and after the agent step; any change is a critical alert. Trust files are restored by the shell, and a pause file created during the step is set aside. |
+| `cache/security-scan/` | Scanner (snapshots and raw reports, newest 30 dates; first-seen), trigger (guard backups, newest 30 runs), agent (Telegram text only) | **Allowlist** for the agent. Old files go to the Trash via `trash`. A future-dated snapshot or raw file is critical and never read as current. |
 
-`security/` is a private user-data dir: the installer links it into the profile (`DEFAULT_USER_DATA_DIRS`), never into the engine.
+Guard limits, stated plainly:
+- The guard can restore only from a backup whose hash matches the value the trigger held in memory.
+- With no such backup, it cannot restore. Instead it writes `cache/security-scan/guard/UNRESTORED__<file>__<date>.json`, alerts, and every scan reports critical until the owner restores the file and deletes the marker.
+- It runs from the trigger's `EXIT` trap, so a SIGTERM or timeout kill still verifies and restores.
+- Every run starts by making the trust files writable again.
+
+**Residual risk.** A process running as the owner, outside the agent step, that rewrites the baseline AND appends a correctly chained log line is not detected. The chain proves the log was not edited in place, not who appended to it.
+
+`security/` is a private user-data dir: the installer links it into the profile (`DEFAULT_USER_DATA_DIRS`), never into the engine. The agent definitions in `engine/claude-agents/` are linked into `<workspace>/.claude/agents/` by the install (`plan_engine_claude_agents`).
 
 ## Architecture
 
 ```
-__main__.py              CLI (table above); ends with os._exit so a stuck collector thread cannot block exit
+__main__.py              CLI (table above); ends with os._exit so an abandoned thread cannot block exit
 scan_pipeline.py         init | scan: baseline check -> shared context -> collectors (one time budget) -> snapshot -> findings -> report
    ├── machine_context.py     shared state for collectors (process table, sockets, project walk, results, budget)
    ├── collector_runner.py    each step in a daemon thread under min(deadline, remaining budget); hang/crash/skip -> error
    ├── collectors/            one module per collector, `collect(context) -> CollectorResult`; registry + order in __init__.py
-   ├── process_inventory.py   ps -> pid:executable; codesign -> signer class; version-folder normalization for identity
+   ├── process_inventory.py   ps -> pid:executable; codesign -> signer class; Apple-daemon exemption; version-folder normalization
    ├── socket_table.py        netstat -anv (all users' sockets, no sudo) -> rows; bind scope; ephemeral ports
    ├── project_tree.py        ONE bounded walk of the project roots (agent files, .git/config, .env, venvs)
    ├── referenced_scripts.py  the local scripts hook commands and launchd jobs execute -> hashed items
-   ├── indicator_checks.py    the eight watch-list check types and their required fields
+   ├── indicator_checks.py    the eight watch-list check types, their fields, glob validation
    ├── diffing.py             baseline vs snapshot -> findings (pure)
-   ├── baseline_store.py      create (init) / approve (pure)
-   ├── baseline_integrity.py  integrity header, approvals.log, integrity findings
-   ├── report_payload.py      raw report JSON (source of truth)
-   ├── report_markdown.py     JSON -> Markdown view: fixed notice, untrusted data only inside code spans in a BEGIN/END region
-   ├── investigation.py       `inspect` (argument lists only, sanitized output)
-   ├── live_indicator_check.py  `check-indicators`
-   ├── agent_write_guard.py   `verify-agent-writes`
-   ├── faq_sections.py        FAQ section parsing; the owner-note writer
+   ├── baseline_store.py / baseline_integrity.py   create + approve (pure); header, approvals log + hash chain, integrity findings
+   ├── report_payload.py / report_markdown.py      raw report JSON (source of truth) / Markdown view
+   ├── investigation.py / live_indicator_check.py  `inspect`, `check-indicators`
+   ├── agent_permissions.py / agent_write_guard.py / telegram_message.py   agent sandbox settings, post-run guard, delivery text
+   ├── faq_sections.py        FAQ section parsing
    ├── redaction.py           the ONE redaction function for commands, argv, URLs, env values
-   ├── untrusted_text.py      the ONE sanitizer for anything rendered or printed; safe finding-id alphabet
+   ├── untrusted_text.py      the ONE sanitizer for anything rendered or printed; safe id and note alphabets
    ├── home_paths.py          home shown as `~` in every snapshot field, ids included
-   ├── removable_volumes.py / local_walk.py   never touch /Volumes; walk and glob without following symlinks
-   ├── bounded_io.py          bounded commands (health_watchdog.subprocess_deadline), guarded hashing and reads
+   ├── removable_volumes.py / local_walk.py   the removable-volume resolver; walk and glob without following symlinks
+   ├── bounded_io.py          bounded commands (fixed cwd, minimal env, absolute paths), guarded hashing and reads
    ├── agent_config_parsing.py / agent_tree_hashing.py   hooks, MCP, VS Code tasks; skill-folder hashing
    ├── workspace_files.py     paths, atomic writes, template seeding (init only), retention
    ├── model.py               item / finding shapes and enums
@@ -72,31 +101,56 @@ scan_pipeline.py         init | scan: baseline check -> shared context -> collec
 | shell_startup | rc file hashes; remote-execution lines (redacted + digest) | always | |
 | ssh_remote_access | authorized key fingerprint (+ options digest), ssh config hash, private key modes, remote-access ports | new key, changed options, port open | dangerous key options; readable private key |
 | agent_configuration | hooks, status line, MCP servers, plugin hooks/marketplaces, Cursor rules, folder-open tasks, setup.js, scripts the hooks run; skills/commands/agents/plugins (review) | hooks and their scripts, MCP, repo files | `.github/setup.js` over 1 MB; world-writable hook script |
-| git_remotes | remote host/owner | review | |
+| git_remotes | remote host/owner (parsed from `.git/config`; git is never run) | review | |
 | python_startup_hooks | `.pth` name + sha256 (only files with `import` lines) | always | |
 | platform_posture | SIP, Gatekeeper, FileVault, firewall, stealth, macOS version, admins, auto-login, guest, XProtect | a protection now off | SIP/Gatekeeper/FileVault/firewall off, auto-login, guest, admin member without user record (high); stealth off (review) |
 | tailscale_state | served ports, SSH, shields-up, self tags, peers (node id) | serve ports, SSH on | Funnel enabled; node-level serve on 443 |
 | public_exposure | port answering on own global IPv6 / LAN IPv4 | Tailscale-served ports | any port answering on a global IPv6 address |
-| processes | network-facing executable + signer; hidden-home executables; deleted executables | unsigned, ad hoc outside Homebrew, hidden-home | runs from /tmp, ~/Downloads, /Users/Shared; runs from a removable volume (review) |
-| outbound_connections | executable with established outbound TCP | review | |
+| processes | network-facing executable + signer; hidden-home executables; deleted executables | unsigned, ad hoc outside Homebrew, hidden-home, non-Apple binary under a system prefix | runs from /tmp, ~/Downloads, /Users/Shared; runs from a removable volume (review) |
+| outbound_connections | executable with established outbound TCP | non-Apple binary under a system prefix | |
 | credential_files | path -> mode (contents never read) | review | readable by group/others |
 | privacy_grants | TCC db + service + client (+ target) -> auth | FDA / Accessibility / Screen / Input allowed | |
 | installed_software | apps (signer fact), brew formulae/casks/taps, global npm, browser extensions; versions info-only | review | |
 | network_settings | DNS servers, proxies, /etc/hosts, /etc/resolver, trust overrides | always | |
 | auth_events | none (counts change daily) | | XProtect threat / Gatekeeper block (high), failed SSH/login (review), scoped to the day |
-| known_bad_indicators | `security/indicators.json`, runs last | every match is `critical` | watch list unusable (critical) |
+| known_bad_indicators | workspace watch list + any engine seed missing from it (from memory), runs last | every match is `critical` | watch list unusable; seed id missing (critical) |
 
-## Invariants
+## Invariants (what the code guarantees, and where it stops)
 
-- **Read-only on the machine.** No sudo, no kill, no deletes, no config changes, nothing that can raise a password or privacy prompt (`sfltool dumpbtm`, prompting `profiles` variants, `systemsetup`, `osascript` to System Events are never called). Writes go only to `$MINERU_HOME/security/` (by `init`/`approve`) and `$MINERU_HOME/cache/security-scan/`.
-- **Never touch a removable volume.** Nothing under `/Volumes/` is stat'ed, listed, opened, hashed, or code-signed, including through symlinks (`removable_volumes.is_on_removable_volume` decides from path strings and link text). Walks and globs never follow symlinks (`local_walk`). Programs found there are recorded by path string only.
-- **Nothing can hang the scan.** Every command runs through `run_with_deadline` (TERM, KILL, abandon); every step runs in a daemon thread under min(its deadline, what is left of `SCAN_TOTAL_BUDGET_SECONDS`). Budget + reserve stay below the trigger's `SECURITY_SCAN_STEP_TIMEOUT_SECONDS` (a test checks). Skipped or failed steps are collector errors and the partial report is still written.
-- **Identity never contains volatile values.** No PIDs, no ephemeral ports, no rotating addresses, version folders collapsed in paths, versions and mtimes in `info`. Two back-to-back runs must be quiet; if they are not, fix identity, not the baseline.
+- **Read-only on the machine.** No sudo, no kill, no deletes, no config changes, nothing that can raise a password or privacy prompt (`sfltool dumpbtm`, prompting `profiles` variants, `systemsetup`, `osascript` to System Events are never called).
+  - Writes go only to `$MINERU_HOME/security/` (by `init` and `approve`) and `$MINERU_HOME/cache/security-scan/`.
+  - Never run `git`: a repo's own config can make it execute programs (`gpg.program`, fsmonitor).
+- **External commands run safely.** Every child process:
+  - runs by absolute path (never found through PATH), from `/`, with a fixed minimal environment (`PATH`, `HOME`, `LANG`, `LC_ALL`, `TMPDIR`, `USER`);
+  - runs under `run_with_deadline` (TERM, then KILL, then abandon a child stuck in the kernel);
+  - in the case of `sqlite3`, gets `-init /dev/null`.
+- **Removable volumes.** `is_on_removable_volume` decides from path text and symlink text:
+  - it strips the `/System/Volumes/Data` firmlink and resolves components with lstat/readlink, applying `..` after links;
+  - it stops as soon as the resolved prefix is under `/Volumes` (or another `/System/Volumes/*`), and treats loops and errors as removable.
+  - Callers check it before any stat, open, list, hash, or codesign, so nothing resolving onto a removable volume is touched. Deciding does lstat path components that are not on a volume.
+  - Walks and globs never follow symlinks (`local_walk`). Watch-list globs must have two or more literal components and cannot reach `/Volumes` or `/System/Volumes`.
+- **Bounded, with one caveat.** Each scan step runs in a daemon thread under min(its deadline, what is left of `SCAN_TOTAL_BUDGET_SECONDS`), and budget plus reserve stay below the trigger's 600 s ceiling (a test checks).
+  - A stuck or slow step is abandoned and reported, and the partial report is still written.
+  - The caveat: a thread can only be abandoned between Python bytecodes. A C-level loop that never releases the interpreter (for example a backtracking regular expression) would block every thread. That is why watch-list matching is literal substring only and no untrusted pattern is ever compiled.
+- **Identity never contains volatile values.** No PIDs, no ephemeral ports, no rotating addresses, version folders collapsed in paths, versions and mtimes in `info`. Two back-to-back runs must be quiet.
 - **Observational collectors do not report `removed`** (listeners, processes, outbound, exposure).
-- **No secrets stored.** Every stored command line, argv, URL, plist env value, rc line, crontab line, and key option goes through `redaction.redact_text`, with a digest of the original kept for comparison. MCP servers keep only the launcher basename, runtime-fetch flag, package/script when unambiguous, env KEY names, redacted URL, and an argument digest. Credential files: presence, mode, size, mtime only.
-- **Untrusted text never shapes output.** Everything from the machine or the web is rendered through `untrusted_text` (single line, no backticks or control characters, capped with a hash suffix) inside code spans in the report's BEGIN/END region, and sanitized in CLI and log output. Finding ids are always `<letter>-<12 hex>`.
+  - Apple daemons are exempt from the network inventories only when the resolved path is under `config.SIP_PROTECTED_DAEMON_PREFIXES` AND codesign says Apple platform binary.
+  - Anything else under those prefixes is reported `high`.
+- **No secrets stored.** Every stored command line, argv, URL, plist env value, rc line, crontab line, and key option goes through `redaction` (at any length; see its docstring), with a digest of the original kept for comparison.
+  - MCP servers keep the launcher basename, runtime-fetch flag, package/script when unambiguous, env KEY names, redacted URL, and an argument digest.
+  - Credential files: presence, mode, size, mtime only.
+  - Known gap: `-p <value>` is redacted only for database and login clients, because for most programs `-p` is a port or path.
+- **Untrusted text never shapes output.** Everything from the machine or the web goes through `untrusted_text`: single line, no control, invisible, or Cf characters, no backticks or look-alikes, capped with a hash suffix. In the report's BEGIN/END region it sits inside code spans, and it is sanitized in CLI and log output. Finding ids are always `<letter>-<12 hex>`.
 - **Home shown as `~`** in every snapshot field, identities included (`home_paths.tildify_value`).
 - **No per-install literals** in this package, its templates, or tests (the engine leak gates scan them).
+
+## Install (into a live workspace)
+
+1. Merge the branch; re-run the install (hydrate). This links `scripts/security_scan`, `scripts/security-scan-tool.sh`, the trigger, `security/` (profile user-data), and `engine/claude-agents/*.md` into `.claude/agents/`, and renders `recurring/security-scan.md` and the launchd plist.
+2. `mkdir -p <profile>/briefs_security logs/security-scan` (re-hydrate links `briefs_security`).
+3. Confirm `.claude/settings.json` holds no `permissions` or `hooks` keys (the trigger refuses to start the agent otherwise).
+4. `PYTHONPATH=$MINERU_HOME/scripts /usr/bin/python3 -m security_scan init`
+5. Copy the rendered plist into `~/Library/LaunchAgents/` and `launchctl bootstrap gui/$(id -u) <plist>`. Requires Claude Code 2.1.259 or later (`--permission-prompts`).
 
 ## Adding a collector
 
@@ -106,7 +160,7 @@ scan_pipeline.py         init | scan: baseline check -> shared context -> collec
 
 ## Adding an indicator check type
 
-1. `check_<type>(check, context) -> List[str]` in `indicator_checks.py` (evidence strings; raise `IndicatorCheckError` for a malformed check); add it to `CHECKS` and its required fields to `REQUIRED_CHECK_FIELDS` (the agent-write guard validates additions against it).
+1. `check_<type>(check, context) -> List[str]` in `indicator_checks.py` (evidence strings; raise `IndicatorCheckError` for a malformed check); add it to `CHECKS` and its required fields to `REQUIRED_CHECK_FIELDS` (the agent-write guard validates additions against it, and rejects unknown fields).
 2. List it in the `_comment` of `engine/security/indicators.json.template` (the agent reads that list); test it in `tests/test_security_scan_indicators.py`.
 
 ## Known limits
@@ -115,4 +169,4 @@ scan_pipeline.py         init | scan: baseline check -> shared context -> collec
 - Login/background items are not collected (needs an admin prompt). Codesign of some root daemons may report `unknown`.
 - Public exposure is tested from the Mac itself: it shows what a socket is bound to, not whether the router lets traffic in.
 - `auth_events` patterns are heuristic (macOS log wording changes between releases).
-- The guard compares files after the agent step; it cannot stop the agent from reading files or from sending a Telegram message. Telegram delivery stays governed by the instruction file.
+- Which FAQ section the agent appends to, and the quality of its judgments, are enforced by instruction only.

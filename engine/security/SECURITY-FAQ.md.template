@@ -59,7 +59,7 @@ The daily `security-scan` job reads this file before it judges a finding. It gro
 - Homebrew bottles, Go binaries, and anything built locally are ad hoc signed (`Signature=adhoc`). That is expected for `/opt/homebrew/...` and for binaries inside your own repos. An ad hoc or unsigned binary in `/tmp`, `~/Downloads`, a hidden home folder, or `~/Library/com.apple.*` is not.
 
 ### Why does the assistant itself show up in persistence, listeners, and hooks?
-- The assistant's launchd jobs (`<prefix>.*` LaunchAgents running `/bin/bash .../scripts/...`), its web app and browser server on loopback ports, the Telegram daemon, and Claude Code hooks it installs are all expected. A change to one of these plists after an engine update or a reinstall shows as `changed`; confirm with `git log` in the engine repo and approve.
+- The assistant's launchd jobs (`<prefix>.*` LaunchAgents running `/bin/bash .../scripts/...`), its web app and browser server on loopback ports, the Telegram daemon, and Claude Code hooks it installs are all expected. A change to one of these plists after an engine update or a reinstall shows as `changed`; the owner confirms it against the engine update (the review agent marks it `needs-owner-look` unless an owner-approved note already covers it).
 
 ### Why do routine updates show up as findings?
 - App and package versions are info only, so updates are usually quiet. What still shows: a launchd plist or privileged helper whose file hash changed when its app updated (check the app's update date), a macOS point release (`posture|macos` changed), a plugin version bump, and a process running from a Homebrew path that was replaced by an upgrade ("missing executable" until it restarts).
