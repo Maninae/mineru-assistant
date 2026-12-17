@@ -1,0 +1,153 @@
+"""Evaluate one indicator check against the machine or today's collector items.
+
+Python 3.9 compatible (see config.py).
+
+Check types (the `type` field of each entry in an indicator's `checks` list):
+  - path_exists       {"path": "~/.cheopis"}
+  - path_glob         {"pattern": "~/Library/com.apple.*/SystemUpdate"}
+  - file_contains     {"path": "<path or glob>", "literal": "..."} or {"regex": "..."}
+  - launchd_label     {"label": "com.finder.helper"}            (plists seen by persistence)
+  - process_name      {"name": "autossh"}                      (running executable basename)
+  - listening_port    {"port": 2375, "non_loopback_only": true} (listeners seen today)
+  - authorized_keys_comment {"contains": "svc-telemetry"}      (authorized_keys comments)
+  - git_remote_host   {"host": "gitcopies.com"}                (remote hosts across project roots)
+Paths expand `~` and `$TMPDIR`. Every evaluator returns a list of evidence strings
+(empty = no match) and raises IndicatorCheckError for a malformed check.
+Adding a type: write `check_<type>(check, context) -> List[str]` and register it in CHECKS.
+"""
+
+import glob
+import os
+import re
+import tempfile
+from pathlib import Path
+from typing import Callable, Dict, List
+
+from security_scan.bounded_io import display_path, read_text_bounded
+from security_scan.machine_context import MachineContext
+from security_scan.socket_table import BindScope
+
+MAX_GLOB_MATCHES = 50
+GLOB_CHARACTERS = ("*", "?", "[")
+
+
+class IndicatorCheckError(ValueError):
+    """A check is malformed (missing field, bad regex, unknown type)."""
+
+
+def required_field(check: Dict[str, object], name: str) -> str:
+    """The check's field as a non-empty string, or IndicatorCheckError."""
+    value = check.get(name)
+    if value is None or str(value) == "":
+        raise IndicatorCheckError("check type %s needs a %r field" % (check.get("type"), name))
+    return str(value)
+
+
+def expand_path_text(text: str) -> str:
+    """`~` -> home, `$TMPDIR` -> the per-user temp dir, `$HOME` -> home."""
+    temporary = os.environ.get("TMPDIR") or tempfile.gettempdir()
+    return os.path.expanduser(text.replace("$TMPDIR", temporary.rstrip("/")).replace("$HOME", str(Path.home())))
+
+
+def matching_paths(text: str) -> List[str]:
+    """Existing paths for a literal path or a glob pattern (capped)."""
+    expanded = expand_path_text(text)
+    if any(character in expanded for character in GLOB_CHARACTERS):
+        return sorted(glob.glob(expanded))[:MAX_GLOB_MATCHES]
+    return [expanded] if os.path.lexists(expanded) else []
+
+
+def check_path_exists(check: Dict[str, object], context: MachineContext) -> List[str]:
+    """Evidence when the exact path exists (symlinks count, even dangling)."""
+    path = expand_path_text(required_field(check, "path"))
+    return ["exists: %s" % display_path(Path(path))] if os.path.lexists(path) else []
+
+
+def check_path_glob(check: Dict[str, object], context: MachineContext) -> List[str]:
+    """Evidence for every path matching the glob."""
+    pattern = required_field(check, "pattern")
+    return ["exists: %s" % display_path(Path(path)) for path in matching_paths(pattern)]
+
+
+def check_file_contains(check: Dict[str, object], context: MachineContext) -> List[str]:
+    """Evidence for each matching file whose first 512 KB contain the literal or regex (bounded read)."""
+    path_text = required_field(check, "path")
+    literal = check.get("literal")
+    regex_text = check.get("regex")
+    if not literal and not regex_text:
+        raise IndicatorCheckError("file_contains needs `literal` or `regex`")
+    try:
+        pattern = re.compile(str(regex_text)) if regex_text else None
+    except re.error as regex_error:
+        raise IndicatorCheckError("bad regex %r: %s" % (regex_text, regex_error))
+    evidence = []  # type: List[str]
+    for path in matching_paths(path_text):
+        if not os.path.isfile(path):
+            continue
+        text, _reason = read_text_bounded(Path(path))
+        if text is None:
+            continue
+        if (literal and str(literal) in text) or (pattern is not None and pattern.search(text)):
+            evidence.append("content match in %s" % display_path(Path(path)))
+    return evidence
+
+
+def check_launchd_label(check: Dict[str, object], context: MachineContext) -> List[str]:
+    """Evidence for persistence items whose plist label equals the given label."""
+    label = required_field(check, "label")
+    return ["launchd plist %s" % item["info"].get("path", item["id"]) for item in context.items_of("persistence")
+            if item["id"].startswith("launchd|") and item["facts"].get("label") == label]
+
+
+def check_process_name(check: Dict[str, object], context: MachineContext) -> List[str]:
+    """Evidence for running processes whose executable basename equals the name."""
+    name = required_field(check, "name")
+    executables = {record.executable for record in (context.processes or {}).values()
+                   if record.executable.rsplit("/", 1)[-1] == name}
+    return ["running: %s" % display_path(Path(executable)) for executable in sorted(executables)]
+
+
+def check_listening_port(check: Dict[str, object], context: MachineContext) -> List[str]:
+    """Evidence for listeners on the port (optionally only non-loopback ones)."""
+    port = required_field(check, "port")
+    non_loopback_only = bool(check.get("non_loopback_only", False))
+    return ["listening: %s" % item["id"] for item in context.items_of("network_listeners")
+            if item["facts"]["port"] == port
+            and not (non_loopback_only and item["facts"]["scope"] == BindScope.LOOPBACK.value)]
+
+
+def check_authorized_keys_comment(check: Dict[str, object], context: MachineContext) -> List[str]:
+    """Evidence for authorized_keys entries whose comment contains the text."""
+    fragment = required_field(check, "contains")
+    return ["authorized key %s (%s)" % (item["id"].split("|", 1)[-1], item["facts"]["comment"])
+            for item in context.items_of("ssh_remote_access")
+            if item["id"].startswith("authorized-key|") and fragment in item["facts"].get("comment", "")]
+
+
+def check_git_remote_host(check: Dict[str, object], context: MachineContext) -> List[str]:
+    """Evidence for git remotes pointing at the host (any owner)."""
+    host = required_field(check, "host").lower()
+    return ["git remote %s in %s" % (item["facts"]["host_owner"], ", ".join(item["info"].get("example_repos", [])))
+            for item in context.items_of("git_remotes")
+            if item["facts"]["host_owner"].split("/", 1)[0] == host]
+
+
+CHECKS = {
+    "path_exists": check_path_exists,
+    "path_glob": check_path_glob,
+    "file_contains": check_file_contains,
+    "launchd_label": check_launchd_label,
+    "process_name": check_process_name,
+    "listening_port": check_listening_port,
+    "authorized_keys_comment": check_authorized_keys_comment,
+    "git_remote_host": check_git_remote_host,
+}  # type: Dict[str, Callable[[Dict[str, object], MachineContext], List[str]]]
+
+
+def evaluate_check(check: Dict[str, object], context: MachineContext) -> List[str]:
+    """Dispatch one check by type; unknown types raise IndicatorCheckError."""
+    check_type = str(check.get("type", "")) if isinstance(check, dict) else ""
+    evaluator = CHECKS.get(check_type)
+    if evaluator is None:
+        raise IndicatorCheckError("unknown check type %r" % check_type)
+    return evaluator(check, context)

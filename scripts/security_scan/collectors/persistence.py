@@ -1,0 +1,158 @@
+"""Collector: things that start code automatically (launchd plists, cron, helpers, system extensions).
+
+Python 3.9 compatible (see config.py).
+
+Sources and identities:
+  - launchd plists in ~/Library/LaunchAgents, /Library/LaunchAgents, /Library/LaunchDaemons:
+    `launchd|<dir>|<label>`; facts = program arguments, RunAtLoad, KeepAlive, plist sha256.
+    A `com.apple.*` label in the USER LaunchAgents dir is a rule violation (Apple never
+    puts its agents there; two current macOS backdoors do).
+  - `crontab -l`: one item per non-comment line.
+  - /Library/PrivilegedHelperTools: one item per file, sha256.
+  - `systemextensionsctl list`: one item per team id + bundle id.
+Every item here is `high` when new or changed. Login/background items are NOT
+collected: the only listing tool (`sfltool dumpbtm`) asks for an admin password.
+"""
+
+import plistlib
+import re
+from pathlib import Path
+from typing import Any, Dict, List
+
+from security_scan.bounded_io import describe_failure, display_path, run_command, sha256_of_file
+from security_scan.config import HOME
+from security_scan.machine_context import MachineContext
+from security_scan.model import CollectorResult, make_item, make_violation, short_hash
+
+LAUNCHD_DIRECTORIES = {
+    "user-agents": HOME / "Library" / "LaunchAgents",
+    "system-agents": Path("/Library/LaunchAgents"),
+    "system-daemons": Path("/Library/LaunchDaemons"),
+}  # type: Dict[str, Path]
+PRIVILEGED_HELPERS_DIRECTORY = Path("/Library/PrivilegedHelperTools")
+CRONTAB_ARGV = ["/usr/bin/crontab", "-l"]
+SYSTEM_EXTENSIONS_ARGV = ["/usr/bin/systemextensionsctl", "list"]
+SYSTEM_EXTENSION_ROW = re.compile(r"^\s*[*\s]\s+[*\s]\s+(\S+)\s+(\S+)\s+\(([^)]*)\)\s+(.+?)\s+\[([^\]]*)\]\s*$")
+APPLE_LABEL_PREFIX = "com.apple."
+NO_CRONTAB_MARKER = "no crontab"
+NOT_COLLECTED_NOTE = "login/background items not collected: `sfltool dumpbtm` needs an admin password prompt"
+
+
+def summarize_launchd_plist(plist: Dict[str, Any]) -> Dict[str, Any]:
+    """The comparable facts of one parsed plist (Program/ProgramArguments, RunAtLoad, KeepAlive)."""
+    arguments = [str(argument) for argument in plist.get("ProgramArguments", []) or []]
+    if not arguments and plist.get("Program"):
+        arguments = [str(plist["Program"])]
+    keepalive = plist.get("KeepAlive", False)
+    return {
+        "label": str(plist.get("Label", "")),
+        "program_arguments": arguments,
+        "run_at_load": bool(plist.get("RunAtLoad", False)),
+        "keep_alive": bool(keepalive) if not isinstance(keepalive, dict) else "conditional",
+    }
+
+
+def collect_launchd(result: CollectorResult) -> None:
+    """Add one item per plist in the three launchd directories; flag Apple labels in the user dir."""
+    for directory_kind, directory in LAUNCHD_DIRECTORIES.items():
+        if not directory.is_dir():
+            continue
+        try:
+            plist_paths = sorted(directory.glob("*.plist"))
+        except OSError as list_error:
+            result.errors.append("cannot list %s: %s" % (directory, list_error))
+            result.failed_sources.append(directory_kind)
+            continue
+        for plist_path in plist_paths:
+            try:
+                digest = sha256_of_file(plist_path)
+                with open(plist_path, "rb") as handle:
+                    summary = summarize_launchd_plist(plistlib.load(handle))
+            except (OSError, plistlib.InvalidFileException, ValueError) as read_error:
+                summary = {"label": plist_path.stem, "unreadable": type(read_error).__name__}
+                digest = "unreadable"
+            label = summary.get("label") or plist_path.stem
+            summary["plist_sha256"] = digest
+            result.items.append(make_item(
+                "launchd|%s|%s" % (directory_kind, label), directory_kind, facts=summary,
+                info={"path": display_path(plist_path)}, alert_high=True))
+            if directory_kind == "user-agents" and label.startswith(APPLE_LABEL_PREFIX):
+                result.violations.append(make_violation(
+                    "apple_label_in_user_launch_agents", label,
+                    "LaunchAgent with an Apple-style label `%s` in the user LaunchAgents folder" % label,
+                    {"path": display_path(plist_path), "program_arguments": summary.get("program_arguments")}))
+
+
+def parse_crontab_lines(text: str) -> List[str]:
+    """Non-empty, non-comment crontab lines."""
+    return [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
+
+
+def collect_crontab(result: CollectorResult) -> None:
+    """One item per active crontab line; "no crontab for <user>" is simply empty."""
+    outcome = run_command(CRONTAB_ARGV)
+    if outcome.status != "ok":
+        result.errors.append("crontab: %s" % describe_failure(outcome))
+        result.failed_sources.append("crontab")
+        return
+    if outcome.returncode != 0 and NO_CRONTAB_MARKER not in outcome.stderr:
+        result.errors.append("crontab: %s" % describe_failure(outcome))
+        result.failed_sources.append("crontab")
+        return
+    for line in parse_crontab_lines(outcome.stdout):
+        result.items.append(make_item("cron|%s" % short_hash(line), "crontab", facts={"line": line}, alert_high=True))
+
+
+def collect_privileged_helpers(result: CollectorResult) -> None:
+    """One item per file in /Library/PrivilegedHelperTools (root-run helpers installed by apps)."""
+    if not PRIVILEGED_HELPERS_DIRECTORY.is_dir():
+        return
+    for helper_path in sorted(PRIVILEGED_HELPERS_DIRECTORY.iterdir()):
+        try:
+            digest = sha256_of_file(helper_path) if helper_path.is_file() else "not-a-file"
+        except OSError as read_error:
+            digest = "unreadable:%s" % type(read_error).__name__
+        result.items.append(make_item(
+            "helper|%s" % helper_path.name, "privileged-helpers", facts={"sha256": digest}, alert_high=True))
+
+
+def parse_system_extensions(text: str) -> List[Dict[str, str]]:
+    """Rows of `systemextensionsctl list`: team id, bundle id, version, name, state."""
+    rows = []  # type: List[Dict[str, str]]
+    for line in text.splitlines():
+        match = SYSTEM_EXTENSION_ROW.match(line)
+        if match:
+            rows.append({"team_id": match.group(1), "bundle_id": match.group(2), "version": match.group(3),
+                         "name": match.group(4), "state": match.group(5)})
+    return rows
+
+
+def collect_system_extensions(result: CollectorResult) -> None:
+    """One item per system extension (identity = team + bundle id; version is info only)."""
+    outcome = run_command(SYSTEM_EXTENSIONS_ARGV)
+    if not outcome.succeeded:
+        result.errors.append("systemextensionsctl: %s" % describe_failure(outcome))
+        result.failed_sources.append("system-extensions")
+        return
+    for row in parse_system_extensions(outcome.stdout):
+        result.items.append(make_item(
+            "sysext|%s|%s" % (row["team_id"], row["bundle_id"]), "system-extensions",
+            facts={"state": row["state"]}, info={"version": row["version"], "name": row["name"]}, alert_high=True))
+
+
+def collect(context: MachineContext) -> CollectorResult:
+    """All persistence sources; one failing source never hides the others."""
+    result = CollectorResult(notes=[NOT_COLLECTED_NOTE])
+    sources_by_step = (
+        (collect_launchd, list(LAUNCHD_DIRECTORIES)),
+        (collect_crontab, ["crontab"]),
+        (collect_privileged_helpers, ["privileged-helpers"]),
+        (collect_system_extensions, ["system-extensions"]),
+    )
+    for collect_source, source_names in sources_by_step:
+        try:
+            collect_source(result)
+        except OSError as source_error:
+            result.errors.append("%s: %s" % (collect_source.__name__, source_error))
+            result.failed_sources.extend(source_names)
+    return result
