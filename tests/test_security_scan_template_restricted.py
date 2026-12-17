@@ -14,9 +14,10 @@ def test_investigation_goes_through_the_wrapper_only():
     assert all(" approve " in command for command in commands)
 
 
-def test_agent_never_delivers_and_spawns_the_named_researcher():
+def test_agent_never_delivers_spawns_or_browses():
     assert "deliver-output.py" not in TEMPLATE
-    assert "security-threat-researcher" in TEMPLATE and "general-purpose" not in TEMPLATE
+    assert "security-threat-researcher" not in TEMPLATE and "general-purpose" not in TEMPLATE
+    assert "cache/security-scan/research/$TODAY.md" in TEMPLATE and "cannot spawn agents" in TEMPLATE
     assert "the scheduled job delivers" in TEMPLATE.lower() or "the trigger delivers" in TEMPLATE.lower()
 
 

@@ -51,13 +51,21 @@ def write_stub(path: Path, body: str) -> Path:
     return path
 
 
+DEFAULT_RESEARCH_BODY = "echo '- Example campaign (2026-01-01): nothing on this machine type'"
+
+
 def run_trigger(tmp_path: Path, workspace: Path, agent_body: str, extra_env: Optional[Dict[str, str]] = None,
+                research_body: str = DEFAULT_RESEARCH_BODY,
                 timeout: int = 180) -> subprocess.CompletedProcess:
     """Run the real trigger with a stub agent and a recording delivery stub."""
     record = tmp_path / "agent-record.txt"
+    research_record = tmp_path / "research-record.txt"
     agent = write_stub(tmp_path / "stub-agent.sh",
-                       "{ pwd; for a in \"$@\"; do echo \"ARG:$a\"; done; } > %s\nW=\"$MINERU_HOME\"\nTODAY=$(date +%%Y-%%m-%%d)\n%s\n"
-                       % (record, agent_body))
+                       "W=\"$MINERU_HOME\"\nTODAY=$(date +%%Y-%%m-%%d)\n"
+                       "case \" $* \" in *' --agent '*) ;; *)\n"
+                       "  { pwd; for a in \"$@\"; do echo \"ARG:$a\"; done; } > %s\n%s\nexit $?;;\nesac\n"
+                       "{ pwd; for a in \"$@\"; do echo \"ARG:$a\"; done; } > %s\n%s\n"
+                       % (research_record, research_body, record, agent_body))
     deliveries = tmp_path / "deliveries.txt"
     write_stub(tmp_path / "deliver.sh",
                "if [ \"$1\" = \"--raw\" ]; then echo \"RAW:$2\" >> %s; elif [ \"$1\" = \"--plain-file\" ]; then echo \"PLAIN:$2\" >> %s; cat \"$2\" >> %s; echo >> %s; else echo \"FILE:$1\" >> %s; fi\n"

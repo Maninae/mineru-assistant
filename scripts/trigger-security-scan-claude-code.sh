@@ -7,10 +7,12 @@
 #    Capped at SECURITY_SCAN_STEP_TIMEOUT_SECONDS; output goes to logs/security-scan/mechanical-<date>.log.
 # 2. Guard setup: the trust files are copied to cache/security-scan/guard/run-<timestamp>/ with
 #    their sha256, and baseline.json + approvals.log are made read-only (0444).
+#    Then threat research: a separate web-only `claude` call (fixed prompt, no scan data, no file or
+#    shell tools) whose sanitized output lands in cache/security-scan/research/<date>.md.
 # 3. Review agent (recurring/security-scan.md), run headless as the restricted
 #    `security-scan-reviewer` agent: --permission-mode dontAsk + an allowlist (read its inputs,
 #    write only today's brief and Telegram text, append to the FAQ and watch list, run only
-#    scripts/security-scan-tool.sh, spawn only the web-only researcher). Never bypassPermissions.
+#    scripts/security-scan-tool.sh). No Agent and no web tools. Never bypassPermissions.
 # 4. `security_scan verify-agent-writes` restores any trust file the agent broke, writes a
 #    guard report, and the trigger alerts. A trap puts the original file modes back on every path.
 # 5. The trigger sends its own line first whenever today's raw report needs attention (computed
@@ -61,9 +63,32 @@ if [ "$scan_rc" -ne 0 ] && [ "${RUN_WITH_TIMEOUT_FIRED:-0}" -eq 0 ]; then
   cc_alert "$JOB_NAME" "$scan_rc" "mechanical scan failed or found no usable baseline; the review agent will report it (see logs/$JOB_NAME/)"
 fi
 
-# --- guard setup: back up the trust files and write-protect the two the agent must never touch ---
 GUARD_DIR="$WORKSPACE/cache/$JOB_NAME/guard/run-$(_timestamp)"
 mkdir -p "$GUARD_DIR"
+
+# --- threat research: a separate web-only call BEFORE the review. Fixed prompt (only a date filled
+# in, no scan data), no settings sources, no file or shell tools, empty working folder. Its stdout
+# is sanitized into cache/security-scan/research/<date>.md; a failure writes a note, never blocks. ---
+RESEARCH_TIMEOUT_SECONDS="${SECURITY_SCAN_RESEARCH_TIMEOUT_SECONDS:-900}"
+RESEARCH_HOME="$WORKSPACE/cache/$JOB_NAME/research-home"
+mkdir -p "$RESEARCH_HOME"
+research_rc=0
+if scan_python research-setup --settings-out "$GUARD_DIR/research-settings.json" \
+     --args-out "$GUARD_DIR/research-args.txt" --prompt-out "$GUARD_DIR/research-prompt.txt" >>"$MECHANICAL_LOG" 2>&1; then
+  RESEARCH_ARGS=()
+  while IFS= read -r research_arg || [ -n "$research_arg" ]; do
+    [ -n "$research_arg" ] && RESEARCH_ARGS+=("$research_arg")
+  done < "$GUARD_DIR/research-args.txt"
+  CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 run_with_timeout "$RESEARCH_TIMEOUT_SECONDS" "$JOB_NAME-research" -- \
+    _cc_job_run_in "$RESEARCH_HOME" "$CC_BIN" "${RESEARCH_ARGS[@]}" --model "$JOB_MODEL" --print \
+    "$(cat "$GUARD_DIR/research-prompt.txt")" > "$GUARD_DIR/research-raw.txt" 2>>"$MECHANICAL_LOG" || research_rc=$?
+else
+  research_rc=1
+fi
+echo "[$(_timestamp)] research step exit code: $research_rc" >>"$MECHANICAL_LOG"
+scan_python research-capture --raw "$GUARD_DIR/research-raw.txt" --exit-code "$research_rc" >>"$MECHANICAL_LOG" 2>&1 || true
+
+# --- guard setup: back up the trust files and write-protect the two the agent must never touch ---
 SAVED_MODES=""
 # The hashes live in this shell (never only on disk): the agent cannot change what the guard expects.
 file_sha() { if [ -f "$1" ]; then /usr/bin/shasum -a 256 "$1" | cut -d' ' -f1; else echo absent; fi; }

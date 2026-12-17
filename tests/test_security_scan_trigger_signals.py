@@ -25,7 +25,10 @@ touch "$W/agent-started"; sleep 120
 
 def start_trigger(tmp_path, workspace, agent_body):
     """Start the trigger in the background with stub agent + delivery."""
-    agent = write_stub(tmp_path / "stub-agent.sh", 'W="$MINERU_HOME"\nTODAY=$(date +%%Y-%%m-%%d)\n%s\n' % agent_body)
+    # The research call (no --agent) is a no-op here; only the review call runs the body.
+    agent = write_stub(tmp_path / "stub-agent.sh",
+                       'case " $* " in *" --agent "*) ;; *) exit 0;; esac\n'
+                       'W="$MINERU_HOME"\nTODAY=$(date +%%Y-%%m-%%d)\n%s\n' % agent_body)
     deliveries = tmp_path / "deliveries.txt"
     write_stub(tmp_path / "deliver.sh", 'echo "$@" >> %s\n' % deliveries)
     environment = dict(os.environ, WORKSPACE=str(workspace), MINERU_HOME=str(workspace), CC_BIN=str(agent),

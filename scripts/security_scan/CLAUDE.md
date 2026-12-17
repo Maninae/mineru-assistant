@@ -2,7 +2,7 @@
 
 A launchd job (`<prefix>.security-scan`, daily 5:15) runs `scripts/trigger-security-scan-claude-code.sh`. In order:
 1. This package scans the machine read-only, diffs the snapshot against an owner-approved baseline, evaluates a watch list of known-bad traces, and writes a raw report.
-2. A review agent (`engine/recurring/security-scan.md.template`) explains the findings and researches new threats. It runs as the restricted `security-scan-reviewer` agent and writes a brief plus, when warranted, a Telegram text.
+2. A separate web-only research call (`research_step.py`, fixed prompt `research_prompt.md`, no scan data, no file or shell tools) writes sanitized notes to `cache/security-scan/research/<date>.md`. Then a review agent (`engine/recurring/security-scan.md.template`) explains the findings and adds new threats from those notes. It runs as the restricted `security-scan-reviewer` agent and writes a brief plus, when warranted, a Telegram text.
 3. The trigger checks the agent's writes: a code and config fingerprint, then `verify-agent-writes`.
 4. Whenever today's raw report needs attention, the trigger sends its own fixed line (computed before the agent ran). Then, only if both checks pass, it delivers the agent's sanitized Telegram text as plain text.
 
@@ -32,18 +32,18 @@ Optional per-install config `$MINERU_HOME/config/security-scan.json`: `project_r
 `run_cc_job` (`scripts/cc-job-lib.sh`) is called with `CC_JOB_ARGS_FILE` and `CC_JOB_WORKDIR` (both unset for every other job, which keep the legacy command line). The resulting invocation, run from `cache/security-scan/agent-home/`:
 
 ```
-claude --agent security-scan-reviewer --setting-sources project --tools Read,Edit,Write,Bash,Agent,WebSearch,WebFetch \
+claude --agent security-scan-reviewer --setting-sources project --tools Read,Edit,Write,Bash \
   --permission-mode dontAsk --permission-prompts none --settings <guard dir>/agent-settings.json \
   --strict-mcp-config --no-session-persistence --model <model> --verbose --print "Read <workspace>/recurring/security-scan.md and execute the job."
 ```
 
 - `dontAsk` + `--permission-prompts none`: anything not allowlisted is denied without a prompt.
-- The settings (`agent_permissions.py`) allow reading `security/**`, `cache/security-scan/**`, `briefs_security/**`, and the instruction file. Writes are limited to today's brief, today's Telegram text, the FAQ, and `indicators.json`. Bash is limited to `TOOL pending|inspect *|check-indicators [*]`, and Agent to `security-threat-researcher`. Other agent types and edits to the baseline, the approvals log, `scripts/**`, and `.claude/**` are denied, and `disableAllHooks` is set.
+- The settings (`agent_permissions.py`) allow reading `security/**`, `cache/security-scan/**`, `briefs_security/**`, and the instruction file. Writes are limited to today's brief, today's Telegram text, the FAQ, and `indicators.json`. Bash is limited to `TOOL pending|inspect *|check-indicators [*]`. `Agent`, `WebSearch`, and `WebFetch` are absent from `--tools` and denied. Edits to the baseline, the approvals log, `scripts/**`, and `.claude/**` are denied, and `disableAllHooks` is set.
 - **No memory across runs.** `autoMemoryEnabled: false`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (set by the trigger for this invocation only), and a deny on Read/Edit under the user's `~/.claude/` (Claude Code otherwise auto-allows writes to its memory folder even in dontAsk). `agent-setup` refuses to start the agent if `~/.claude/projects/<agent-home slug>/memory` exists.
-- **Tool split.** The reviewer's own tool list (`engine/claude-agents/security-scan-reviewer.md`) has no web tools. The researcher (`security-threat-researcher.md`) has only WebSearch and WebFetch, so the session-level `--tools` must include them.
+- **Research is a separate step.** Before the review, the trigger runs `claude --setting-sources= --tools WebSearch,WebFetch --permission-mode dontAsk --permission-prompts none --settings <research settings> --strict-mcp-config --no-session-persistence` from the empty `cache/security-scan/research-home/`, with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. Its prompt is `research_prompt.md` with only `{SINCE}` (today minus 14 days) filled in, so nothing from the scan or the workspace reaches the web. Its settings deny Read, Edit, Write, Bash, and Agent, turn hooks and auto memory off, and exclude inherited CLAUDE.md files. `research-capture` sanitizes (untrusted_text per line) and caps its stdout. A failure or timeout (`SECURITY_SCAN_RESEARCH_TIMEOUT_SECONDS`, default 900) writes a one-line note and the review runs anyway.
 - **Project settings.** `--setting-sources project` is required for project agents to load. Claude Code then reads `.claude/settings.json` from the starting folder (agent-home) and `.claude/settings.local.json` from the enclosing git root (or the starting folder). So `agent-setup` refuses to start the agent when agent-home is not empty, or when `settings.json` / `settings.local.json` in the workspace, agent-home, or the git root sets `permissions`, `hooks`, `apiKeyHelper`, `statusLine`, `enabledPlugins`, or `mcpServers`. Agent-home and `.claude/settings.local.json` are also in the trigger's before/after fingerprint.
 - **No inherited instructions.** `claudeMdExcludes` lists every `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.claude/CLAUDE.md`, and `.claude/rules/**` from agent-home up to `/` (literal and resolved paths), plus `~/.claude/CLAUDE.md` and `~/.claude/rules/**`, then `**/` catch-alls. The agent's only instructions are its definition and the job file.
-- **Verified with the real CLI (2.1.351) in a scratch workspace.** The wrapper's `pending` ran. `touch` via Bash, editing `baseline.json`, writing outside the allowed paths, and reading other workspace files were denied, and WebFetch was unavailable to the main agent. The researcher could use WebSearch.
+- **Verified with the real CLI (2.1.351) in a scratch workspace.** The wrapper's `pending` ran. `touch` via Bash, editing `baseline.json`, writing outside the allowed paths, and reading other workspace files were denied, and WebFetch was unavailable to the main agent.
 
 ## Trust model: who may write which file, and what enforces it
 
@@ -55,7 +55,7 @@ claude --agent security-scan-reviewer --setting-sources project --tools Read,Edi
 | `security/SECURITY-FAQ.md` | Seeded by `init`; the agent appends under "Threats to watch for" and "Proposed by the agent (unconfirmed)" | **Allowlist**: the agent may edit it. **Guard**: a removed line restores the file. Which section an appended line goes in is enforced by **instruction only**. Owner notes are not stored here: each report renders "Owner-approved items and notes" from `approvals.log`. |
 | `briefs_security/security-scan-<today>.md`, `cache/security-scan/telegram/security-scan-telegram-<today>.md` | The agent | **Allowlist** (today's names only). Telegram text is sanitized and capped by the trigger and sent only when the guard and fingerprint pass. |
 | `scripts/`, `recurring/security-scan.md`, `.claude/agents/`, `.claude/settings.json`, `.claude/settings.local.json`, `config/security-scan.json`, `cache/paused-jobs/`, `cache/security-scan/agent-home/` (kept empty) | The owner / installer | **Allowlist** (no Edit or Write for the agent). **Fingerprint**: the trigger hashes them in memory with shell tools before and after the agent step; any change is a critical alert. Trust files are restored by the shell, and a pause file created during the step is set aside. |
-| `cache/security-scan/` | Scanner (snapshots and raw reports, newest 30 dates; first-seen), trigger (guard backups, newest 30 runs), agent (Telegram text only) | **Allowlist** for the agent. Old files go to the Trash via `trash`. A future-dated snapshot or raw file is critical and never read as current. |
+| `cache/security-scan/` | Scanner (snapshots and raw reports, newest 30 dates; first-seen), trigger (guard backups, newest 30 runs; `research/<date>.md` from the research call's sanitized stdout), agent (Telegram text only) | **Allowlist** for the agent. Old files go to the Trash via `trash`. A future-dated snapshot or raw file is critical and never read as current. |
 
 Guard limits, stated plainly:
 - The guard can restore only from a backup whose hash matches the value the trigger held in memory.
@@ -85,6 +85,8 @@ scan_pipeline.py         init | scan: baseline check -> shared context -> collec
    ├── report_payload.py / report_markdown.py      raw report JSON (source of truth) / Markdown view
    ├── investigation.py / live_indicator_check.py  `inspect`, `check-indicators`
    ├── agent_permissions.py / agent_write_guard.py / telegram_message.py   agent sandbox settings, post-run guard, delivery text
+   ├── research_step.py + research_prompt.md   the web-only research call: settings, arguments, fixed prompt, output capture
+   ├── attention_summary.py   the trigger's own counts-and-ids line (never depends on the agent)
    ├── faq_sections.py        FAQ section parsing
    ├── redaction.py           the ONE redaction function for commands, argv, URLs, env values
    ├── untrusted_text.py      the ONE sanitizer for anything rendered or printed; safe id and note alphabets

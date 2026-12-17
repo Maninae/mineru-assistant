@@ -86,7 +86,7 @@ PROFILE_OVERLAY_TEMPLATE_DIRS = ("recurring",)
 
 # Engine dir of Claude Code agent definitions (`engine/claude-agents/<name>.md`), linked
 # one file at a time into `<target>/.claude/agents/` so headless jobs can run them by name
-# (the security scan's restricted reviewer and its web-only researcher).
+# (the security scan's restricted reviewer).
 ENGINE_CLAUDE_AGENTS_DIR_NAME = "claude-agents"
 WORKSPACE_CLAUDE_AGENTS_RELPATH = (".claude", "agents")
 

@@ -43,6 +43,13 @@ from security_scan.agent_permissions import agent_cli_arguments, agent_settings,
 from security_scan.agent_write_guard import verify_agent_writes
 from security_scan.telegram_message import sanitized_message, telegram_text_path
 from security_scan.attention_summary import attention_message, is_weekly_status_day
+from security_scan.research_step import (
+    captured_research_text,
+    filled_research_prompt,
+    research_cli_arguments,
+    research_output_path,
+    research_settings,
+)
 from security_scan.baseline_integrity import append_approvals_log
 from security_scan.collector_runner import run_with_thread_deadline
 from security_scan.investigation import FindingNotFound, inspect_finding, load_finding
@@ -55,6 +62,7 @@ from security_scan.workspace_files import (
     prune_dated_files,
     read_json,
     write_bytes_atomically,
+    write_text_atomically,
     write_json_atomically,
 )
 
@@ -251,6 +259,27 @@ def command_telegram_message(paths: WorkspacePaths, out: str) -> int:
     return 0
 
 
+def command_research_setup(paths: WorkspacePaths, settings_out: str, args_out: str, prompt_out: str) -> int:
+    """Write the research call's --settings JSON, CLI-argument file, and filled prompt."""
+    settings_path = Path(settings_out)
+    write_json_atomically(settings_path, research_settings(paths.mineru_home, Path.home()))
+    Path(args_out).write_text("\n".join(research_cli_arguments(settings_path)) + "\n", encoding="utf-8")
+    Path(prompt_out).write_text(filled_research_prompt(today_text()), encoding="utf-8")
+    return 0
+
+
+def command_research_capture(paths: WorkspacePaths, raw: str, exit_code: int) -> int:
+    """Sanitize the research call's captured stdout into cache/security-scan/research/<today>.md."""
+    raw_path = Path(raw)
+    raw_text = ""
+    if raw_path.is_file() and not raw_path.is_symlink():
+        raw_text = raw_path.read_text(encoding="utf-8", errors="replace")
+    output = research_output_path(paths.mineru_home, today_text())
+    output.parent.mkdir(parents=True, exist_ok=True)
+    write_text_atomically(output, captured_research_text(raw_text, today_text(), exit_code))
+    return 0
+
+
 NOTHING_TO_SEND_EXIT = 3
 
 
@@ -300,6 +329,13 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("--args-out", required=True)
     telegram = commands.add_parser("telegram-message", help="trigger only: sanitize the agent's Telegram text")
     telegram.add_argument("--out", required=True)
+    research = commands.add_parser("research-setup", help="trigger only: settings, arguments, and prompt for the research call")
+    research.add_argument("--settings-out", required=True)
+    research.add_argument("--args-out", required=True)
+    research.add_argument("--prompt-out", required=True)
+    capture = commands.add_parser("research-capture", help="trigger only: sanitize the research call's output")
+    capture.add_argument("--raw", required=True)
+    capture.add_argument("--exit-code", type=int, required=True)
     attention = commands.add_parser("attention-line",
                                     help="trigger only: the mechanical verdict on today's report (exit 3 = nothing to send)")
     attention.add_argument("--out", required=True)
@@ -327,6 +363,10 @@ def main(argv: List[str]) -> int:
             return command_agent_setup(paths, arguments.settings_out, arguments.args_out)
         if arguments.command == "telegram-message":
             return command_telegram_message(paths, arguments.out)
+        if arguments.command == "research-setup":
+            return command_research_setup(paths, arguments.settings_out, arguments.args_out, arguments.prompt_out)
+        if arguments.command == "research-capture":
+            return command_research_capture(paths, arguments.raw, arguments.exit_code)
         if arguments.command == "attention-line":
             return command_attention_line(paths, arguments.out)
         if arguments.command == "check-indicators":

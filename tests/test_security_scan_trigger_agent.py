@@ -32,7 +32,7 @@ def test_agent_gets_the_restricted_arguments_and_settings(tmp_path):
     allow = settings["permissions"]["allow"]
     assert "Bash(%s/scripts/security-scan-tool.sh pending)" % workspace in allow
     assert not any(rule.startswith("Bash(") and "security-scan-tool.sh" not in rule for rule in allow)
-    assert "Agent(general-purpose)" in settings["permissions"]["deny"] and settings["disableAllHooks"] is True
+    assert "Agent" in settings["permissions"]["deny"] and settings["disableAllHooks"] is True
     assert arguments[-1] == "Read %s/recurring/security-scan.md and execute the job." % workspace
 
 

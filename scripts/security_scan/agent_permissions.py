@@ -11,10 +11,9 @@ Allowed:
   - Edit/Write (an Edit rule covers Write): today's brief, today's Telegram text,
     security/SECURITY-FAQ.md, security/indicators.json
   - Bash: only scripts/security-scan-tool.sh in its three forms (the wrapper re-validates)
-  - Agent: only security-threat-researcher (whose own tools are WebSearch + WebFetch)
-  - WebSearch/WebFetch: present in the session for the researcher; the reviewer's own
-    tool list (its agent definition) does not include them
-Hooks are disabled and the built-in agent types are denied explicitly.
+No Agent and no web tools: they are not in the session's --tools and are denied as well. Threat
+research is a separate, web-only trigger step (research_step.py) whose output the reviewer reads.
+Hooks are disabled.
 Auto memory is off (`autoMemoryEnabled: false`, plus CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 from the
 trigger) and the user's ~/.claude/ is denied: Claude Code otherwise auto-allows writes to the
 memory folder even in dontAsk mode, which would let one run leave instructions for the next.
@@ -27,9 +26,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 REVIEWER_AGENT = "security-scan-reviewer"
-RESEARCHER_AGENT = "security-threat-researcher"
-SESSION_TOOLS = "Read,Edit,Write,Bash,Agent,WebSearch,WebFetch"
-DENIED_AGENT_TYPES = ("general-purpose", "Explore", "Plan", "statusline-setup", "claude", "web-fetch", REVIEWER_AGENT)
+SESSION_TOOLS = "Read,Edit,Write,Bash"
+# Not in the session's tools at all; denied as well in case a future CLI adds them back implicitly.
+DENIED_TOOLS = ("Agent", "WebSearch", "WebFetch")
 FORBIDDEN_PROJECT_SETTINGS_KEYS = ("permissions", "hooks", "apiKeyHelper", "statusLine", "enabledPlugins", "mcpServers")
 WRAPPER_RELATIVE_PATH = "scripts/security-scan-tool.sh"
 AGENT_HOME_RELATIVE_PATH = "cache/security-scan/agent-home"
@@ -57,8 +56,8 @@ def absolute_rule_path(path: Path) -> str:
     return "/" + str(path)
 
 
-def instruction_file_excludes(mineru_home: Path, user_home: Path) -> List[str]:
-    """claudeMdExcludes: every instruction file Claude Code would load for a session in agent-home.
+def instruction_file_excludes(start_folder: Path, user_home: Path) -> List[str]:
+    """claudeMdExcludes: every instruction file Claude Code would load for a session started in `start_folder`.
 
     It loads CLAUDE.md / CLAUDE.local.md / .claude/CLAUDE.md / .claude/rules / AGENTS.md from the
     starting folder upward, plus ~/.claude/CLAUDE.md and ~/.claude/rules. The agent's only
@@ -66,7 +65,7 @@ def instruction_file_excludes(mineru_home: Path, user_home: Path) -> List[str]:
     paths for each level (literal and resolved), then catch-all globs.
     """
     folders = []  # type: List[Path]
-    for start in (agent_home_path(mineru_home), agent_home_path(mineru_home.resolve())):
+    for start in (start_folder, start_folder.resolve()):
         for folder in [start] + list(start.parents)[:-1]:
             if folder not in folders:
                 folders.append(folder)
@@ -93,11 +92,8 @@ def agent_settings(mineru_home: Path, today: str, user_home: Path) -> Dict[str, 
         "Bash(%s inspect *)" % wrapper,
         "Bash(%s check-indicators)" % wrapper,
         "Bash(%s check-indicators *)" % wrapper,
-        "Agent(%s)" % RESEARCHER_AGENT,
-        "WebSearch",
-        "WebFetch",
     ]  # type: List[str]
-    deny = ["Agent(%s)" % name for name in DENIED_AGENT_TYPES] + [
+    deny = list(DENIED_TOOLS) + [
         "Edit(%s/security/baseline.json)" % home,
         "Edit(%s/security/approvals.log)" % home,
         "Edit(%s/scripts/**)" % home,
@@ -106,7 +102,7 @@ def agent_settings(mineru_home: Path, today: str, user_home: Path) -> Dict[str, 
         "Read(%s/**)" % user_claude,
     ]
     return {"permissions": {"defaultMode": "dontAsk", "allow": allow, "deny": deny}, "disableAllHooks": True,
-            "autoMemoryEnabled": False, "claudeMdExcludes": instruction_file_excludes(mineru_home, user_home)}
+            "autoMemoryEnabled": False, "claudeMdExcludes": instruction_file_excludes(agent_home_path(mineru_home), user_home)}
 
 
 def agent_cli_arguments(settings_path: Path) -> List[str]:
@@ -170,9 +166,8 @@ def environment_problems(mineru_home: Path, user_home: Path) -> List[str]:
             problem = settings_file_problem(settings_path)
             if problem:
                 problems.append(problem)
-    for name in (REVIEWER_AGENT, RESEARCHER_AGENT):
-        if not (mineru_home / ".claude" / "agents" / (name + ".md")).is_file():
-            problems.append("agent definition .claude/agents/%s.md is missing" % name)
+    if not (mineru_home / ".claude" / "agents" / (REVIEWER_AGENT + ".md")).is_file():
+        problems.append("agent definition .claude/agents/%s.md is missing" % REVIEWER_AGENT)
     if not (mineru_home / WRAPPER_RELATIVE_PATH).is_file():
         problems.append("%s is missing" % WRAPPER_RELATIVE_PATH)
     return problems

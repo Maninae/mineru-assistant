@@ -18,10 +18,9 @@ def frontmatter(path):
 
 
 def test_shipped_definitions_restrict_tools_and_inherit_the_model():
-    researcher = frontmatter(AGENTS / "security-threat-researcher.md")
     reviewer = frontmatter(AGENTS / "security-scan-reviewer.md")
-    assert researcher["tools"] == "WebSearch, WebFetch" and researcher["model"] == "inherit"
-    assert reviewer["tools"] == "Read, Edit, Write, Bash, Agent(security-threat-researcher)" and reviewer["model"] == "inherit"
+    assert reviewer["tools"] == "Read, Edit, Write, Bash" and reviewer["model"] == "inherit"
+    assert [path.name for path in AGENTS.glob("*.md")] == ["security-scan-reviewer.md"]
 
 
 @pytest.mark.parametrize("arguments", [
