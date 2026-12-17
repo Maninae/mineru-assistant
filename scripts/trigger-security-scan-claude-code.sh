@@ -251,13 +251,23 @@ finish_agent_step() {
   return 0
 }
 
+# --- same-day re-run: set aside (keep, never delete) today's earlier brief and Telegram text, so a silent
+# agent cannot pass on the earlier run's output and the old "all clear" is never re-sent ---
+TODAY_BRIEF_RELATIVE="briefs_security/security-scan-$(_today).md"
+TODAY_TELEGRAM_FILE="$WORKSPACE/cache/$JOB_NAME/telegram/security-scan-telegram-$(_today).md"
+for earlier_output in "$WORKSPACE/$TODAY_BRIEF_RELATIVE" "$TODAY_TELEGRAM_FILE"; do
+  if [ -e "$earlier_output" ] || [ -L "$earlier_output" ]; then
+    mv "$earlier_output" "$GUARD_DIR/previous-$(basename "$earlier_output")"
+  fi
+done
+
 # --- review agent: restricted (dontAsk + allowlist + reviewer agent), never bypassPermissions ---
 if scan_python agent-setup --settings-out "$GUARD_DIR/agent-settings.json" --args-out "$GUARD_DIR/cc-args.txt" \
      >>"$MECHANICAL_LOG" 2>&1; then
   AGENT_STEP_STARTED=1
   CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CC_JOB_ARGS_FILE="$GUARD_DIR/cc-args.txt" CC_JOB_WORKDIR="$AGENT_HOME" \
     run_cc_job "$JOB_NAME" "$JOB_MODEL" "$WORKSPACE/recurring/security-scan.md" \
-    "briefs_security/security-scan-*.md" || cc_rc=$?
+    "$TODAY_BRIEF_RELATIVE" || cc_rc=$?
   # run_with_timeout resets the signal traps when it returns; put ours back.
   trap 'exit 143' TERM INT HUP
 else
