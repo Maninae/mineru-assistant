@@ -33,6 +33,8 @@ def is_weekly_status_day(today: str) -> bool:
 
 def listed_ids(findings: List[Dict[str, Any]]) -> str:
     """`N (id, id, ...)` with at most MAX_IDS_LISTED ids, each validated."""
+    if not findings:
+        return "0"
     shown = [finding.get("id") if is_safe_finding_id(str(finding.get("id", ""))) else MALFORMED_ID_TEXT
              for finding in findings[:MAX_IDS_LISTED]]
     more = ", +%d more" % (len(findings) - MAX_IDS_LISTED) if len(findings) > MAX_IDS_LISTED else ""

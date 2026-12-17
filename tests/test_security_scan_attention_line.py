@@ -114,3 +114,8 @@ def test_refused_start_alerts_and_sends_the_line(tmp_path):
     workspace = make_workspace(tmp_path)
     (workspace / ".claude" / "settings.json").write_text('{"permissions": {"allow": ["Bash(*)"]}}')
     check_alert_and_attention(tmp_path, run_trigger(tmp_path, workspace, SILENT_GREEN_AGENT + AGENT_TEXT))
+
+
+def test_empty_counts_print_without_empty_parentheses():
+    message = attention_message(report([finding("a-000000000001", "added", "high", "new")]), TODAY, weekly=False)
+    assert "Collector errors: 0." in message and "()" not in message
