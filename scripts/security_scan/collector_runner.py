@@ -42,7 +42,7 @@ def run_with_thread_deadline(work: Callable[[], Any], deadline_seconds: float) -
     worker.join(deadline_seconds)
     elapsed = time.monotonic() - started
     if worker.is_alive():
-        return None, "did not finish within %ds (abandoned)" % deadline_seconds, elapsed
+        return None, "did not finish within %gs (abandoned)" % deadline_seconds, elapsed
     if "error" in outcome:
         return None, outcome["error"], elapsed
     return outcome.get("value"), "", elapsed
