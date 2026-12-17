@@ -5,6 +5,7 @@ real trigger with a stub agent (CC_BIN) that tampers with every file, and a stub
 command that records alerts.
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -60,8 +61,11 @@ def setup(tmp_path, monkeypatch):
 
 
 def verify(backup):
-    """Run the subcommand; return its exit code."""
-    return cli.main(["verify-agent-writes", "--backup", str(backup)])
+    """Run the subcommand with the hashes the trigger would hold in memory; return its exit code."""
+    expectations = []
+    for name in GUARDED_FILES:
+        expectations += ["--expect", "%s=%s" % (name, hashlib.sha256((backup / name).read_bytes()).hexdigest())]
+    return cli.main(["verify-agent-writes", "--backup", str(backup)] + expectations)
 
 
 def guard_rules(backup):

@@ -57,12 +57,15 @@ fi
 GUARD_DIR="$WORKSPACE/cache/$JOB_NAME/guard/run-$(_timestamp)"
 mkdir -p "$GUARD_DIR"
 SAVED_MODES=""
+# The hashes live in this shell (never only on disk): the agent cannot change what the guard expects.
+file_sha() { if [ -f "$1" ]; then /usr/bin/shasum -a 256 "$1" | cut -d' ' -f1; else echo absent; fi; }
+GUARD_EXPECT_ARGS=()
 for name in $GUARDED_FILES; do
+  GUARD_EXPECT_ARGS+=(--expect "$name=$(file_sha "$SECURITY_DIR/$name")")
   if [ -f "$SECURITY_DIR/$name" ]; then
     cp -p "$SECURITY_DIR/$name" "$GUARD_DIR/$name"
   fi
 done
-( cd "$GUARD_DIR" && ls | grep -v '^SHA256SUMS$' | xargs shasum -a 256 > SHA256SUMS 2>/dev/null ) || true
 
 restore_guarded_modes() {
   local entry name mode
@@ -98,7 +101,7 @@ fi
 # --- guard check: restore anything the agent broke, then put modes back ---
 guard_rc=0
 run_with_timeout "$GUARD_STEP_TIMEOUT_SECONDS" "$JOB_NAME" -- \
-  scan_python verify-agent-writes --backup "$GUARD_DIR" || guard_rc=$?
+  scan_python verify-agent-writes --backup "$GUARD_DIR" "${GUARD_EXPECT_ARGS[@]}" || guard_rc=$?
 restore_guarded_modes
 if [ "$guard_rc" -ne 0 ]; then
   cc_alert "$JOB_NAME" "$guard_rc" "agent-write guard restored security files the review agent changed; see $GUARD_DIR/guard-report.md"

@@ -28,6 +28,7 @@ from security_scan.baseline_integrity import (
     structure_problem,
     unusable_baseline_finding,
 )
+from security_scan.agent_write_guard import UNRESTORED_MARKER_PREFIX
 from security_scan.baseline_store import create_baseline
 from security_scan.collector_runner import SKIPPED_FOR_BUDGET, ScanBudget, run_collector, run_with_thread_deadline
 from security_scan.collectors import known_bad_indicators
@@ -193,6 +194,15 @@ def future_dated_findings(paths: WorkspacePaths, today: str) -> List[Dict[str, A
     return findings
 
 
+def unrestored_marker_findings(paths: WorkspacePaths) -> List[Dict[str, Any]]:
+    """A critical finding per UNRESTORED guard marker (a trust file the guard could not restore)."""
+    guard_root = paths.mineru_home / "cache" / "security-scan" / "guard"
+    return [integrity_finding("guard_restore_failed|%s" % marker.name,
+                              "The agent-write guard could not restore %s on %s; restore it from a trusted copy and delete the marker"
+                              % (marker.name.split("__")[1], marker.name.split("__")[-1][:10]), {"marker": marker.name})
+            for marker in (sorted(guard_root.glob(UNRESTORED_MARKER_PREFIX + "*")) if guard_root.is_dir() else [])]
+
+
 def write_raw_report(paths: WorkspacePaths, report: Dict[str, Any]) -> None:
     """Raw JSON (source of truth) and its Markdown view."""
     write_json_atomically(paths.raw_path(report["date"], "json"), report)
@@ -215,7 +225,8 @@ def run_scan(paths: WorkspacePaths, context: MachineContext, max_depth: int) -> 
         return report, EXIT_NO_BASELINE
     snapshot = collect_snapshot(paths, context, max_depth)
     findings = (integrity_findings(baseline, paths.baseline_file, paths.approvals_log)
-                + future_dated_findings(paths, context.today) + compute_findings(baseline, snapshot))
+                + future_dated_findings(paths, context.today) + unrestored_marker_findings(paths)
+                + compute_findings(baseline, snapshot))
     try:
         first_seen = read_json(paths.first_seen_file) if paths.first_seen_file.exists() else {}
     except (OSError, ValueError):

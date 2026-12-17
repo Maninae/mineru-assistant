@@ -209,14 +209,15 @@ def command_check_indicators(paths: WorkspacePaths, since: str) -> int:
     return 0
 
 
-def command_verify_agent_writes(paths: WorkspacePaths, backup: str) -> int:
-    """Check the agent's writes against the pre-run backup; restore violations; non-zero if any."""
+def command_verify_agent_writes(paths: WorkspacePaths, backup: str, expectations: List[str]) -> int:
+    """Check the agent's writes against the in-memory hashes and the backup; restore violations; non-zero if any."""
     backup_path = Path(backup)
     guard_root = paths.mineru_home / "cache" / "security-scan" / "guard"
     if not backup_path.is_dir() or guard_root.resolve() not in backup_path.resolve().parents:
         print("--backup must be a run folder under %s" % guard_root, file=sys.stderr)
         return 2
-    findings = verify_agent_writes(paths, backup_path)
+    expected = dict(item.split("=", 1) for item in expectations if "=" in item)
+    findings = verify_agent_writes(paths, backup_path, expected, today_text())
     for finding in findings:
         print("GUARD %s: %s" % (finding["id"], clean_untrusted(finding["summary"])))
     prune_dated_files(guard_root, GUARD_RUN_PREFIX, RETAINED_GUARD_RUN_COUNT)
@@ -267,6 +268,7 @@ def build_parser() -> argparse.ArgumentParser:
     inspect.add_argument("finding_id", help="a finding id from today's raw report")
     guard = commands.add_parser("verify-agent-writes", help="enforce the trust rules after the agent step")
     guard.add_argument("--backup", required=True, help="the run's backup folder under cache/security-scan/guard/")
+    guard.add_argument("--expect", action="append", default=[], help="<file>=<sha256|absent> taken before the agent ran")
     setup = commands.add_parser("agent-setup", help="trigger only: write the review agent's settings and CLI args")
     setup.add_argument("--settings-out", required=True)
     setup.add_argument("--args-out", required=True)
@@ -291,7 +293,7 @@ def main(argv: List[str]) -> int:
         if arguments.command == "inspect":
             return command_inspect(paths, arguments.finding_id)
         if arguments.command == "verify-agent-writes":
-            return command_verify_agent_writes(paths, arguments.backup)
+            return command_verify_agent_writes(paths, arguments.backup, arguments.expect)
         if arguments.command == "agent-setup":
             return command_agent_setup(paths, arguments.settings_out, arguments.args_out)
         if arguments.command == "telegram-message":

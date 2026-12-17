@@ -15,6 +15,7 @@ Each violation is a CRITICAL finding in `guard-report.json` / `.md` inside the b
 Returns non-zero when anything was restored, so the trigger alerts.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -30,6 +31,9 @@ from security_scan.workspace_files import WorkspacePaths, write_json_atomically,
 GUARD_CATEGORY = "agent_write_guard"
 ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 GUARD_REPORT_NAME = "guard-report"
+GUARDED_FILE_NAMES = ("baseline.json", "approvals.log", "indicators.json", "SECURITY-FAQ.md")
+ABSENT = "absent"
+UNRESTORED_MARKER_PREFIX = "UNRESTORED__"
 
 
 def guard_finding(rule: str, file_name: str, summary: str, evidence: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -137,21 +141,70 @@ def restore(backup_file: Path, live_file: Path) -> None:
     os.replace(str(temporary), str(live_file))
 
 
-def verify_agent_writes(paths: WorkspacePaths, backup: Path) -> List[Dict[str, Any]]:
-    """Compare live files with the backup, restore any that broke a rule, write the guard report."""
+def sha256_or_absent(path: Path) -> str:
+    """Hex sha256 of a file, or ABSENT."""
+    data = read_bytes(path)
+    return hashlib.sha256(data).hexdigest() if data is not None else ABSENT
+
+
+def write_unrestored_marker(guard_root: Path, name: str, today: str, expected: str) -> None:
+    """Leave `UNRESTORED__<file>__<date>.json`; every later scan reports it critical until the owner removes it."""
+    write_json_atomically(guard_root / ("%s%s__%s.json" % (UNRESTORED_MARKER_PREFIX, name, today)),
+                          {"file": name, "date": today, "expected_sha256": expected,
+                           "action": "restore this file from a trusted copy, then delete this marker"})
+
+
+def verify_agent_writes(paths: WorkspacePaths, backup: Path, expected: Dict[str, str], today: str) -> List[Dict[str, Any]]:
+    """Check every guarded file against the hashes the trigger held in memory, restore what broke a rule.
+
+    Args:
+        paths: workspace paths.
+        backup: this run's backup folder.
+        expected: file name -> sha256 (or "absent") taken by the trigger BEFORE the agent ran.
+        today: date stamped on any unrestorable-file marker.
+    Returns:
+        The critical findings (also written to guard-report.json/.md in the backup folder).
+
+    - A backup that is missing or does not match its in-memory hash is itself a violation and is
+      never used for comparison or restore.
+    - A file that must be restored but has no trustworthy backup gets an UNRESTORED marker.
+    """
     live = {"baseline.json": paths.baseline_file, "approvals.log": paths.approvals_log,
             "indicators.json": paths.indicators_file, "SECURITY-FAQ.md": paths.faq_file}
     findings = []  # type: List[Dict[str, Any]]
+    trusted_backup = {}  # type: Dict[str, bool]
+    for name in GUARDED_FILE_NAMES:
+        expected_hash = expected.get(name)
+        trusted_backup[name] = expected_hash is not None and sha256_or_absent(backup / name) == expected_hash
+        if expected_hash is None:
+            findings.append(guard_finding("guard_expected_hash_missing", name, "The trigger passed no hash for %s" % name))
+        elif not trusted_backup[name]:
+            findings.append(guard_finding("guard_backup_missing_or_altered", name,
+                                          "The guard backup of %s is missing or altered" % name))
     for name, rule in (("baseline.json", "baseline_changed_by_agent"), ("approvals.log", "approvals_log_changed_by_agent")):
-        if read_bytes(backup / name) is not None and read_bytes(backup / name) != read_bytes(live[name]):
-            findings.append(guard_finding(rule, name, "The agent changed %s during the scheduled run" % name))
-    findings += indicator_findings(read_bytes(backup / "indicators.json"), read_bytes(live["indicators.json"]))
-    findings += faq_findings(read_bytes(backup / "SECURITY-FAQ.md"), read_bytes(live["SECURITY-FAQ.md"]))
+        if expected.get(name) is not None and sha256_or_absent(live[name]) != expected[name]:
+            findings.append(guard_finding(rule, name, "%s changed during the scheduled agent run" % name))
+    for name, check in (("indicators.json", indicator_findings), ("SECURITY-FAQ.md", faq_findings)):
+        if trusted_backup[name]:
+            findings += check(read_bytes(backup / name), read_bytes(live[name]))
+        elif expected.get(name) is not None and sha256_or_absent(live[name]) != expected[name]:
+            findings.append(guard_finding("unverifiable_change", name,
+                                          "%s changed and its backup cannot be trusted, so the change cannot be checked" % name))
+    guard_root = paths.mineru_home / "cache" / "security-scan" / "guard"
+    restored, unrestored = [], []  # type: List[str], List[str]
     for name in sorted({finding["evidence"]["file"] for finding in findings}):
-        restore(backup / name, live[name])
-    report = {"backup": str(backup), "findings": findings, "restored": sorted({f["evidence"]["file"] for f in findings})}
+        if expected.get(name) is None or sha256_or_absent(live[name]) == expected[name]:
+            continue
+        if trusted_backup[name] and expected[name] != ABSENT:
+            restore(backup / name, live[name])
+            restored.append(name)
+        else:
+            write_unrestored_marker(guard_root, name, today, expected[name])
+            unrestored.append(name)
+    report = {"backup": str(backup), "findings": findings, "restored": restored, "unrestored": unrestored}
     write_json_atomically(backup / (GUARD_REPORT_NAME + ".json"), report)
-    lines = ["# Security scan agent-write guard", "", "Restored: %s" % (", ".join(report["restored"]) or "nothing"), "",
+    lines = ["# Security scan agent-write guard", "", "Restored: %s" % (", ".join(restored) or "nothing"),
+             "Could not restore (marker left for the next scan): %s" % (", ".join(unrestored) or "nothing"), "",
              BEGIN_UNTRUSTED_MARKER, ""] + [line for finding in findings for line in finding_lines(finding)] + ["", END_UNTRUSTED_MARKER, ""]
     write_text_atomically(backup / (GUARD_REPORT_NAME + ".md"), "\n".join(lines))
     return findings
