@@ -23,6 +23,7 @@ import unicodedata
 UNTRUSTED_TEXT_MAX_CHARS = 300
 TRUNCATION_HASH_CHARS = 8
 SAFE_FINDING_ID = re.compile(r"[a-z]-[0-9a-f]{12}")
+SAFE_NOTE = re.compile(r"[A-Za-z0-9 .,-]{1,300}")
 # C0/C1 controls and line/paragraph separators become spaces (they could start a new line).
 LINE_BREAKING_OR_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\u0085]")
 # Invisible characters that are not category Cf: variation selectors, combining grapheme
@@ -61,6 +62,15 @@ def inline_code(text: object, limit: int = UNTRUSTED_TEXT_MAX_CHARS) -> str:
 def table_cell(text: object, limit: int = UNTRUSTED_TEXT_MAX_CHARS) -> str:
     """A code span safe inside a Markdown table cell (pipes would split the cell)."""
     return inline_code(clean_untrusted(text, limit).replace("|", "\u00a6"), limit + 20)
+
+
+def is_safe_note(text: str) -> bool:
+    """True when an approve note uses only letters, digits, spaces, '.', ',', '-' (and is 1-300 chars).
+
+    The note is shown back to the owner inside a shell command and stored in the log, so it
+    can carry no quote, `$`, backtick, `;`, or newline.
+    """
+    return bool(SAFE_NOTE.fullmatch(text or "")) and bool((text or "").strip())
 
 
 def is_safe_finding_id(text: str) -> bool:

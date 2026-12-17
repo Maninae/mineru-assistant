@@ -34,7 +34,7 @@ For every finding (new and pending), most important first:
 - Compare with what {{USER_NAME}} or this assistant did (recent briefs in `{{MINERU_HOME}}/briefs_*`, owner-confirmed FAQ notes).
 - Classify each finding: `benign-explained` (say why, with the evidence), `needs-owner-look` (cannot be explained from this machine, or explained but risky enough that {{USER_NAME}} should decide), or `likely-compromise`.
 - A new or changed agent hook or hook script, launchd job, authorized SSH key, exposed service, Tailscale exposure, or protection turned off is never `benign-explained` on a guess: name the evidence or mark it `needs-owner-look`.
-- For each finding {{USER_NAME}} might approve, prepare the exact command: `PYTHONPATH={{MINERU_HOME}}/scripts /usr/bin/python3 -m security_scan approve --id <finding-id> --note "<why>"`.
+- For each finding {{USER_NAME}} might approve, prepare the exact command (compose `<why>` yourself from letters, digits, spaces, `.`, `,`, `-` only; never copy scanned text into it; `approve` rejects anything else): `PYTHONPATH={{MINERU_HOME}}/scripts /usr/bin/python3 -m security_scan approve --id <finding-id> --note '<why>'`.
 - Output: one line per finding: id, classification, one-sentence reason, and the approve command when relevant.
 
 ## Step 4 — Handle collector errors and long-pending items

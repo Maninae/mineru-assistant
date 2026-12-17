@@ -46,7 +46,7 @@ from security_scan.collector_runner import run_with_thread_deadline
 from security_scan.investigation import FindingNotFound, inspect_finding, load_finding
 from security_scan.live_indicator_check import check_indicators_now, is_iso_date
 from security_scan.scan_pipeline import build_context, run_init, run_scan
-from security_scan.untrusted_text import clean_untrusted, is_safe_finding_id
+from security_scan.untrusted_text import clean_untrusted, is_safe_finding_id, is_safe_note
 from security_scan.workspace_files import WorkspacePaths, prune_dated_files, read_json, write_json_atomically
 
 logger = logging.getLogger("security_scan")
@@ -92,8 +92,8 @@ def command_init(paths: WorkspacePaths, force_reinit: bool, note: str) -> int:
         print("a baseline already exists at %s; use --force-reinit --note \"why\" to replace it" % paths.baseline_file,
               file=sys.stderr)
         return 2
-    if force_reinit and not note.strip():
-        print("--force-reinit needs --note explaining why", file=sys.stderr)
+    if force_reinit and not is_safe_note(note):
+        print("--force-reinit needs --note using only letters, digits, spaces, '.', ',', '-'", file=sys.stderr)
         return 2
     context, max_depth = machine_context_for(paths)
     summary = run_init(paths, context, max_depth, note.strip() or "initial baseline")
@@ -139,8 +139,9 @@ def command_pending(paths: WorkspacePaths) -> int:
 
 def command_approve(paths: WorkspacePaths, approve_all: bool, requested_ids: List[str], note: str) -> int:
     """Approve the selected findings into the baseline; refuse an empty note or empty selection."""
-    if not note.strip():
-        print("approve needs --note explaining why", file=sys.stderr)
+    if not is_safe_note(note):
+        print("approve needs --note of 1-300 characters using only letters, digits, spaces, '.', ',', '-'",
+              file=sys.stderr)
         return 2
     malformed = [requested for requested in requested_ids if not is_safe_finding_id(requested)]
     if malformed:
