@@ -44,7 +44,7 @@ def test_injected_name_cannot_start_a_line_or_escape_code_formatting():
     assert "\u202e" not in markdown
     start = markdown.index(BEGIN_UNTRUSTED_MARKER)
     end = markdown.index(END_UNTRUSTED_MARKER)
-    allowed_headings = re.compile(r"^(## (Critical|High|Review|Collector errors|Inventory)\b.*|)$")
+    allowed_headings = re.compile(r"^(## (Critical|High|Review|Collector errors|Owner-approved items and notes|Inventory)\b.*|)$")
     for line in markdown[start:end].splitlines()[1:]:
         if line.startswith("#"):
             assert allowed_headings.match(line), line

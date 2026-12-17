@@ -24,6 +24,7 @@ from security_scan.baseline_integrity import (
     append_approvals_log,
     integrity_finding,
     integrity_findings,
+    read_approvals_log,
     structure_problem,
     unusable_baseline_finding,
 )
@@ -220,7 +221,8 @@ def run_scan(paths: WorkspacePaths, context: MachineContext, max_depth: int) -> 
     except (OSError, ValueError):
         first_seen = {}
     write_json_atomically(paths.first_seen_file, annotate_first_seen(findings, first_seen, context.today))
-    report = build_report(context.today, findings, time.monotonic() - started, snapshot, baseline)
+    log_entries = read_approvals_log(paths.approvals_log) if paths.approvals_log.exists() else []
+    report = build_report(context.today, findings, time.monotonic() - started, snapshot, baseline, log_entries=log_entries)
     write_raw_report(paths, report)
     for directory, prefix, keep in ((paths.snapshot_dir, SNAPSHOT_NAME_PREFIX, RETAINED_SNAPSHOT_COUNT),
                                     (paths.raw_dir, RAW_NAME_PREFIX, RETAINED_RAW_REPORT_COUNT)):

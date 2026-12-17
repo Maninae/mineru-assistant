@@ -10,7 +10,7 @@ backup copy:
   - indicators.json: every entry present before must still be present, byte-for-byte equal
     as JSON; additions must be valid (id, name, added date, https source, known check
     types with their required fields); ids unique
-  - SECURITY-FAQ.md: the owner-confirmed section unchanged; no pre-existing line removed
+  - SECURITY-FAQ.md: no pre-existing line removed (append-only by line set)
 Each violation is a CRITICAL finding in `guard-report.json` / `.md` inside the backup dir.
 Returns non-zero when anything was restored, so the trigger alerts.
 """
@@ -22,7 +22,6 @@ import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from security_scan.faq_sections import CONFIRMED_HEADING, section_text
 from security_scan.indicator_checks import REQUIRED_CHECK_FIELDS, glob_problem
 from security_scan.model import FindingKind, SeverityHint, make_finding
 from security_scan.report_markdown import BEGIN_UNTRUSTED_MARKER, END_UNTRUSTED_MARKER, finding_lines
@@ -118,15 +117,12 @@ def indicator_findings(before: Optional[bytes], after: Optional[bytes]) -> List[
 
 
 def faq_findings(before: Optional[bytes], after: Optional[bytes]) -> List[Dict[str, Any]]:
-    """Confirmed section changed, or a pre-existing line removed (append-only by line set)."""
+    """A pre-existing line removed (append-only by line set)."""
     if before is None:
         return []
     old_text = before.decode("utf-8", errors="replace")
     new_text = after.decode("utf-8", errors="replace") if after is not None else ""
     findings = []
-    if section_text(old_text, CONFIRMED_HEADING) != section_text(new_text, CONFIRMED_HEADING):
-        findings.append(guard_finding("faq_confirmed_section_changed", "SECURITY-FAQ.md",
-                                      "The agent changed the owner-confirmed FAQ section"))
     removed = set(old_text.splitlines()) - set(new_text.splitlines())
     if removed:
         findings.append(guard_finding("faq_line_removed", "SECURITY-FAQ.md",

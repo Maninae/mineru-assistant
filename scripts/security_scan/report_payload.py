@@ -13,6 +13,9 @@ from typing import Any, Dict, List, Optional
 from security_scan.config import SCHEMA_VERSION
 from security_scan.model import FindingKind
 
+# How many of the newest init/approve log entries each report shows to the reviewer.
+OWNER_APPROVALS_SHOWN = 30
+
 
 def inventory_rows(snapshot: Dict[str, Any], baseline: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """Per collector: item count, unchanged-vs-baseline count, seconds, completeness, notes."""
@@ -37,9 +40,15 @@ def severity_status_counts(findings: List[Dict[str, Any]]) -> Dict[str, Dict[str
     return counts
 
 
+def owner_approval_rows(log_entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The newest OWNER_APPROVALS_SHOWN init/approve entries as {date, event, ids, note}."""
+    return [{"date": entry.get("date"), "event": entry.get("event"), "ids": list(entry.get("ids") or []),
+             "note": entry.get("note")} for entry in log_entries[-OWNER_APPROVALS_SHOWN:]]
+
+
 def build_report(date: str, findings: List[Dict[str, Any]], total_seconds: float,
                  snapshot: Optional[Dict[str, Any]] = None, baseline: Optional[Dict[str, Any]] = None,
-                 baseline_state: str = "compared") -> Dict[str, Any]:
+                 baseline_state: str = "compared", log_entries: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """The payload; `snapshot`/`baseline` are None for an unusable-baseline report."""
     errors = [finding for finding in findings if finding["kind"] == FindingKind.COLLECTOR_ERROR.value]
     others = [finding for finding in findings if finding["kind"] != FindingKind.COLLECTOR_ERROR.value]
@@ -54,4 +63,5 @@ def build_report(date: str, findings: List[Dict[str, Any]], total_seconds: float
         "findings": others, "collector_errors": errors,
         "inventory": inventory_rows(snapshot, baseline) if snapshot is not None else {},
         "total_seconds": round(total_seconds, 1),
+        "owner_approvals": owner_approval_rows(log_entries or []),
     }

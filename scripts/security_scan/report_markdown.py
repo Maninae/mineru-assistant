@@ -85,6 +85,16 @@ def inventory_table(report: Dict[str, Any]) -> List[str]:
     return lines
 
 
+def owner_approval_lines(report: Dict[str, Any]) -> List[str]:
+    """One line per recent init/approve entry from approvals.log (the owner's own notes)."""
+    rows = report.get("owner_approvals") or []
+    if not rows:
+        return ["None recorded."]
+    return ["- %s %s %s: %s" % (clean_untrusted(row.get("date"), 20), clean_untrusted(row.get("event"), 20),
+                                ", ".join(identifier for identifier in row.get("ids", []) if is_safe_finding_id(str(identifier)))
+                                or "(no ids)", inline_code(row.get("note", ""), 300)) for row in rows]
+
+
 def status_line(report: Dict[str, Any]) -> str:
     """What this report compares against (fixed wording plus numbers and dates)."""
     state = report.get("baseline_state", "compared")
@@ -108,6 +118,7 @@ def render_markdown(report: Dict[str, Any]) -> str:
         lines += ["None." if not section else "", ""]
     lines += ["## Collector errors (%d)" % len(report["collector_errors"]), ""]
     lines += [line for finding in report["collector_errors"] for line in finding_lines(finding, False)] or ["None."]
+    lines += ["", "## Owner-approved items and notes", ""] + owner_approval_lines(report)
     lines += ["", "## Inventory (unchanged since baseline)", ""] + inventory_table(report)
     lines += ["", END_UNTRUSTED_MARKER, "", "## Approving", "",
               "Only the owner approves. Command shape: `%s` (or `--all`, which never includes indicator matches)." % APPROVE_COMMAND, ""]

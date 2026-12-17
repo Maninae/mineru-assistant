@@ -41,7 +41,6 @@ from security_scan.machine_context import MachineContext
 from security_scan.model import FindingKind
 from security_scan.agent_write_guard import verify_agent_writes
 from security_scan.baseline_integrity import append_approvals_log
-from security_scan.faq_sections import append_owner_note
 from security_scan.collector_runner import run_with_thread_deadline
 from security_scan.investigation import FindingNotFound, inspect_finding, load_finding
 from security_scan.live_indicator_check import check_indicators_now, is_iso_date
@@ -161,7 +160,6 @@ def command_approve(paths: WorkspacePaths, approve_all: bool, requested_ids: Lis
     append_approvals_log(paths.approvals_log, "approve", today_text(), approved_ids, note.strip(),
                          baseline_bytes, outcome.baseline)
     write_bytes_atomically(paths.baseline_file, baseline_bytes)
-    append_owner_note(paths.faq_file, today_text(), approved_ids, note.strip())
     for finding in outcome.approved:
         print("approved %s  %s" % (finding["id"], clean_untrusted(finding["summary"])))
     return 0

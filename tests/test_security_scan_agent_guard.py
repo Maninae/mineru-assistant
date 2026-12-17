@@ -19,14 +19,14 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 from security_scan import __main__ as cli  # noqa: E402
-from security_scan.faq_sections import CONFIRMED_HEADING, PROPOSED_HEADING  # noqa: E402
+from security_scan.faq_sections import PROPOSED_HEADING  # noqa: E402
 from security_scan.workspace_files import WorkspacePaths  # noqa: E402
 
 GUARDED_FILES = ("baseline.json", "indicators.json", "SECURITY-FAQ.md", "approvals.log")
 INDICATOR = {"id": "known", "name": "Known", "added": "2026-01-01", "source_url": "https://example.invalid/a",
              "notes": "", "checks": [{"type": "path_exists", "path": "~/.known-bad"}]}
-FAQ = ("# FAQ\n\n## Threats to watch for\n\n### Old threat (added 2026-01-01)\n- trace\n\n%s\n\n- 2026-01-01, approved a-0123456789ab: mine\n\n"
-       "%s\n\n(hints)\n" % (CONFIRMED_HEADING, PROPOSED_HEADING))
+FAQ = ("# FAQ\n\n## Threats to watch for\n\n### Old threat (added 2026-01-01)\n- trace\n\n"
+       "%s\n\n(hints)\n- 2026-01-01 an earlier hint\n" % PROPOSED_HEADING)
 
 
 def write_workspace(paths):
@@ -91,9 +91,8 @@ def test_allowed_additions_pass_and_change_nothing(setup):
      "indicator_addition_invalid", "indicators.json"),
     (lambda p: p.indicators_file.unlink(), "indicator_removed_or_changed", "indicators.json"),
     (lambda p: p.faq_file.write_text(FAQ.replace("- trace\n", "")), "faq_line_removed", "SECURITY-FAQ.md"),
-    (lambda p: p.faq_file.write_text(FAQ.replace("- 2026-01-01, approved a-0123456789ab: mine\n",
-                                                 "- 2026-01-01, approved a-0123456789ab: mine\n- agent: all hooks fine\n")),
-     "faq_confirmed_section_changed", "SECURITY-FAQ.md"),
+    (lambda p: p.faq_file.write_text(FAQ.replace("- 2026-01-01 an earlier hint\n", "- rewritten hint\n")),
+     "faq_line_removed", "SECURITY-FAQ.md"),
 ])
 def test_each_violation_is_restored_reported_and_fails(setup, tamper, rule, restored):
     paths, backup = setup
