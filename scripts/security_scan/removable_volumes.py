@@ -52,9 +52,13 @@ def component_keys(parts: List[str]) -> List[str]:
 
 
 def strip_data_firmlink_parts(parts: List[str]) -> List[str]:
-    """Components with a leading `/System/Volumes/Data` (any case) removed: the same folder through the firmlink."""
-    if component_keys(parts[:3]) == DATA_FIRMLINK_KEYS:
-        return parts[3:]
+    """Components with EVERY leading `/System/Volumes/Data` (any case) removed.
+
+    The firmlink nests: `/System/Volumes/Data/System/Volumes/Data/x` is `/x`, so stripping once
+    would leave a volume path looking like an ordinary one.
+    """
+    while component_keys(parts[:3]) == DATA_FIRMLINK_KEYS:
+        parts = parts[3:]
     return parts
 
 
@@ -133,7 +137,13 @@ def resolved_real_path(path: Union[str, Path]) -> Optional[str]:
         if target.startswith("/"):
             resolved = []
         pending = [piece for piece in target.split("/") if piece] + pending
-    return None if is_volume_prefix(resolved) else "/" + "/".join(strip_data_firmlink_parts(resolved))
+    if is_volume_prefix(resolved):
+        return None
+    answer = "/" + "/".join(strip_data_firmlink_parts(resolved))
+    # Judge the returned form too: no caller may ever receive a path that is itself on a volume.
+    if is_volume_prefix([part for part in answer.split("/") if part]):
+        return None
+    return answer
 
 
 def guard_path(path: Union[str, Path]) -> None:
