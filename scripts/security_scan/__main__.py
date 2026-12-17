@@ -42,6 +42,7 @@ from security_scan.model import FindingKind
 from security_scan.agent_permissions import agent_cli_arguments, agent_settings, environment_problems
 from security_scan.agent_write_guard import verify_agent_writes
 from security_scan.telegram_message import sanitized_message, telegram_text_path
+from security_scan.attention_summary import attention_message, is_weekly_status_day
 from security_scan.baseline_integrity import append_approvals_log
 from security_scan.collector_runner import run_with_thread_deadline
 from security_scan.investigation import FindingNotFound, inspect_finding, load_finding
@@ -250,6 +251,31 @@ def command_telegram_message(paths: WorkspacePaths, out: str) -> int:
     return 0
 
 
+NOTHING_TO_SEND_EXIT = 3
+
+
+def todays_raw_report(paths: WorkspacePaths, today: str):
+    """Today's raw report, or None when there is no readable one dated today."""
+    report_path = paths.raw_path(today, "json")
+    if not report_path.is_file() or report_path.is_symlink():
+        return None
+    try:
+        report = read_json(report_path)
+    except (OSError, ValueError):
+        return None
+    return report if isinstance(report, dict) and report.get("date") == today else None
+
+
+def command_attention_line(paths: WorkspacePaths, out: str) -> int:
+    """Write the trigger's own message for today (exit 0), or exit 3 when nothing needs saying."""
+    today = today_text()
+    message = attention_message(todays_raw_report(paths, today), today, is_weekly_status_day(today))
+    if message is None:
+        return NOTHING_TO_SEND_EXIT
+    Path(out).write_text(message + "\n", encoding="utf-8")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """argparse definition for the three commands."""
     parser = argparse.ArgumentParser(prog="python3 -m security_scan", description="Daily security scan.")
@@ -274,6 +300,9 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("--args-out", required=True)
     telegram = commands.add_parser("telegram-message", help="trigger only: sanitize the agent's Telegram text")
     telegram.add_argument("--out", required=True)
+    attention = commands.add_parser("attention-line",
+                                    help="trigger only: the mechanical verdict on today's report (exit 3 = nothing to send)")
+    attention.add_argument("--out", required=True)
     check = commands.add_parser("check-indicators", help="evaluate the watch list against the machine now")
     check.add_argument("--only-new-since", default="", help="only entries added on or after YYYY-MM-DD")
     return parser
@@ -298,6 +327,8 @@ def main(argv: List[str]) -> int:
             return command_agent_setup(paths, arguments.settings_out, arguments.args_out)
         if arguments.command == "telegram-message":
             return command_telegram_message(paths, arguments.out)
+        if arguments.command == "attention-line":
+            return command_attention_line(paths, arguments.out)
         if arguments.command == "check-indicators":
             return command_check_indicators(paths, arguments.only_new_since)
         if arguments.command == "pending":

@@ -4,7 +4,7 @@ A launchd job (`<prefix>.security-scan`, daily 5:15) runs `scripts/trigger-secur
 1. This package scans the machine read-only, diffs the snapshot against an owner-approved baseline, evaluates a watch list of known-bad traces, and writes a raw report.
 2. A review agent (`engine/recurring/security-scan.md.template`) explains the findings and researches new threats. It runs as the restricted `security-scan-reviewer` agent and writes a brief plus, when warranted, a Telegram text.
 3. The trigger checks the agent's writes: a code and config fingerprint, then `verify-agent-writes`.
-4. Only if both checks pass does the trigger deliver the sanitized Telegram text.
+4. Whenever today's raw report needs attention, the trigger sends its own fixed line (computed before the agent ran). Then, only if both checks pass, it delivers the agent's sanitized Telegram text as plain text.
 
 **Python 3.9 only, stdlib only.** launchd runs it under `/usr/bin/python3`: no `X | None`, no `match`, `typing.Optional/List/Dict`. Imports are absolute from `scripts/` (`from security_scan.x import y`), same as `health_watchdog`. After any edit: `for f in $(find scripts/security_scan -name '*.py'); do /usr/bin/python3 -m py_compile "$f"; done`.
 
@@ -22,7 +22,8 @@ A launchd job (`<prefix>.security-scan`, daily 5:15) runs `scripts/trigger-secur
 | `SCAN check-indicators [--only-new-since YYYY-MM-DD]` / `TOOL ...` | Evaluates watch-list entries against the machine now; 180 s hard deadline. | The review agent |
 | `SCAN agent-setup --settings-out F --args-out F` | Writes today's agent `--settings` JSON and CLI-argument file; refuses (non-zero) when `.claude/settings.json` sets permissions/hooks/... or an agent definition or the wrapper is missing. | The trigger |
 | `SCAN verify-agent-writes --backup DIR --expect <file>=<sha256>...` | Compares the trust files with hashes the trigger held in memory, restores what broke a rule, writes `guard-report.json/.md`; exit 1 if anything was wrong. | The trigger |
-| `SCAN telegram-message --out F` | Sanitized, capped copy of the agent's Telegram text (or exit 1 if none). | The trigger |
+| `SCAN telegram-message --out F` | Sanitized, capped, link-free copy of the agent's Telegram text (or exit 1 if none); sent with `deliver-output.py --plain-file` (no parse mode). | The trigger |
+| `SCAN attention-line --out F` | The trigger's own one-line verdict from today's raw report, counts and finding ids only (`attention_summary.py`); exit 3 when nothing needs saying. Attention = a new critical/high finding, any watch-list match, any collector error, or no completed comparison; Sundays also count standing items. Computed before the agent starts and always sent first, so the agent cannot silence it. | The trigger |
 
 Optional per-install config `$MINERU_HOME/config/security-scan.json`: `project_roots` (default `~/Developer` and `$MINERU_HOME`), `project_walk_max_depth` (default 5); env `MINERU_SECURITY_SCAN_ROOTS` (path-separated) overrides the roots.
 

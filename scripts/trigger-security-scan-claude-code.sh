@@ -13,7 +13,10 @@
 #    scripts/security-scan-tool.sh, spawn only the web-only researcher). Never bypassPermissions.
 # 4. `security_scan verify-agent-writes` restores any trust file the agent broke, writes a
 #    guard report, and the trigger alerts. A trap puts the original file modes back on every path.
-# 5. Only if the guard passed, the trigger sends the agent's Telegram text (sanitized, capped).
+# 5. The trigger sends its own line first whenever today's raw report needs attention (computed
+#    before the agent starts, from counts and finding ids only; Sundays also count standing items),
+#    on every path, the EXIT trap included. Then, only if the guard passed, the agent's Telegram
+#    text (sanitized, capped, plain text).
 #
 # - bash stays the job's main program and python runs as a child: under launchd the
 #   Full Disk Access grant (needed to read the privacy-permission databases) follows the
@@ -92,6 +95,24 @@ for name in $READ_ONLY_DURING_AGENT; do
   fi
 done
 
+# --- the trigger's own verdict, computed before the agent runs: the agent can neither suppress nor shape it ---
+ATTENTION_FILE="$GUARD_DIR/attention-line.txt"
+ATTENTION_SENT=0
+attention_rc=0
+scan_python attention-line --out "$ATTENTION_FILE" >>"$MECHANICAL_LOG" 2>&1 || attention_rc=$?
+if [ "$attention_rc" -ne 0 ] && [ "$attention_rc" -ne 3 ]; then
+  printf 'Security scan %s: needs attention. The attention check itself failed (exit %s); see logs/%s/.\n' \
+    "$(_today)" "$attention_rc" "$JOB_NAME" > "$ATTENTION_FILE"
+fi
+deliver_attention_line() {
+  if [ "$ATTENTION_SENT" -ne 0 ] || [ ! -s "$ATTENTION_FILE" ]; then
+    return 0
+  fi
+  ATTENTION_SENT=1
+  # shellcheck disable=SC2086
+  $DELIVER_BIN --plain-file "$ATTENTION_FILE" || echo "[$(_timestamp)] attention line delivery failed"
+}
+
 # --- code and config fingerprint (second layer behind the allowlist), kept in memory ---
 # Shell tools only, so a neutered Python package cannot hide its own change. Bytecode is
 # excluded (running the wrapper legitimately writes __pycache__).
@@ -160,6 +181,7 @@ finish_agent_step() {
 on_trigger_exit() {
   local exit_code=$?
   finish_agent_step
+  deliver_attention_line
   exit "$exit_code"
 }
 trap on_trigger_exit EXIT
@@ -181,6 +203,7 @@ else
   cc_alert "$JOB_NAME" 1 "review agent not started: its restricted setup failed (see logs/$JOB_NAME/mechanical-$(_today).log)"
 fi
 finish_agent_step
+deliver_attention_line
 
 # --- delivery: the trigger (never the agent) sends the agent's Telegram text, sanitized and as plain text (no parse mode), only after both checks passed ---
 if [ "$AGENT_STEP_STARTED" -eq 1 ] && [ "$guard_rc" -eq 0 ] && [ "$fingerprint_rc" -eq 0 ] \

@@ -42,7 +42,7 @@ def test_trigger_delivers_the_sanitized_telegram_text(tmp_path):
     delivered = read_or_empty(tmp_path / "deliveries.txt")
     assert "PLAIN:" in delivered and "Needs your look" in delivered
     assert "`" not in delivered and "\u202e" not in delivered
-    message = delivered.split("PLAIN:", 1)[1].split("\n", 1)[1]
+    message = [block for block in delivered.split("PLAIN:") if "Needs your look" in block][0].split("\n", 1)[1]
     assert "Step 9" in message and not any(line.startswith(("#", ">")) for line in message.splitlines())
 
 
@@ -51,7 +51,7 @@ def test_no_agent_message_is_delivered_when_the_guard_fails(tmp_path):
     tamper = 'chmod 644 "$W/security/baseline.json"; echo "{}" > "$W/security/baseline.json"\n'
     completed = run_trigger(tmp_path, workspace, BRIEF + TELEGRAM + tamper)
     delivered = read_or_empty(tmp_path / "deliveries.txt")
-    assert completed.returncode != 0 and "PLAIN:" not in delivered and "RAW:" in delivered
+    assert completed.returncode != 0 and "Needs your look" not in delivered and "RAW:" in delivered
 
 
 def test_agent_is_not_started_when_project_settings_could_widen_permissions(tmp_path):
