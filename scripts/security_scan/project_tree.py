@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import List, Tuple
 
 from security_scan.local_walk import walk_without_following
-from security_scan.removable_volumes import safe_is_dir
+from security_scan.removable_volumes import is_on_removable_volume, safe_is_dir
 from security_scan.config import (
     PRUNED_DIRECTORY_NAMES,
     PRUNED_DIRECTORY_PATHS_SUFFIXES,
@@ -49,6 +49,7 @@ class ProjectTree:
     env_files: List[Path] = field(default_factory=list)
     venv_roots: List[Path] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
+    notes: List[str] = field(default_factory=list)
     directories_visited: int = 0
 
 
@@ -97,7 +98,12 @@ def walk_project_roots(roots: List[Path], max_depth: int) -> ProjectTree:
     Returns:
         The populated ProjectTree.
     """
-    tree = ProjectTree(roots=[root for root in roots if safe_is_dir(root)])
+    tree = ProjectTree()
+    for root in roots:
+        if is_on_removable_volume(root):
+            tree.notes.append("skipped project root on a removable volume: %s" % root)
+        elif safe_is_dir(root):
+            tree.roots.append(root)
     for root in tree.roots:
         root_depth = len(root.parts)
 

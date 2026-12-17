@@ -134,6 +134,7 @@ def build_snapshot(context: MachineContext, setup_timings: Dict[str, float]) -> 
     }
     if context.project_tree is not None:
         sections[SETUP_SECTION_NAME]["errors"].extend(context.project_tree.errors[:20])
+        sections[SETUP_SECTION_NAME]["notes"].extend(context.project_tree.notes[:20])
     sections[SETUP_SECTION_NAME] = tildify_value(sections[SETUP_SECTION_NAME], context.home)
     return {"schema": SCHEMA_VERSION, "date": context.today, "collectors": sections, "setup_seconds": setup_timings}
 

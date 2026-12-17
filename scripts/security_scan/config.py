@@ -14,6 +14,8 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+from security_scan.removable_volumes import is_on_removable_volume
+
 HOME = Path.home()
 MINERU_HOME = Path(os.environ.get("MINERU_HOME", str(HOME / ".mineru")))
 JOB_NAME = "security-scan"
@@ -189,6 +191,8 @@ def resolve_project_roots(private_values: Dict[str, Any], mineru_home: Path) -> 
 
     - Defaults are `~/Developer` and MINERU_HOME; missing roots are dropped by the walker.
     - Duplicates (after resolving symlinks) are removed, order kept.
+    - A root on a removable volume is kept unresolved and never stat'ed here; the walker skips it
+      with a note.
     """
     env_roots = os.environ.get("MINERU_SECURITY_SCAN_ROOTS", "").strip()
     if env_roots:
@@ -201,7 +205,10 @@ def resolve_project_roots(private_values: Dict[str, Any], mineru_home: Path) -> 
     seen = set()  # type: set
     for raw_root in raw_roots:
         root = Path(os.path.expanduser(raw_root))
-        key = str(root.resolve()) if root.exists() else str(root)
+        if is_on_removable_volume(root):
+            key = str(root)
+        else:
+            key = str(root.resolve()) if root.exists() else str(root)
         if key not in seen:
             seen.add(key)
             roots.append(root)
