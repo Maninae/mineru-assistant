@@ -123,6 +123,9 @@ done
 # --- the trigger's own verdict, computed before the agent runs: the agent can neither suppress nor shape it ---
 ATTENTION_FILE="$GUARD_DIR/attention-line.txt"
 ATTENTION_SENT=0
+# A message that never went out is a failed run (EX_TEMPFAIL), never a silent exit 0.
+DELIVERY_FAILED=0
+DELIVERY_FAILED_EXIT=75
 attention_rc=0
 scan_python attention-line --out "$ATTENTION_FILE" >>"$MECHANICAL_LOG" 2>&1 || attention_rc=$?
 if [ "$attention_rc" -ne 0 ] && [ "$attention_rc" -ne 3 ]; then
@@ -135,7 +138,10 @@ deliver_attention_line() {
   fi
   ATTENTION_SENT=1
   # shellcheck disable=SC2086
-  $DELIVER_BIN --plain-file "$ATTENTION_FILE" || echo "[$(_timestamp)] attention line delivery failed"
+  if ! $DELIVER_BIN --plain-file "$ATTENTION_FILE"; then
+    DELIVERY_FAILED=1
+    echo "[$(_timestamp)] attention line delivery failed"
+  fi
 }
 
 # --- code and config fingerprint (second layer behind the allowlist), kept in memory ---
@@ -211,6 +217,9 @@ on_trigger_exit() {
   local exit_code=$?
   finish_agent_step
   deliver_attention_line
+  if [ "$exit_code" -eq 0 ] && [ "$DELIVERY_FAILED" -ne 0 ]; then
+    exit_code=$DELIVERY_FAILED_EXIT
+  fi
   exit "$exit_code"
 }
 trap on_trigger_exit EXIT
@@ -237,7 +246,10 @@ if [ "$AGENT_STEP_STARTED" -eq 1 ] && [ "$guard_rc" -eq 0 ] && [ "$fingerprint_r
    && scan_python telegram-message --out "$GUARD_DIR/telegram-message.md" >>"$MECHANICAL_LOG" 2>&1; then
   # DELIVER_BIN may be a multi-word command.
   # shellcheck disable=SC2086
-  $DELIVER_BIN --plain-file "$GUARD_DIR/telegram-message.md" || echo "[$(_timestamp)] telegram delivery failed"
+  if ! $DELIVER_BIN --plain-file "$GUARD_DIR/telegram-message.md"; then
+    DELIVERY_FAILED=1
+    echo "[$(_timestamp)] telegram delivery failed"
+  fi
 fi
 
 if [ "$guard_rc" -ne 0 ]; then
@@ -245,5 +257,9 @@ if [ "$guard_rc" -ne 0 ]; then
 fi
 if [ "$fingerprint_rc" -ne 0 ]; then
   exit 1
+fi
+if [ "$DELIVERY_FAILED" -ne 0 ]; then
+  cc_alert "$JOB_NAME" "$DELIVERY_FAILED_EXIT" "a security-scan message could not be delivered; see logs/$JOB_NAME/"
+  exit "$DELIVERY_FAILED_EXIT"
 fi
 exit "$cc_rc"
