@@ -121,7 +121,8 @@ fingerprint_code_and_config() {
   local item
   for item in scripts/security_scan scripts/health_watchdog scripts/security-scan-tool.sh \
               scripts/trigger-security-scan-claude-code.sh scripts/cc-job-lib.sh recurring/security-scan.md \
-              .claude/agents .claude/settings.json config/security-scan.json; do
+              .claude/agents .claude/settings.json .claude/settings.local.json config/security-scan.json \
+              cache/security-scan/agent-home; do
     if [ -e "$WORKSPACE/$item" ]; then
       /usr/bin/find -L "$WORKSPACE/$item" -type f ! -name '*.pyc' ! -path '*/__pycache__/*' -print0 2>/dev/null \
         | sort -z | xargs -0 /usr/bin/shasum -a 256 2>/dev/null | sed "s#$WORKSPACE/##"
@@ -130,6 +131,9 @@ fingerprint_code_and_config() {
     fi
   done
 }
+# The agent's empty working folder exists before the first fingerprint, so its creation is not a change.
+AGENT_HOME="$WORKSPACE/cache/$JOB_NAME/agent-home"
+mkdir -p "$AGENT_HOME"
 FINGERPRINT_BEFORE="$(fingerprint_code_and_config)"
 PAUSE_FILE="$WORKSPACE/cache/paused-jobs/$JOB_NAME.until"
 PAUSE_EXISTED_BEFORE=0
@@ -188,8 +192,6 @@ trap on_trigger_exit EXIT
 trap 'exit 143' TERM INT HUP
 
 # --- review agent: restricted (dontAsk + allowlist + reviewer agent), never bypassPermissions ---
-AGENT_HOME="$WORKSPACE/cache/$JOB_NAME/agent-home"
-mkdir -p "$AGENT_HOME"
 if scan_python agent-setup --settings-out "$GUARD_DIR/agent-settings.json" --args-out "$GUARD_DIR/cc-args.txt" \
      >>"$MECHANICAL_LOG" 2>&1; then
   AGENT_STEP_STARTED=1

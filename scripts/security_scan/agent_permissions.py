@@ -24,7 +24,7 @@ Absolute paths use the `//` prefix (Claude Code permission syntax).
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 REVIEWER_AGENT = "security-scan-reviewer"
 RESEARCHER_AGENT = "security-threat-researcher"
@@ -33,6 +33,10 @@ DENIED_AGENT_TYPES = ("general-purpose", "Explore", "Plan", "statusline-setup", 
 FORBIDDEN_PROJECT_SETTINGS_KEYS = ("permissions", "hooks", "apiKeyHelper", "statusLine", "enabledPlugins", "mcpServers")
 WRAPPER_RELATIVE_PATH = "scripts/security-scan-tool.sh"
 AGENT_HOME_RELATIVE_PATH = "cache/security-scan/agent-home"
+INSTRUCTION_FILE_NAMES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude/CLAUDE.md", ".claude/AGENTS.md",
+                          ".claude/rules/**")
+INSTRUCTION_FILE_GLOBS = ("**/CLAUDE.md", "**/CLAUDE.local.md", "**/AGENTS.md", "**/.claude/rules/**")
+PROJECT_SETTINGS_FILE_NAMES = ("settings.json", "settings.local.json")
 # Claude Code names a project's folder under ~/.claude/projects/ by replacing these characters with '-'.
 PROJECT_SLUG_REPLACED = re.compile(r"[^A-Za-z0-9]")
 
@@ -51,6 +55,24 @@ def agent_memory_folder(mineru_home: Path, user_home: Path) -> Path:
 def absolute_rule_path(path: Path) -> str:
     """`//abs/path` form of an absolute path for a permission rule."""
     return "/" + str(path)
+
+
+def instruction_file_excludes(mineru_home: Path, user_home: Path) -> List[str]:
+    """claudeMdExcludes: every instruction file Claude Code would load for a session in agent-home.
+
+    It loads CLAUDE.md / CLAUDE.local.md / .claude/CLAUDE.md / .claude/rules / AGENTS.md from the
+    starting folder upward, plus ~/.claude/CLAUDE.md and ~/.claude/rules. The agent's only
+    instructions are its definition and the job file, so all of them are excluded: exact absolute
+    paths for each level (literal and resolved), then catch-all globs.
+    """
+    folders = []  # type: List[Path]
+    for start in (agent_home_path(mineru_home), agent_home_path(mineru_home.resolve())):
+        for folder in [start] + list(start.parents)[:-1]:
+            if folder not in folders:
+                folders.append(folder)
+    excludes = ["%s/%s" % (folder, name) for folder in folders for name in INSTRUCTION_FILE_NAMES]
+    excludes += ["%s/.claude/CLAUDE.md" % user_home, "%s/.claude/rules/**" % user_home]
+    return excludes + list(INSTRUCTION_FILE_GLOBS)
 
 
 def agent_settings(mineru_home: Path, today: str, user_home: Path) -> Dict[str, Any]:
@@ -84,7 +106,7 @@ def agent_settings(mineru_home: Path, today: str, user_home: Path) -> Dict[str, 
         "Read(%s/**)" % user_claude,
     ]
     return {"permissions": {"defaultMode": "dontAsk", "allow": allow, "deny": deny}, "disableAllHooks": True,
-            "autoMemoryEnabled": False}
+            "autoMemoryEnabled": False, "claudeMdExcludes": instruction_file_excludes(mineru_home, user_home)}
 
 
 def agent_cli_arguments(settings_path: Path) -> List[str]:
@@ -94,24 +116,60 @@ def agent_cli_arguments(settings_path: Path) -> List[str]:
             "--strict-mcp-config", "--no-session-persistence"]
 
 
+def enclosing_git_root(folder: Path) -> Optional[Path]:
+    """The nearest folder at or above `folder` holding `.git` (Claude Code keeps settings.local.json there)."""
+    for candidate in [folder] + list(folder.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return None
+
+
+def settings_file_problem(settings_path: Path) -> str:
+    """Why a project settings file would widen the agent's permissions ("" when it would not)."""
+    if not settings_path.exists():
+        return ""
+    try:
+        document = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "%s is unreadable" % settings_path
+    present = [key for key in FORBIDDEN_PROJECT_SETTINGS_KEYS if isinstance(document, dict) and key in document]
+    if present:
+        return "%s sets %s, which would apply to the restricted agent" % (settings_path, ", ".join(present))
+    return ""
+
+
 def environment_problems(mineru_home: Path, user_home: Path) -> List[str]:
-    """Reasons not to start the agent: project settings that could widen permissions, missing definitions,
-    or an auto-memory folder for its working folder (something a run could have left for the next)."""
+    """Reasons not to start the agent.
+
+    - agent-home is not empty (anything there is readable without a rule, and a CLAUDE.md or
+      .claude/ there would configure the agent);
+    - a project settings file Claude Code reads (workspace, agent-home, git root) sets a key that
+      could widen permissions;
+    - an auto-memory folder exists for the agent's working folder;
+    - an agent definition or the wrapper is missing.
+    """
     problems = []  # type: List[str]
+    agent_home = agent_home_path(mineru_home)
+    if agent_home.is_dir() and any(agent_home.iterdir()):
+        problems.append("cache/security-scan/agent-home is not empty; the trigger keeps it empty")
     for workspace in sorted({mineru_home, mineru_home.resolve()}):
         memory = agent_memory_folder(workspace, user_home)
         if memory.exists() or memory.is_symlink():
             problems.append("an auto-memory folder exists for the agent's working folder: %s" % memory)
-    project_settings = mineru_home / ".claude" / "settings.json"
-    if project_settings.exists():
-        try:
-            document = json.loads(project_settings.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            problems.append(".claude/settings.json is unreadable")
-            document = {}
-        present = [key for key in FORBIDDEN_PROJECT_SETTINGS_KEYS if isinstance(document, dict) and key in document]
-        if present:
-            problems.append(".claude/settings.json sets %s, which would apply to the restricted agent" % ", ".join(present))
+    settings_folders = [mineru_home / ".claude", agent_home / ".claude"]
+    git_root = enclosing_git_root(agent_home)
+    if git_root is not None:
+        settings_folders.append(git_root / ".claude")
+    checked = set()
+    for folder in settings_folders:
+        for name in PROJECT_SETTINGS_FILE_NAMES:
+            settings_path = folder / name
+            if settings_path in checked:
+                continue
+            checked.add(settings_path)
+            problem = settings_file_problem(settings_path)
+            if problem:
+                problems.append(problem)
     for name in (REVIEWER_AGENT, RESEARCHER_AGENT):
         if not (mineru_home / ".claude" / "agents" / (name + ".md")).is_file():
             problems.append("agent definition .claude/agents/%s.md is missing" % name)
