@@ -4,7 +4,7 @@
 #
 # 1. Mechanical scan (scripts/security_scan, plain Python, read-only on the machine):
 #    snapshot + diff against the approved baseline -> cache/security-scan/raw/.
-#    Capped at CC_JOB_STEP_TIMEOUT_SECONDS; output goes to logs/security-scan/mechanical-<date>.log.
+#    Capped at SECURITY_SCAN_STEP_TIMEOUT_SECONDS; output goes to logs/security-scan/mechanical-<date>.log.
 # 2. Review agent (recurring/security-scan.md): explains findings, grows the FAQ and watch
 #    list, writes briefs_security/, and decides whether to ping Telegram.
 #
@@ -19,6 +19,9 @@ set -uo pipefail
 
 JOB_NAME="security-scan"
 JOB_MODEL="claude-opus-5-5"
+# Ceiling for the mechanical scan; its own total budget (security_scan/config.py,
+# SCAN_TOTAL_BUDGET_SECONDS + SCAN_REPORT_RESERVE_SECONDS) stays below this.
+SECURITY_SCAN_STEP_TIMEOUT_SECONDS=600
 
 paused_until_guard "$JOB_NAME"
 cd "$WORKSPACE"
@@ -30,7 +33,7 @@ mkdir -p "$MECHANICAL_LOG_DIR"
 scan_rc=0
 {
   echo "[$(_timestamp)] mechanical scan starting"
-  run_with_timeout "$CC_JOB_STEP_TIMEOUT_SECONDS" "$JOB_NAME" -- \
+  run_with_timeout "$SECURITY_SCAN_STEP_TIMEOUT_SECONDS" "$JOB_NAME" -- \
     env PYTHONPATH="$WORKSPACE/scripts" /usr/bin/python3 -m security_scan scan || scan_rc=$?
   echo "[$(_timestamp)] scanner exit code: $scan_rc"
 } >>"$MECHANICAL_LOG" 2>&1

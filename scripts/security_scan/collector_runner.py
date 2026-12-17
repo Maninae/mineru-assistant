@@ -49,8 +49,28 @@ def run_with_thread_deadline(work: Callable[[], Any], deadline_seconds: float) -
     return outcome.get("value"), "", elapsed
 
 
-def run_collector(name: str, collect: Callable[[], CollectorResult], deadline_seconds: float) -> CollectorResult:
-    """Run one collector; a hang or crash yields an incomplete result carrying the error."""
+class ScanBudget:
+    """Wall-clock budget shared by every step of one scan (reserve kept for writing the report)."""
+
+    def __init__(self, total_seconds: float, reserve_seconds: float) -> None:
+        self.ends_at = time.monotonic() + total_seconds - reserve_seconds
+
+    def allowance(self, requested_seconds: float) -> float:
+        """The step's deadline cut to what is left (0 when the budget is spent)."""
+        return max(0.0, min(requested_seconds, self.ends_at - time.monotonic()))
+
+
+SKIPPED_FOR_BUDGET = "skipped: scan time budget exhausted"
+
+
+def run_collector(name: str, collect: Callable[[], CollectorResult], deadline_seconds: float,
+                  budget: Optional[ScanBudget] = None) -> CollectorResult:
+    """Run one collector; a hang, crash, or exhausted budget yields an incomplete result carrying the error."""
+    if budget is not None:
+        deadline_seconds = budget.allowance(deadline_seconds)
+        if deadline_seconds <= 0:
+            logger.warning("collector %s %s", name, SKIPPED_FOR_BUDGET)
+            return CollectorResult(complete=False, errors=[SKIPPED_FOR_BUDGET])
     value, error, elapsed = run_with_thread_deadline(collect, deadline_seconds)
     if error or not isinstance(value, CollectorResult):
         reason = error or "returned %s instead of a CollectorResult" % type(value).__name__

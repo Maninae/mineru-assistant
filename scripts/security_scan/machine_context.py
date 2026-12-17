@@ -10,7 +10,7 @@ indicators) can read earlier ones' items without re-running commands.
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from security_scan.bounded_io import display_path
 from security_scan.model import CollectorResult
@@ -38,6 +38,7 @@ class MachineContext:
     signatures: CodeSignatureCache = field(default_factory=CodeSignatureCache)
     results: Dict[str, CollectorResult] = field(default_factory=dict)
     setup_errors: Dict[str, str] = field(default_factory=dict)
+    budget: Optional[Any] = None  # collector_runner.ScanBudget for this scan (set by the pipeline)
 
     def executable_of(self, pid: Optional[int], fallback_name: str) -> str:
         """Executable path for a pid, or "name:<fallback>" when ps no longer has it."""

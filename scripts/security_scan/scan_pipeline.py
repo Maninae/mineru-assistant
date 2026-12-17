@@ -27,7 +27,7 @@ from security_scan.baseline_integrity import (
     unusable_baseline_finding,
 )
 from security_scan.baseline_store import create_baseline
-from security_scan.collector_runner import run_collector, run_with_thread_deadline
+from security_scan.collector_runner import SKIPPED_FOR_BUDGET, ScanBudget, run_collector, run_with_thread_deadline
 from security_scan.collectors import known_bad_indicators
 from security_scan.config import (
     PROJECT_TREE_DEADLINE_SECONDS,
@@ -35,6 +35,8 @@ from security_scan.config import (
     RAW_NAME_PREFIX,
     RETAINED_RAW_REPORT_COUNT,
     RETAINED_SNAPSHOT_COUNT,
+    SCAN_REPORT_RESERVE_SECONDS,
+    SCAN_TOTAL_BUDGET_SECONDS,
     SCHEMA_VERSION,
     SNAPSHOT_NAME_PREFIX,
 )
@@ -83,7 +85,11 @@ def build_context(context: MachineContext, max_depth: int) -> Dict[str, float]:
         ("project_tree", lambda: walk_project_roots(context.project_roots, max_depth), PROJECT_TREE_DEADLINE_SECONDS),
     )
     for name, work, deadline in steps:
-        value, error, seconds = run_with_thread_deadline(work, deadline)
+        allowance = context.budget.allowance(deadline) if context.budget is not None else deadline
+        if allowance <= 0:
+            context.setup_errors[name] = SKIPPED_FOR_BUDGET
+            continue
+        value, error, seconds = run_with_thread_deadline(work, allowance)
         timings[name] = round(seconds, 2)
         if error:
             context.setup_errors[name] = error
@@ -108,7 +114,7 @@ def run_all_collectors(context: MachineContext, paths: WorkspacePaths) -> None:
     plan.append((collectors.INDICATORS_COLLECTOR_NAME, known_bad_indicators.make_collector(paths.indicators_file),
                  collectors.deadline_for(collectors.INDICATORS_COLLECTOR_NAME)))
     for name, collect, deadline in plan:
-        context.results[name] = run_collector(name, lambda collect=collect: collect(context), deadline)
+        context.results[name] = run_collector(name, lambda collect=collect: collect(context), deadline, context.budget)
 
 
 def build_snapshot(context: MachineContext, setup_timings: Dict[str, float]) -> Dict[str, Any]:
@@ -128,7 +134,8 @@ def build_snapshot(context: MachineContext, setup_timings: Dict[str, float]) -> 
 
 
 def collect_snapshot(paths: WorkspacePaths, context: MachineContext, max_depth: int) -> Dict[str, Any]:
-    """Run the shared context and every collector, write today's snapshot, and return it."""
+    """Run the shared context and every collector under one time budget, write today's snapshot, return it."""
+    context.budget = ScanBudget(SCAN_TOTAL_BUDGET_SECONDS, SCAN_REPORT_RESERVE_SECONDS)
     setup_timings = build_context(context, max_depth)
     run_all_collectors(context, paths)
     snapshot = build_snapshot(context, setup_timings)

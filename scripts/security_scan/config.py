@@ -62,6 +62,11 @@ COLLECTOR_DEADLINE_OVERRIDES_SECONDS = {
     "agent_configuration": 90,
 }  # type: Dict[str, int]
 PROJECT_TREE_DEADLINE_SECONDS = 90
+# Whole-scan budget: every step's deadline is cut to what is left of it, and steps that
+# get nothing are skipped as collector errors, so a partial report is always written.
+# Budget + reserve must stay below the trigger's SECURITY_SCAN_STEP_TIMEOUT_SECONDS (600).
+SCAN_TOTAL_BUDGET_SECONDS = 480
+SCAN_REPORT_RESERVE_SECONDS = 30
 EXPOSURE_CONNECT_TIMEOUT_SECONDS = 0.5
 
 # Bounds on what the scan reads.
