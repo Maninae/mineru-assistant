@@ -92,12 +92,13 @@ deliver_attention_line() {
 
 # The EXIT trap goes in BEFORE research, so a kill at any later point still sends the line above.
 # finish_agent_step is defined further down; until then there is no agent step to finish.
+# The line goes out FIRST: launchd SIGKILLs 20 s after SIGTERM, and the guard step can take longer.
 on_trigger_exit() {
   local exit_code=$?
+  deliver_attention_line
   if declare -F finish_agent_step >/dev/null; then
     finish_agent_step
   fi
-  deliver_attention_line
   if [ "$exit_code" -eq 0 ] && [ "$DELIVERY_FAILED" -ne 0 ]; then
     exit_code=$DELIVERY_FAILED_EXIT
   fi
