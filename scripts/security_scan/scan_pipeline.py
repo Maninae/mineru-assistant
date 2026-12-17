@@ -17,11 +17,12 @@ The machine is only read; the only writes are under the workspace paths.
 import logging
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from security_scan import collectors
 from security_scan.baseline_integrity import (
     append_approvals_log,
+    integrity_finding,
     integrity_findings,
     structure_problem,
     unusable_baseline_finding,
@@ -174,6 +175,20 @@ def earlier_snapshot_count(paths: WorkspacePaths) -> int:
     return len(list(paths.snapshot_dir.glob(SNAPSHOT_NAME_PREFIX + "*.json"))) if paths.snapshot_dir.is_dir() else 0
 
 
+def future_dated_findings(paths: WorkspacePaths, today: str) -> List[Dict[str, Any]]:
+    """A critical finding per snapshot or raw report dated after today (planted to look current)."""
+    findings = []  # type: List[Dict[str, Any]]
+    for directory, prefix in ((paths.snapshot_dir, SNAPSHOT_NAME_PREFIX), (paths.raw_dir, RAW_NAME_PREFIX)):
+        for path in sorted(directory.glob(prefix + "*")) if directory.is_dir() else []:
+            date_text = path.name[len(prefix):len(prefix) + 10]
+            if date_text > today:
+                findings.append(integrity_finding(
+                    "future_dated_scan_file|%s" % path.name,
+                    "A scan file is dated in the future (%s); it is never read as current" % date_text,
+                    {"file": path.name}))
+    return findings
+
+
 def write_raw_report(paths: WorkspacePaths, report: Dict[str, Any]) -> None:
     """Raw JSON (source of truth) and its Markdown view."""
     write_json_atomically(paths.raw_path(report["date"], "json"), report)
@@ -195,7 +210,8 @@ def run_scan(paths: WorkspacePaths, context: MachineContext, max_depth: int) -> 
         write_raw_report(paths, report)
         return report, EXIT_NO_BASELINE
     snapshot = collect_snapshot(paths, context, max_depth)
-    findings = integrity_findings(baseline, paths.baseline_file, paths.approvals_log) + compute_findings(baseline, snapshot)
+    findings = (integrity_findings(baseline, paths.baseline_file, paths.approvals_log)
+                + future_dated_findings(paths, context.today) + compute_findings(baseline, snapshot))
     try:
         first_seen = read_json(paths.first_seen_file) if paths.first_seen_file.exists() else {}
     except (OSError, ValueError):

@@ -27,13 +27,12 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import List
 
 from security_scan.baseline_store import approve_findings
 from security_scan.config import (
     DEFAULT_PROJECT_WALK_MAX_DEPTH,
     MINERU_HOME,
-    SNAPSHOT_NAME_PREFIX,
     load_private_config,
     resolve_project_roots,
 )
@@ -61,14 +60,6 @@ RETAINED_GUARD_RUN_COUNT = 30
 def today_text() -> str:
     """Local date as YYYY-MM-DD (the workspace convention is local time)."""
     return dt.date.today().isoformat()
-
-
-def newest_snapshot(paths: WorkspacePaths) -> Optional[Path]:
-    """Path of the newest dated snapshot, or None."""
-    if not paths.snapshot_dir.is_dir():
-        return None
-    candidates = sorted(path for path in paths.snapshot_dir.glob(SNAPSHOT_NAME_PREFIX + "*.json"))
-    return candidates[-1] if candidates else None
 
 
 def machine_context_for(paths: WorkspacePaths):
@@ -113,13 +104,25 @@ def command_init(paths: WorkspacePaths, force_reinit: bool, note: str) -> int:
 
 
 def load_state_for_review(paths: WorkspacePaths):
-    """(baseline, snapshot) or raise FileNotFoundError with a readable message."""
+    """(baseline, TODAY's snapshot) or FileNotFoundError.
+
+    Only the snapshot named for today counts, and only when today's raw report shows a
+    completed comparison: a file that merely sorts last (a planted or future-dated one)
+    is never read as the current state.
+    """
     if not paths.baseline_file.exists():
         raise FileNotFoundError("no baseline yet at %s; run `init` first" % paths.baseline_file)
-    snapshot_path = newest_snapshot(paths)
-    if snapshot_path is None:
-        raise FileNotFoundError("no snapshot under %s; run `scan` first" % paths.snapshot_dir)
-    return read_json(paths.baseline_file), read_json(snapshot_path)
+    today = today_text()
+    snapshot_path, report_path = paths.snapshot_path(today), paths.raw_path(today, "json")
+    if not snapshot_path.exists() or not report_path.exists():
+        raise FileNotFoundError("no completed scan today (%s); run `scan` first" % today)
+    report = read_json(report_path)
+    if report.get("date") != today or report.get("baseline_state") != "compared":
+        raise FileNotFoundError("today's scan did not complete a comparison; run `scan` first")
+    snapshot = read_json(snapshot_path)
+    if snapshot.get("date") != today:
+        raise FileNotFoundError("today's snapshot file is not dated today")
+    return read_json(paths.baseline_file), snapshot
 
 
 def command_pending(paths: WorkspacePaths) -> int:
