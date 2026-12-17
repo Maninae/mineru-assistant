@@ -46,6 +46,9 @@ cd "$WORKSPACE"
 for name in baseline.json approvals.log; do
   [ -f "$WORKSPACE/security/$name" ] && chmod u+w "$WORKSPACE/security/$name"
 done
+# first-seen.json decides what counts as new; it is guarded like the baseline during the agent step.
+FIRST_SEEN_FILE="$WORKSPACE/cache/$JOB_NAME/first-seen.json"
+[ -f "$FIRST_SEEN_FILE" ] && chmod u+w "$FIRST_SEEN_FILE"
 
 MECHANICAL_LOG_DIR="$WORKSPACE/logs/$JOB_NAME"
 MECHANICAL_LOG="$MECHANICAL_LOG_DIR/mechanical-$(_today).log"
@@ -154,7 +157,18 @@ restore_guarded_modes() {
     [ -e "$SECURITY_DIR/$name" ] && chmod "$mode" "$SECURITY_DIR/$name"
   done
   SAVED_MODES=""
+  if [ -n "$FIRST_SEEN_MODE" ] && [ -e "$FIRST_SEEN_FILE" ]; then
+    chmod "$FIRST_SEEN_MODE" "$FIRST_SEEN_FILE"
+  fi
+  FIRST_SEEN_MODE=""
 }
+FIRST_SEEN_MODE=""
+FIRST_SEEN_SHA="$(file_sha "$FIRST_SEEN_FILE")"
+if [ -f "$FIRST_SEEN_FILE" ]; then
+  cp -p "$FIRST_SEEN_FILE" "$GUARD_DIR/first-seen.json"
+  FIRST_SEEN_MODE="$(stat -f '%Lp' "$FIRST_SEEN_FILE")"
+  chmod 0444 "$FIRST_SEEN_FILE"
+fi
 for name in $READ_ONLY_DURING_AGENT; do
   if [ -f "$SECURITY_DIR/$name" ]; then
     SAVED_MODES="$SAVED_MODES $name:$(stat -f '%Lp' "$SECURITY_DIR/$name")"
@@ -171,7 +185,7 @@ fingerprint_code_and_config() {
   for item in scripts/security_scan scripts/health_watchdog scripts/security-scan-tool.sh \
               scripts/trigger-security-scan-claude-code.sh scripts/cc-job-lib.sh recurring/security-scan.md \
               .claude/agents .claude/settings.json .claude/settings.local.json config/security-scan.json \
-              cache/security-scan/agent-home; do
+              cache/security-scan/agent-home cache/security-scan/first-seen.json; do
     if [ -e "$WORKSPACE/$item" ]; then
       /usr/bin/find -L "$WORKSPACE/$item" -type f ! -name '*.pyc' ! -path '*/__pycache__/*' -print0 2>/dev/null \
         | sort -z | xargs -0 /usr/bin/shasum -a 256 2>/dev/null | sed "s#$WORKSPACE/##"
@@ -216,6 +230,11 @@ finish_agent_step() {
         cp -p "$GUARD_DIR/$name" "$SECURITY_DIR/$name"
       fi
     done
+    if [ "$FIRST_SEEN_SHA" != "absent" ] && [ "$(file_sha "$FIRST_SEEN_FILE")" != "$FIRST_SEEN_SHA" ] \
+       && [ "$(file_sha "$GUARD_DIR/first-seen.json")" = "$FIRST_SEEN_SHA" ]; then
+      chmod u+w "$FIRST_SEEN_FILE" 2>/dev/null
+      cp -p "$GUARD_DIR/first-seen.json" "$FIRST_SEEN_FILE"
+    fi
     # A pause file that appeared during the agent step would silently skip the next run: set it aside.
     if [ "$PAUSE_EXISTED_BEFORE" -eq 0 ] && [ -e "$PAUSE_FILE" ]; then
       mv "$PAUSE_FILE" "$GUARD_DIR/pause-file-created-during-agent-step.until"

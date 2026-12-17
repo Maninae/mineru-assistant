@@ -55,6 +55,7 @@ claude --agent security-scan-reviewer --setting-sources project --tools Read,Edi
 | `security/SECURITY-FAQ.md` | Seeded by `init`; the agent appends under "Threats to watch for" and "Proposed by the agent (unconfirmed)" | **Allowlist**: the agent may edit it. **Guard**: a removed line restores the file. Which section an appended line goes in is enforced by **instruction only**. Owner notes are not stored here: each report renders "Owner-approved items and notes" from `approvals.log`. |
 | `briefs_security/security-scan-<today>.md`, `cache/security-scan/telegram/security-scan-telegram-<today>.md` | The agent | **Allowlist** (today's names only). Telegram text is sanitized and capped by the trigger and sent only when the guard and fingerprint pass. |
 | `scripts/`, `recurring/security-scan.md`, `.claude/agents/`, `.claude/settings.json`, `.claude/settings.local.json`, `config/security-scan.json`, `cache/paused-jobs/`, `cache/security-scan/agent-home/` (kept empty) | The owner / installer | **Allowlist** (no Edit or Write for the agent). **Fingerprint**: the trigger hashes them in memory with shell tools before and after the agent step; any change is a critical alert. Trust files are restored by the shell, and a pause file created during the step is set aside. |
+| `cache/security-scan/first-seen.json` | `scan` only (history of when each finding was first seen in its current state; it decides "new" vs standing) | **Allowlist** (no Edit for the agent). **Guard**: 0444 during the agent step, in the in-memory fingerprint, restored from a hash-matched backup when changed (critical alert), mode put back afterwards. |
 | `cache/security-scan/` | Scanner (snapshots and raw reports, newest 30 dates; first-seen), trigger (guard backups, newest 30 runs; `research/<date>.md` from the research call's sanitized stdout), agent (Telegram text only) | **Allowlist** for the agent. Old files go to the Trash via `trash`. A future-dated snapshot or raw file is critical and never read as current. |
 
 Guard limits, stated plainly:
@@ -63,7 +64,9 @@ Guard limits, stated plainly:
 - It runs from the trigger's `EXIT` trap, so a SIGTERM or timeout kill still verifies and restores.
 - Every run starts by making the trust files writable again.
 
-**Residual risk.** A process running as the owner, outside the agent step, that rewrites the baseline AND appends a correctly chained log line is not detected. The chain proves the log was not edited in place, not who appended to it.
+**Residual risk.** Same-user processes acting between scans, outside the agent step, are not stopped:
+- One that rewrites the baseline AND appends a correctly chained log line is not detected. The chain proves the log was not edited in place, not who appended to it.
+- One that edits `first-seen.json` (for example back-dating an `id|digest` entry) can turn a new high finding into a standing one, which silences it in the trigger's weekday line. The item still appears in the raw report, the agent's brief, and the Sunday status line, and a critical finding is counted every day regardless.
 
 `security/` is a private user-data dir: the installer links it into the profile (`DEFAULT_USER_DATA_DIRS`), never into the engine. The agent definitions in `engine/claude-agents/` are linked into `<workspace>/.claude/agents/` by the install (`plan_engine_claude_agents`).
 
