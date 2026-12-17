@@ -25,12 +25,15 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from security_scan.engine_env_check import ENGINE_RENDERED_ENV_KEYS, engine_env_problems  # noqa: F401
+
 REVIEWER_AGENT = "security-scan-reviewer"
 SESSION_TOOLS = "Read,Edit,Write,Bash"
 # Not in the session's tools at all; denied as well in case a future CLI adds them back implicitly.
 DENIED_TOOLS = ("Agent", "WebSearch", "WebFetch")
-FORBIDDEN_PROJECT_SETTINGS_KEYS = ("permissions", "hooks", "env", "apiKeyHelper", "statusLine", "enabledPlugins",
-                                  "mcpServers")
+FORBIDDEN_PROJECT_SETTINGS_KEYS = ("permissions", "hooks", "apiKeyHelper", "statusLine", "enabledPlugins", "mcpServers")
+# `env` is allowed only as the installer's own block (engine_env_check.py); anything else in it refuses.
+ENV_SETTINGS_KEY = "env"
 WRAPPER_RELATIVE_PATH = "scripts/security-scan-tool.sh"
 AGENT_HOME_RELATIVE_PATH = "cache/security-scan/agent-home"
 INSTRUCTION_FILE_NAMES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude/CLAUDE.md", ".claude/AGENTS.md",
@@ -117,17 +120,21 @@ def enclosing_git_root(folder: Path) -> Optional[Path]:
     return None
 
 
-def settings_file_problem(settings_path: Path) -> str:
-    """Why a project settings file would widen the agent's permissions ("" when it would not)."""
+def settings_file_problem(settings_path: Path, mineru_home: Path) -> str:
+    """Why a project settings file would widen the agent's permissions or environment ("" when it would not)."""
     if not settings_path.exists():
         return ""
     try:
         document = json.loads(settings_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return "%s is unreadable" % settings_path
-    present = [key for key in FORBIDDEN_PROJECT_SETTINGS_KEYS if isinstance(document, dict) and key in document]
-    if present:
-        return "%s sets %s, which would apply to the restricted agent" % (settings_path, ", ".join(present))
+    if not isinstance(document, dict):
+        return "%s is not a JSON object" % settings_path
+    reasons = ["sets %s" % key for key in FORBIDDEN_PROJECT_SETTINGS_KEYS if key in document]
+    if ENV_SETTINGS_KEY in document:
+        reasons.extend(engine_env_problems(document[ENV_SETTINGS_KEY], mineru_home))
+    if reasons:
+        return "%s: %s; this would apply to the restricted agent" % (settings_path, "; ".join(reasons))
     return ""
 
 
@@ -155,7 +162,7 @@ def environment_problems(mineru_home: Path) -> List[str]:
             if settings_path in checked:
                 continue
             checked.add(settings_path)
-            problem = settings_file_problem(settings_path)
+            problem = settings_file_problem(settings_path, mineru_home)
             if problem:
                 problems.append(problem)
     if not (mineru_home / ".claude" / "agents" / (REVIEWER_AGENT + ".md")).is_file():
