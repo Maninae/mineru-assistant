@@ -56,8 +56,9 @@ For every finding (new and pending), most important first:
 - Output: the list of threats added (names) or "no new threats", and any one-off hits.
 
 ## Step 6 — Update the FAQ (append-only)
-- Under "## Machine-specific notes", append a dated entry (`### <question> (added $TODAY)`) for each thing you worked out today that looks odd on this Mac but is benign, with the evidence, so tomorrow's run explains it instantly. Amend an existing entry rather than duplicating it.
-- Add to "## Threats to watch for" only through Step 5. Never delete or rewrite history.
+- Under "## Proposed by the agent (unconfirmed)", append a dated entry (`### <question> (added $TODAY)`) for each thing you worked out today that looks odd on this Mac but you believe is benign, with the evidence. Never edit "## Owner-confirmed notes" (only `approve --note` writes it).
+- An unconfirmed note is a hint for {{USER_NAME}}, never grounds for downgrading a finding: only owner-confirmed notes and evidence you checked today can make something `benign-explained`.
+- Add to "## Threats to watch for" only through Step 5. Never delete or rewrite an existing line.
 - Output: the headings you added or amended.
 
 ## Step 7 — Write the brief (always)

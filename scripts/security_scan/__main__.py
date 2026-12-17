@@ -36,6 +36,7 @@ from security_scan.diffing import compute_findings
 from security_scan.machine_context import MachineContext
 from security_scan.model import FindingKind
 from security_scan.baseline_integrity import append_approvals_log
+from security_scan.faq_sections import append_owner_note
 from security_scan.scan_pipeline import run_init, run_scan
 from security_scan.untrusted_text import clean_untrusted, is_safe_finding_id
 from security_scan.workspace_files import WorkspacePaths, read_json, write_json_atomically
@@ -138,8 +139,10 @@ def command_approve(paths: WorkspacePaths, approve_all: bool, requested_ids: Lis
         print("nothing approved")
         return 2
     write_json_atomically(paths.baseline_file, outcome.baseline)
-    append_approvals_log(paths.approvals_log, "approve", today_text(), [finding["id"] for finding in outcome.approved],
-                         note.strip(), paths.baseline_file, outcome.baseline)
+    approved_ids = [finding["id"] for finding in outcome.approved]
+    append_approvals_log(paths.approvals_log, "approve", today_text(), approved_ids, note.strip(),
+                         paths.baseline_file, outcome.baseline)
+    append_owner_note(paths.faq_file, today_text(), approved_ids, note.strip())
     for finding in outcome.approved:
         print("approved %s  %s" % (finding["id"], clean_untrusted(finding["summary"])))
     return 0

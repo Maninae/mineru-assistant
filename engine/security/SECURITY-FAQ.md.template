@@ -86,8 +86,12 @@ The daily `security-scan` job reads this file before it judges a finding. It gro
 ### Who may change which file?
 - `security/baseline.json`: only `python3 -m security_scan approve`, run by the owner (or by the agent in an interactive session when the owner explicitly says so).
 - `security/indicators.json`: the agent may ADD entries (with a source URL and date); nobody removes or weakens one without the owner.
-- This FAQ: append or amend, never delete.
+- This FAQ: the agent only appends, under "Threats to watch for" and "Proposed by the agent (unconfirmed)". "Owner-confirmed notes" is written only by `approve --note`. A post-run guard restores the file if a line was removed or the confirmed section changed.
 
-## Machine-specific notes
+## Owner-confirmed notes
 
-(The review agent appends dated notes here about things on THIS Mac that look odd but have been explained.)
+(Written only by `security_scan approve --note`: each line is the owner's own reason for approving a change on THIS Mac. The review agent never edits this section.)
+
+## Proposed by the agent (unconfirmed)
+
+(The review agent appends dated notes here about things on THIS Mac that look odd and that it believes are benign. An unconfirmed note is a hint for the owner, never grounds for downgrading a finding; it becomes trusted only when the owner approves the change with a note.)
