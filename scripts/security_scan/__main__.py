@@ -228,13 +228,13 @@ def command_verify_agent_writes(paths: WorkspacePaths, backup: str, expectations
 
 def command_agent_setup(paths: WorkspacePaths, settings_out: str, args_out: str) -> int:
     """Write today's agent --settings JSON and CLI-args file; non-zero (and nothing written) if unsafe to start."""
-    problems = environment_problems(paths.mineru_home)
+    problems = environment_problems(paths.mineru_home, Path.home())
     if problems:
         for problem in problems:
             print("agent not started: %s" % clean_untrusted(problem), file=sys.stderr)
         return 1
     settings_path = Path(settings_out)
-    write_json_atomically(settings_path, agent_settings(paths.mineru_home, today_text()))
+    write_json_atomically(settings_path, agent_settings(paths.mineru_home, today_text(), Path.home()))
     Path(args_out).write_text("\n".join(agent_cli_arguments(settings_path)) + "\n", encoding="utf-8")
     return 0
 

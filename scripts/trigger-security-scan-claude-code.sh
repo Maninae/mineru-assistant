@@ -193,7 +193,7 @@ mkdir -p "$AGENT_HOME"
 if scan_python agent-setup --settings-out "$GUARD_DIR/agent-settings.json" --args-out "$GUARD_DIR/cc-args.txt" \
      >>"$MECHANICAL_LOG" 2>&1; then
   AGENT_STEP_STARTED=1
-  CC_JOB_ARGS_FILE="$GUARD_DIR/cc-args.txt" CC_JOB_WORKDIR="$AGENT_HOME" \
+  CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CC_JOB_ARGS_FILE="$GUARD_DIR/cc-args.txt" CC_JOB_WORKDIR="$AGENT_HOME" \
     run_cc_job "$JOB_NAME" "$JOB_MODEL" "$WORKSPACE/recurring/security-scan.md" \
     "briefs_security/security-scan-*.md" || cc_rc=$?
   # run_with_timeout resets the signal traps when it returns; put ours back.

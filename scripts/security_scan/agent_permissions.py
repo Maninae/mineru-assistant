@@ -15,10 +15,14 @@ Allowed:
   - WebSearch/WebFetch: present in the session for the researcher; the reviewer's own
     tool list (its agent definition) does not include them
 Hooks are disabled and the built-in agent types are denied explicitly.
+Auto memory is off (`autoMemoryEnabled: false`, plus CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 from the
+trigger) and the user's ~/.claude/ is denied: Claude Code otherwise auto-allows writes to the
+memory folder even in dontAsk mode, which would let one run leave instructions for the next.
 Absolute paths use the `//` prefix (Claude Code permission syntax).
 """
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -28,6 +32,20 @@ SESSION_TOOLS = "Read,Edit,Write,Bash,Agent,WebSearch,WebFetch"
 DENIED_AGENT_TYPES = ("general-purpose", "Explore", "Plan", "statusline-setup", "claude", "web-fetch", REVIEWER_AGENT)
 FORBIDDEN_PROJECT_SETTINGS_KEYS = ("permissions", "hooks", "apiKeyHelper", "statusLine", "enabledPlugins", "mcpServers")
 WRAPPER_RELATIVE_PATH = "scripts/security-scan-tool.sh"
+AGENT_HOME_RELATIVE_PATH = "cache/security-scan/agent-home"
+# Claude Code names a project's folder under ~/.claude/projects/ by replacing these characters with '-'.
+PROJECT_SLUG_REPLACED = re.compile(r"[^A-Za-z0-9]")
+
+
+def agent_home_path(mineru_home: Path) -> Path:
+    """The empty folder the agent runs from (its primary working directory)."""
+    return mineru_home / AGENT_HOME_RELATIVE_PATH
+
+
+def agent_memory_folder(mineru_home: Path, user_home: Path) -> Path:
+    """Where Claude Code would keep auto memory for a session started in the agent's folder."""
+    slug = PROJECT_SLUG_REPLACED.sub("-", str(agent_home_path(mineru_home)))
+    return user_home / ".claude" / "projects" / slug / "memory"
 
 
 def absolute_rule_path(path: Path) -> str:
@@ -35,9 +53,10 @@ def absolute_rule_path(path: Path) -> str:
     return "/" + str(path)
 
 
-def agent_settings(mineru_home: Path, today: str) -> Dict[str, Any]:
+def agent_settings(mineru_home: Path, today: str, user_home: Path) -> Dict[str, Any]:
     """The --settings JSON for today's agent run."""
     home = absolute_rule_path(mineru_home)
+    user_claude = absolute_rule_path(user_home / ".claude")
     wrapper = str(mineru_home / WRAPPER_RELATIVE_PATH)
     allow = [
         "Read(%s/security/**)" % home,
@@ -61,8 +80,11 @@ def agent_settings(mineru_home: Path, today: str) -> Dict[str, Any]:
         "Edit(%s/security/approvals.log)" % home,
         "Edit(%s/scripts/**)" % home,
         "Edit(%s/.claude/**)" % home,
+        "Edit(%s/**)" % user_claude,
+        "Read(%s/**)" % user_claude,
     ]
-    return {"permissions": {"defaultMode": "dontAsk", "allow": allow, "deny": deny}, "disableAllHooks": True}
+    return {"permissions": {"defaultMode": "dontAsk", "allow": allow, "deny": deny}, "disableAllHooks": True,
+            "autoMemoryEnabled": False}
 
 
 def agent_cli_arguments(settings_path: Path) -> List[str]:
@@ -72,9 +94,14 @@ def agent_cli_arguments(settings_path: Path) -> List[str]:
             "--strict-mcp-config", "--no-session-persistence"]
 
 
-def environment_problems(mineru_home: Path) -> List[str]:
-    """Reasons not to start the agent: project settings that could widen permissions, missing definitions."""
+def environment_problems(mineru_home: Path, user_home: Path) -> List[str]:
+    """Reasons not to start the agent: project settings that could widen permissions, missing definitions,
+    or an auto-memory folder for its working folder (something a run could have left for the next)."""
     problems = []  # type: List[str]
+    for workspace in sorted({mineru_home, mineru_home.resolve()}):
+        memory = agent_memory_folder(workspace, user_home)
+        if memory.exists() or memory.is_symlink():
+            problems.append("an auto-memory folder exists for the agent's working folder: %s" % memory)
     project_settings = mineru_home / ".claude" / "settings.json"
     if project_settings.exists():
         try:
