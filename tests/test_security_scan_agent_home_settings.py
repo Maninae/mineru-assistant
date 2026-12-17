@@ -35,11 +35,11 @@ def test_claude_md_excludes_cover_every_level_and_the_user_files(tmp_path):
 
 def test_agent_home_must_be_empty(tmp_path):
     workspace = make_workspace(tmp_path)
-    assert environment_problems(workspace, tmp_path) == []
+    assert environment_problems(workspace) == []
     agent_home = agent_home_path(workspace)
     (agent_home / ".claude").mkdir(parents=True)
     (agent_home / ".claude" / "settings.json").write_text(WIDENING)
-    assert any("agent-home" in problem for problem in environment_problems(workspace, tmp_path))
+    assert any("agent-home" in problem for problem in environment_problems(workspace))
 
 
 def test_local_settings_files_are_not_a_reason_to_refuse(tmp_path):
@@ -50,18 +50,18 @@ def test_local_settings_files_are_not_a_reason_to_refuse(tmp_path):
     (tmp_path / ".git").mkdir()
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".claude" / "settings.local.json").write_text(json.dumps({"permissions": {}, "env": {}, "hooks": {}}))
-    assert environment_problems(workspace, tmp_path / "elsewhere") == []
+    assert environment_problems(workspace) == []
 
 
 def test_project_settings_json_at_every_level_refuses_including_env(tmp_path):
     workspace = make_workspace(tmp_path)
     (workspace / ".claude" / "settings.json").write_text(json.dumps({"env": {"X": "1"}}))
-    assert any("env" in problem for problem in environment_problems(workspace, tmp_path))
+    assert any("env" in problem for problem in environment_problems(workspace))
     (workspace / ".claude" / "settings.json").unlink()
     (tmp_path / ".git").mkdir()
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".claude" / "settings.json").write_text(WIDENING)
-    problems = environment_problems(workspace, tmp_path / "elsewhere")
+    problems = environment_problems(workspace)
     assert any(str(tmp_path / ".claude" / "settings.json") in problem for problem in problems)
 
 

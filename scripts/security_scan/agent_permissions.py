@@ -16,12 +16,12 @@ research is a separate, web-only trigger step (research_step.py) whose output th
 Hooks are disabled.
 Auto memory is off (`autoMemoryEnabled: false`, plus CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 from the
 trigger) and the user's ~/.claude/ is denied: Claude Code otherwise auto-allows writes to the
-memory folder even in dontAsk mode, which would let one run leave instructions for the next.
+memory folder even in dontAsk mode, which would let one run leave instructions for the next. Each
+of the setting and the env var disables memory on its own (probed with CLI 2.1.351).
 Absolute paths use the `//` prefix (Claude Code permission syntax).
 """
 
 import json
-import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -40,19 +40,12 @@ INSTRUCTION_FILE_GLOBS = ("**/CLAUDE.md", "**/CLAUDE.local.md", "**/AGENTS.md", 
 # (probed with CLI 2.1.351: a git-root settings.local.json's permissions, env, and hooks did not apply,
 # and its env did apply once `local` was added). settings.local.json stays in the trigger's fingerprint.
 PROJECT_SETTINGS_FILE_NAMES = ("settings.json",)
-# Claude Code names a project's folder under ~/.claude/projects/ by replacing these characters with '-'.
-PROJECT_SLUG_REPLACED = re.compile(r"[^A-Za-z0-9]")
 
 
 def agent_home_path(mineru_home: Path) -> Path:
     """The empty folder the agent runs from (its primary working directory)."""
     return mineru_home / AGENT_HOME_RELATIVE_PATH
 
-
-def agent_memory_folder(mineru_home: Path, user_home: Path) -> Path:
-    """Where Claude Code would keep auto memory for a session started in the agent's folder."""
-    slug = PROJECT_SLUG_REPLACED.sub("-", str(agent_home_path(mineru_home)))
-    return user_home / ".claude" / "projects" / slug / "memory"
 
 
 def absolute_rule_path(path: Path) -> str:
@@ -138,24 +131,19 @@ def settings_file_problem(settings_path: Path) -> str:
     return ""
 
 
-def environment_problems(mineru_home: Path, user_home: Path) -> List[str]:
+def environment_problems(mineru_home: Path) -> List[str]:
     """Reasons not to start the agent.
 
     - agent-home is not empty (anything there is readable without a rule, and a CLAUDE.md or
       .claude/ there would configure the agent);
     - a project settings.json (workspace, agent-home, git root) sets a key that could widen
       permissions or change the agent's environment;
-    - an auto-memory folder exists for the agent's working folder;
     - an agent definition or the wrapper is missing.
     """
     problems = []  # type: List[str]
     agent_home = agent_home_path(mineru_home)
     if agent_home.is_dir() and any(agent_home.iterdir()):
         problems.append("cache/security-scan/agent-home is not empty; the trigger keeps it empty")
-    for workspace in sorted({mineru_home, mineru_home.resolve()}):
-        memory = agent_memory_folder(workspace, user_home)
-        if memory.exists() or memory.is_symlink():
-            problems.append("an auto-memory folder exists for the agent's working folder: %s" % memory)
     settings_folders = [mineru_home / ".claude", agent_home / ".claude"]
     git_root = enclosing_git_root(agent_home)
     if git_root is not None:
