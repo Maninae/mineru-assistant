@@ -86,8 +86,12 @@ The daily `security-scan` job reads this file before it judges a finding. It gro
 ### Who may change which file?
 - `security/baseline.json`: created only by `security_scan init`, changed only by `security_scan approve`, both run by the owner (approve also by the agent in an interactive session when the owner explicitly says so). Both append to `security/approvals.log`.
 - `security/indicators.json`: the agent may ADD entries (with a source URL and date); nobody removes or weakens one without the owner.
-- This FAQ: the agent only appends, under "Threats to watch for" and "Proposed by the agent (unconfirmed)". A post-run guard restores the file if any existing line was removed.
+- This FAQ: the agent only appends, under "Threats to watch for" and "Proposed by the agent (unconfirmed)". "Resolved on this Mac" is written only by the main session on the owner's word. A post-run guard restores the file if any existing line was removed.
 - The owner's own explanations are not stored here: each raw scan report shows "Owner-approved items and notes", rendered from `security/approvals.log`, which only `approve` and `init` write.
+
+## Resolved on this Mac (owner-confirmed in session)
+
+(Written only by the main session, on the owner's word, with the date they said it. The review agent reads this to explain a finding in plain terms and never adds, changes, or removes an entry here. An entry is context only: it is never grounds for downgrading a finding or leaving it out of the brief. A finding goes quiet only when the owner approves it with `security_scan approve`, which shows under "Owner-approved items and notes" in the report. Each entry says whether that has happened.)
 
 ## Proposed by the agent (unconfirmed)
 
