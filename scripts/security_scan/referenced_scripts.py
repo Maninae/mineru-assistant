@@ -22,7 +22,7 @@ from typing import List, Optional
 
 from security_scan.bounded_io import display_path, sha256_of_file
 from security_scan.model import CollectorResult, make_item, make_violation
-from security_scan.removable_volumes import is_on_removable_volume
+from security_scan.removable_volumes import resolved_real_path
 
 INTERPRETER_NAMES = frozenset({
     "bash", "sh", "zsh", "dash", "ksh", "fish", "python", "python3", "node", "deno", "bun",
@@ -62,14 +62,20 @@ def file_arguments(words: List[str]) -> List[str]:
 
 
 def resolve_local_file(word: str, base_dir: Optional[Path]) -> Optional[Path]:
-    """Existing regular file for a word (`~` expanded, relative to base_dir), never on a removable volume."""
+    """Existing regular file for a word (`~` expanded, relative to base_dir, symlinks and `..` resolved
+    component-wise), never on a removable volume."""
     expanded = os.path.expanduser(word)
     if not expanded.startswith("/"):
         if base_dir is None:
             return None
         expanded = os.path.join(str(base_dir), expanded)
-    path = Path(os.path.normpath(expanded))
-    if is_on_removable_volume(path) or not path.is_file():
+    # Resolve component by component (links first, then `..`), as the kernel does: a textual
+    # normpath would turn `link/../x` into the wrong file.
+    resolved = resolved_real_path(expanded)
+    if resolved is None:
+        return None
+    path = Path(resolved)
+    if not path.is_file():
         return None
     return path
 
