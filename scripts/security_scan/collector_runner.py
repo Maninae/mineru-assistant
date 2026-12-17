@@ -15,6 +15,7 @@ import time
 from typing import Any, Callable, Optional, Tuple
 
 from security_scan.model import CollectorResult
+from security_scan.untrusted_text import clean_untrusted
 
 logger = logging.getLogger("security_scan")
 
@@ -53,7 +54,7 @@ def run_collector(name: str, collect: Callable[[], CollectorResult], deadline_se
     value, error, elapsed = run_with_thread_deadline(collect, deadline_seconds)
     if error or not isinstance(value, CollectorResult):
         reason = error or "returned %s instead of a CollectorResult" % type(value).__name__
-        logger.warning("collector %s failed: %s", name, reason)
+        logger.warning("collector %s failed: %s", name, clean_untrusted(reason))
         result = CollectorResult(complete=False, errors=["collector failed: %s" % reason])
     else:
         result = value

@@ -36,6 +36,7 @@ from security_scan.model import SETUP_SECTION_NAME, CollectorResult, FindingKind
 from security_scan.process_inventory import read_process_inventory
 from security_scan.project_tree import walk_project_roots
 from security_scan.report_markdown import render_markdown
+from security_scan.untrusted_text import clean_untrusted
 from security_scan.socket_table import NETSTAT_TCP_ARGV, NETSTAT_UDP_ARGV, parse_netstat_output
 from security_scan.bounded_io import describe_failure, run_command
 from security_scan.workspace_files import (
@@ -74,7 +75,7 @@ def build_context(context: MachineContext, max_depth: int) -> Dict[str, float]:
         timings[name] = round(seconds, 2)
         if error:
             context.setup_errors[name] = error
-            logger.warning("context %s failed: %s", name, error)
+            logger.warning("context %s failed: %s", name, clean_untrusted(error))
         else:
             setattr(context, name, value)
     return timings
@@ -152,6 +153,7 @@ def build_report(snapshot: Dict[str, Any], baseline_state: Dict[str, Any], findi
         row[finding["status"]] = row.get(finding["status"], 0) + 1
     return {
         "date": snapshot["date"], "schema": SCHEMA_VERSION,
+        "baseline_state": "created" if baseline_state["created"] else "compared",
         "baseline_created": baseline_state["created"], "baseline_seeded_collectors": baseline_state["seeded"],
         "baseline_created_on": baseline.get("created"), "approval_count": len(baseline.get("approvals", [])),
         "baseline_item_count": sum(len(section) for section in baseline.get("collectors", {}).values()),
@@ -183,5 +185,5 @@ def run_scan(paths: WorkspacePaths, context: MachineContext, max_depth: int) -> 
     for directory, prefix, keep in ((paths.snapshot_dir, SNAPSHOT_NAME_PREFIX, RETAINED_SNAPSHOT_COUNT),
                                     (paths.raw_dir, RAW_NAME_PREFIX, RETAINED_RAW_REPORT_COUNT)):
         for problem in prune_dated_files(directory, prefix, keep):
-            logger.warning(problem)
+            logger.warning("%s", clean_untrusted(problem))
     return report

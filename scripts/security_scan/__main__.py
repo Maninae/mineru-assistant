@@ -34,6 +34,7 @@ from security_scan.diffing import compute_findings
 from security_scan.machine_context import MachineContext
 from security_scan.model import FindingKind
 from security_scan.scan_pipeline import run_scan
+from security_scan.untrusted_text import clean_untrusted, is_safe_finding_id
 from security_scan.workspace_files import WorkspacePaths, read_json, write_json_atomically
 
 logger = logging.getLogger("security_scan")
@@ -89,7 +90,8 @@ def command_pending(paths: WorkspacePaths) -> int:
                 if finding["kind"] != FindingKind.COLLECTOR_ERROR.value]
     print("Pending vs baseline (snapshot %s): %d" % (snapshot.get("date"), len(findings)))
     for finding in findings:
-        print("%s  %-8s %-15s %s" % (finding["id"], finding["severity_hint"], finding["kind"], finding["summary"]))
+        print("%s  %-8s %-15s %s" % (finding["id"], finding["severity_hint"], finding["kind"],
+                                     clean_untrusted(finding["summary"])))
     return 0
 
 
@@ -98,10 +100,14 @@ def command_approve(paths: WorkspacePaths, approve_all: bool, requested_ids: Lis
     if not note.strip():
         print("approve needs --note explaining why", file=sys.stderr)
         return 2
+    malformed = [requested for requested in requested_ids if not is_safe_finding_id(requested)]
+    if malformed:
+        print("not a finding id: %s" % ", ".join(clean_untrusted(text, 40) for text in malformed), file=sys.stderr)
+        return 2
     baseline, snapshot = load_state_for_review(paths)
     outcome = approve_findings(baseline, snapshot, note.strip(), today_text(), approve_all, requested_ids)
     for unknown in outcome.unknown_ids:
-        print("not pending (unknown or already approved): %s" % unknown, file=sys.stderr)
+        print("not pending (unknown or already approved): %s" % clean_untrusted(unknown, 40), file=sys.stderr)
     for refused in outcome.refused:
         print("collector errors cannot be approved: %s" % refused, file=sys.stderr)
     if not outcome.approved:
@@ -109,7 +115,7 @@ def command_approve(paths: WorkspacePaths, approve_all: bool, requested_ids: Lis
         return 2
     write_json_atomically(paths.baseline_file, outcome.baseline)
     for finding in outcome.approved:
-        print("approved %s  %s" % (finding["id"], finding["summary"]))
+        print("approved %s  %s" % (finding["id"], clean_untrusted(finding["summary"])))
     return 0
 
 
@@ -140,7 +146,7 @@ def main(argv: List[str]) -> int:
             return command_pending(paths)
         return command_approve(paths, arguments.all, arguments.ids, arguments.note)
     except (OSError, ValueError) as run_error:
-        logger.error("%s failed: %s", arguments.command, run_error)
+        logger.error("%s failed: %s", arguments.command, clean_untrusted(run_error))
         return 1
 
 

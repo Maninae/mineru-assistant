@@ -1,6 +1,6 @@
 """Shared data shapes: snapshot items, collector results, findings, and their enums.
 
-Python 3.9 compatible (see config.py). Leaf module: imports nothing from the package.
+Python 3.9 compatible (see config.py). Leaf module: imports only untrusted_text (itself a leaf).
 
 An ITEM is one comparable thing a collector saw, a plain dict:
   - "id":     deterministic identity (no PIDs, no ephemeral ports, no rotating addresses)
@@ -14,6 +14,8 @@ import hashlib
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional
+
+from security_scan.untrusted_text import SAFE_FINDING_ID
 
 
 # Snapshot section holding errors of the shared context (ps, netstat, project walk); never baselined.
@@ -131,8 +133,11 @@ def short_hash(*parts: str) -> str:
 
 
 def finding_id(kind: FindingKind, category: str, subject: str) -> str:
-    """Typable, stable id for a finding: `<kind-initial>-<12 hex>`."""
-    return "%s-%s" % (kind.value[0], short_hash(kind.value, category, subject))
+    """Typable, stable id for a finding: `<kind-initial>-<12 hex>` (only [a-z0-9-], whatever the inputs)."""
+    identifier = "%s-%s" % (kind.value[0], short_hash(kind.value, category, subject))
+    if not SAFE_FINDING_ID.match(identifier):
+        raise ValueError("finding id outside the safe alphabet")
+    return identifier
 
 
 def make_finding(
