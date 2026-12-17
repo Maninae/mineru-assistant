@@ -427,12 +427,12 @@ cc_alert() {
 
 # ----------------------------------------------------------------------------
 # _cc_job_run_in <dir> <command...>: run a command from <dir> (used by run_cc_job when
-# CC_JOB_WORKDIR is set; the caller's own working directory is untouched).
+# CC_JOB_WORKDIR is set; the caller's own working directory is untouched). The subshell keeps
+# the exec from replacing the caller when run_with_timeout runs it in the foreground (timeout 0).
 _cc_job_run_in() {
   local dir="$1"
   shift
-  cd "$dir" || return 1
-  exec "$@"
+  ( cd "$dir" || exit 1; exec "$@" )
 }
 
 # ----------------------------------------------------------------------------

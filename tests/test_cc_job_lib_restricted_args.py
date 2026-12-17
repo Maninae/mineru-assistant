@@ -90,3 +90,24 @@ def test_other_triggers_end_to_end_keep_the_legacy_command_line(tmp_path, name, 
     lines = record.read_text().splitlines()
     assert lines[1:] == ["--permission-mode", "bypassPermissions", "--model", model, "--verbose", "--print",
                          "Read %s and execute the job." % instruction]
+
+
+def test_restricted_run_with_zero_timeout_returns_to_the_caller(tmp_path):
+    # N3: with CC_JOB_TIMEOUT_SECONDS=0 run_with_timeout runs the command in the foreground; the
+    # working-folder helper must not exec over the caller (the trigger's guard runs after it).
+    workdir = tmp_path / "agent-home"
+    workdir.mkdir()
+    args_file = tmp_path / "args.txt"
+    args_file.write_text("--permission-mode\ndontAsk\n")
+    completed, lines = run_lib(
+        tmp_path,
+        'run_cc_job "x-job" "m" "recurring/x.md" || true\necho "CALLER-CONTINUED cwd=$PWD"',
+        extra_env={"CC_JOB_ARGS_FILE": str(args_file), "CC_JOB_WORKDIR": str(workdir), "CC_JOB_TIMEOUT_SECONDS": "0"})
+    assert lines and lines[0] == str(workdir)
+    assert "CALLER-CONTINUED" in completed.stdout + read_logs(tmp_path), completed.stderr
+    assert "cwd=%s" % workdir not in completed.stdout + read_logs(tmp_path)
+
+
+def read_logs(tmp_path):
+    """Everything run_cc_job's setup_logging redirected into logs/x-job/."""
+    return "".join(path.read_text() for path in (tmp_path / "logs").rglob("*") if path.is_file())
