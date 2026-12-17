@@ -26,3 +26,14 @@ def test_silent_second_run_exits_64_alerts_and_sends_no_old_all_clear(tmp_path):
     assert "RAW:" in delivered and "ALL CLEAR" not in delivered
     kept = [path.read_text() for path in workspace.glob("cache/security-scan/guard/run-*/previous-*")]
     assert any("first brief" in text for text in kept) and any("ALL CLEAR" in text for text in kept)
+
+
+def test_agent_text_without_a_brief_is_not_delivered(tmp_path):
+    workspace = make_workspace(tmp_path)
+    text_only = ('mkdir -p "$W/cache/security-scan/telegram"\n'
+                 'echo "ALL CLEAR without a brief" > "$W/cache/security-scan/telegram/security-scan-telegram-$TODAY.md"\n')
+    completed = run_trigger(tmp_path, workspace, text_only)
+    delivered = read_or_empty(tmp_path / "deliveries.txt")
+    assert completed.returncode == 64
+    assert "ALL CLEAR" not in delivered
+    assert "RAW:" in delivered and "needs attention" in delivered

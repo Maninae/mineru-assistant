@@ -282,7 +282,8 @@ finish_agent_step
 deliver_attention_line
 
 # --- delivery: the trigger (never the agent) sends the agent's Telegram text, sanitized and as plain text (no parse mode), only after both checks passed ---
-if [ "$AGENT_STEP_STARTED" -eq 1 ] && [ "$guard_rc" -eq 0 ] && [ "$fingerprint_rc" -eq 0 ] \
+# Only a successful agent step (this run's brief written, cc_rc 0) may speak; the attention line is separate.
+if [ "$AGENT_STEP_STARTED" -eq 1 ] && [ "$cc_rc" -eq 0 ] && [ "$guard_rc" -eq 0 ] && [ "$fingerprint_rc" -eq 0 ] \
    && scan_python telegram-message --out "$GUARD_DIR/telegram-message.md" >>"$MECHANICAL_LOG" 2>&1; then
   # DELIVER_BIN may be a multi-word command.
   # shellcheck disable=SC2086
