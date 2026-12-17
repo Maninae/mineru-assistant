@@ -13,6 +13,7 @@ from typing import List, Tuple
 from security_scan.bounded_io import display_path, read_text_in_process, sha256_of_file
 from security_scan.config import HOME
 from security_scan.machine_context import MachineContext
+from security_scan.removable_volumes import safe_is_dir, safe_is_file
 from security_scan.model import CollectorResult, make_item
 from security_scan.redaction import redact_with_digest
 
@@ -51,7 +52,7 @@ def collect(context: MachineContext) -> CollectorResult:
     result = CollectorResult()
     for name in SHELL_STARTUP_FILE_NAMES:
         path = context.home / name
-        if not path.is_file():
+        if not safe_is_file(path):
             continue
         try:
             digest = sha256_of_file(path)

@@ -10,18 +10,19 @@ The walk is shared so `~/Developer` is traversed once per scan, not once per col
   - Python: virtualenv roots (their site-packages are searched for `.pth` files later)
 
 Gotchas:
-  - Symlinked directories are never followed (a symlink can point at an external
-    volume or a huge tree); depth is capped; heavy dirs (node_modules, venvs, .git,
+  - Symlinks are never followed or even stat'ed (a symlink can point at an external
+    volume or a huge tree; see local_walk); roots on a removable volume are skipped; depth is capped; heavy dirs (node_modules, venvs, .git,
     build output) are pruned but venv roots are still recorded.
   - Agent worktrees (`.claude/worktrees`, `.worktrees`) are pruned: they are
     checkouts of a repo that is already walked, and they appear and vanish daily.
 """
 
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Tuple
 
+from security_scan.local_walk import walk_without_following
+from security_scan.removable_volumes import safe_is_dir
 from security_scan.config import (
     PRUNED_DIRECTORY_NAMES,
     PRUNED_DIRECTORY_PATHS_SUFFIXES,
@@ -96,15 +97,14 @@ def walk_project_roots(roots: List[Path], max_depth: int) -> ProjectTree:
     Returns:
         The populated ProjectTree.
     """
-    tree = ProjectTree(roots=[root for root in roots if root.is_dir()])
+    tree = ProjectTree(roots=[root for root in roots if safe_is_dir(root)])
     for root in tree.roots:
         root_depth = len(root.parts)
 
         def remember_error(walk_error: OSError) -> None:
             tree.errors.append("cannot list %s: %s" % (walk_error.filename, walk_error.strerror))
 
-        for directory_text, subdirectory_names, file_names in os.walk(str(root), onerror=remember_error):
-            directory = Path(directory_text)
+        for directory, subdirectory_names, file_names, _links in walk_without_following(root, remember_error):
             tree.directories_visited += 1
             depth = len(directory.parts) - root_depth
             if ".git" in subdirectory_names and (directory / ".git" / "config").is_file():
@@ -113,8 +113,6 @@ def walk_project_roots(roots: List[Path], max_depth: int) -> ProjectTree:
             kept = []  # type: List[str]
             for name in subdirectory_names:
                 child = directory / name
-                if os.path.islink(str(child)):
-                    continue
                 if name in VENV_DIRECTORY_NAMES:
                     tree.venv_roots.append(child)
                 if name in PRUNED_DIRECTORY_NAMES or is_pruned_path(child.parts):

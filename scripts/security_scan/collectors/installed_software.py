@@ -17,6 +17,9 @@ from typing import Dict, List, Optional
 from security_scan.bounded_io import display_path, read_text_in_process
 from security_scan.config import HOMEBREW_PREFIXES
 from security_scan.machine_context import MachineContext
+from security_scan.local_walk import list_directory, safe_glob
+from security_scan.process_inventory import REMOVABLE_VOLUME_SIGNER
+from security_scan.removable_volumes import lands_on_removable_volume, safe_is_dir
 from security_scan.model import CollectorResult, make_item
 
 CHROMIUM_FAMILY_DATA_DIRS = (
@@ -24,6 +27,15 @@ CHROMIUM_FAMILY_DATA_DIRS = (
     "Microsoft Edge", "Arc/User Data", "Vivaldi",
 )
 EXTENSION_MESSAGE_PREFIX = "__MSG_"
+APPLICATION_DIRECTORIES = (Path("/Applications"),)
+
+
+def directory_names(directory: Path) -> List[str]:
+    """Sorted names of real subdirectories and of symlinks that do not lead onto a removable volume."""
+    if not safe_is_dir(directory):
+        return []
+    subdirectories, _files, links = list_directory(directory)
+    return sorted(subdirectories + [name for name in links if safe_is_dir(directory / name)])
 
 
 def read_plist(path: Path) -> Dict[str, object]:
@@ -38,11 +50,15 @@ def read_plist(path: Path) -> Dict[str, object]:
 
 def collect_applications(context: MachineContext, result: CollectorResult) -> None:
     """Apps in /Applications and ~/Applications (one level, plus one nested folder level)."""
-    for applications_dir in (Path("/Applications"), context.home / "Applications"):
-        if not applications_dir.is_dir():
+    for applications_dir in APPLICATION_DIRECTORIES + (context.home / "Applications",):
+        if not safe_is_dir(applications_dir):
             continue
-        bundles = sorted(applications_dir.glob("*.app")) + sorted(applications_dir.glob("*/*.app"))
-        for bundle in bundles:
+        bundles = [Path(path) for path in safe_glob(str(applications_dir / "*.app")) + safe_glob(str(applications_dir / "*" / "*.app"))]
+        for bundle in sorted(bundles):
+            if lands_on_removable_volume(bundle):
+                result.items.append(make_item("app|%s|removable-volume" % display_path(bundle), "applications",
+                                              facts={"signer": REMOVABLE_VOLUME_SIGNER}))
+                continue
             info = read_plist(bundle / "Contents" / "Info.plist")
             bundle_id = str(info.get("CFBundleIdentifier", "") or bundle.name)
             executable_name = str(info.get("CFBundleExecutable", "") or "")
@@ -57,15 +73,14 @@ def collect_homebrew(result: CollectorResult) -> None:
     """Formulae (Cellar), casks (Caskroom), and taps for each Homebrew prefix present."""
     for prefix in (Path(text) for text in HOMEBREW_PREFIXES):
         for kind, directory in (("formula", prefix / "Cellar"), ("cask", prefix / "Caskroom")):
-            if not directory.is_dir():
+            if not safe_is_dir(directory):
                 continue
-            for package in sorted(directory.iterdir()):
-                if package.is_dir():
-                    versions = sorted(child.name for child in package.iterdir() if not child.name.startswith("."))
-                    result.items.append(make_item("brew-%s|%s" % (kind, package.name), "homebrew",
-                                                  facts={}, info={"versions": versions[-3:]}))
+            for name in directory_names(directory):
+                versions = [version for version in directory_names(directory / name) if not version.startswith(".")]
+                result.items.append(make_item("brew-%s|%s" % (kind, name), "homebrew",
+                                              facts={}, info={"versions": versions[-3:]}))
         taps_root = prefix / "Library" / "Taps"
-        for tap in sorted(taps_root.glob("*/*")) if taps_root.is_dir() else []:
+        for tap in [Path(path) for path in safe_glob(str(taps_root / "*" / "*"))]:
             result.items.append(make_item("brew-tap|%s/%s" % (tap.parent.name, tap.name), "homebrew", facts={}))
 
 
@@ -81,10 +96,12 @@ def collect_global_npm(result: CollectorResult) -> None:
     """Global npm packages (scoped packages included) under each Homebrew prefix's lib/node_modules."""
     for prefix in HOMEBREW_PREFIXES:
         modules = Path(prefix) / "lib" / "node_modules"
-        if not modules.is_dir():
+        if not safe_is_dir(modules):
             continue
-        packages = [path for path in modules.iterdir() if not path.name.startswith("@")]
-        packages += [path for scope in modules.glob("@*") for path in scope.iterdir()]
+        top_level = directory_names(modules)
+        packages = [modules / name for name in top_level if not name.startswith("@")]
+        packages += [modules / scope / name for scope in top_level if scope.startswith("@")
+                     for name in directory_names(modules / scope)]
         for package in sorted(packages):
             name = package.name if package.parent == modules else "%s/%s" % (package.parent.name, package.name)
             result.items.append(make_item("npm-global|%s" % name, "npm", facts={},
@@ -102,12 +119,12 @@ def collect_browser_extensions(context: MachineContext, result: CollectorResult)
     support = context.home / "Library" / "Application Support"
     for browser_dir in CHROMIUM_FAMILY_DATA_DIRS:
         data_dir = support / browser_dir
-        if not data_dir.is_dir():
+        if not safe_is_dir(data_dir):
             continue
-        for extensions_dir in sorted(data_dir.glob("*/Extensions")):
+        for extensions_dir in [Path(path) for path in safe_glob(str(data_dir / "*" / "Extensions"))]:
             profile = extensions_dir.parent.name
-            for extension in sorted(path for path in extensions_dir.iterdir() if path.is_dir()):
-                versions = sorted(path for path in extension.iterdir() if path.is_dir())
+            for extension in [extensions_dir / name for name in directory_names(extensions_dir)]:
+                versions = [extension / name for name in directory_names(extension)]
                 manifest = {}  # type: Dict[str, object]
                 if versions:
                     try:

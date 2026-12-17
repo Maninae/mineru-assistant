@@ -12,6 +12,8 @@ Items (identity never includes a pid):
   - `missing-executable|<executable>`: running but the file is gone (often a Homebrew
     upgrade left the old process running; occasionally malware that deleted itself).
 Rule violation: any executable running from /tmp, /private/var/tmp, ~/Downloads, /Users/Shared.
+A process running from a removable volume is a `review` violation; its file is never
+stat'ed or code-signed (path string only).
 Observational: identity paths collapse version folders, and a process that is not
 running today is not reported as removed.
 """
@@ -23,7 +25,8 @@ from typing import Dict, Set
 from security_scan.config import HOMEBREW_PREFIXES, SUSPICIOUS_EXECUTABLE_PREFIXES
 from security_scan.bounded_io import display_path
 from security_scan.machine_context import MachineContext
-from security_scan.model import CollectorResult, make_item, make_violation
+from security_scan.model import CollectorResult, SeverityHint, make_item, make_violation
+from security_scan.removable_volumes import is_volume_path_text, lands_on_removable_volume
 
 
 def network_pids(context: MachineContext) -> Set[int]:
@@ -69,6 +72,11 @@ def collect(context: MachineContext) -> CollectorResult:
         executable = record.executable
         shown = display_path(Path(executable))
         identity = context.identity_executable_of(pid, "")
+        if is_volume_path_text(executable) or (executable.startswith("/") and lands_on_removable_volume(executable)):
+            result.violations.append(make_violation(
+                "executable_on_removable_volume", shown, "A process is running from a removable volume: %s" % shown,
+                {"user": record.user}, SeverityHint.REVIEW))
+            continue
         if executable.startswith(SUSPICIOUS_EXECUTABLE_PREFIXES):
             result.violations.append(make_violation(
                 "executable_in_suspicious_location", shown,

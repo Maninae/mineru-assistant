@@ -11,12 +11,12 @@ Searched: Homebrew site-packages (incl. Cellar libexec envs), the user site, uv 
 and uv-managed Python installs, and every virtualenv found by the project walk.
 """
 
-import glob
 from pathlib import Path
 from typing import Dict, List
 
 from security_scan.bounded_io import display_path, read_text_in_process, sha256_of_file
 from security_scan.config import HOMEBREW_PREFIXES
+from security_scan.local_walk import list_directory, safe_glob
 from security_scan.machine_context import MachineContext
 from security_scan.model import CollectorResult, make_item
 
@@ -40,7 +40,7 @@ def site_packages_directories(context: MachineContext) -> List[Path]:
         patterns.extend(str(venv_root / suffix) for suffix in SITE_PACKAGES_SUFFIXES)
     found = set()  # type: set
     for pattern in patterns:
-        found.update(glob.glob(pattern))
+        found.update(safe_glob(pattern))
     return sorted(Path(path) for path in found)
 
 
@@ -57,7 +57,12 @@ def collect(context: MachineContext) -> CollectorResult:
         result.errors.append("project walk unavailable; project virtualenvs not searched")
     items = {}  # type: Dict[str, dict]
     for site_packages in site_packages_directories(context):
-        for pth_path in sorted(site_packages.glob("*.pth")):
+        try:
+            _subdirectories, file_names, _links = list_directory(site_packages)
+        except OSError as list_error:
+            result.errors.append("cannot list %s: %s" % (display_path(site_packages), list_error.strerror))
+            continue
+        for pth_path in [site_packages / name for name in file_names if name.endswith(".pth")]:
             try:
                 lines = executable_lines(read_text_in_process(pth_path))
                 digest = sha256_of_file(pth_path) if lines else ""

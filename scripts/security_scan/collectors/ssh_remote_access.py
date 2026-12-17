@@ -23,6 +23,7 @@ from typing import Dict, List, Optional, Tuple
 from security_scan.bounded_io import display_path, file_mode_octal, read_text_in_process, sha256_of_file
 from security_scan.config import GROUP_OR_WORLD_READ_BITS, REMOTE_ACCESS_PORTS
 from security_scan.machine_context import MachineContext
+from security_scan.removable_volumes import safe_is_dir, safe_is_file
 from security_scan.model import CollectorResult, make_item, make_violation
 from security_scan.redaction import redact_text, redact_with_digest
 from security_scan.socket_table import BindScope, classify_bind_scope
@@ -99,10 +100,10 @@ def looks_like_private_key(path: Path, sibling_names: List[str]) -> bool:
 def collect_ssh_directory(context: MachineContext, result: CollectorResult) -> None:
     """authorized_keys entries, config hash, private key modes."""
     ssh_directory = context.home / ".ssh"
-    if not ssh_directory.is_dir():
+    if not safe_is_dir(ssh_directory):
         return
     authorized_keys = ssh_directory / "authorized_keys"
-    if authorized_keys.is_file():
+    if safe_is_file(authorized_keys):
         for line in read_text_in_process(authorized_keys).splitlines():
             parsed = parse_authorized_key_line(line)
             if parsed is None:
@@ -120,12 +121,12 @@ def collect_ssh_directory(context: MachineContext, result: CollectorResult) -> N
                     "Authorized SSH key %s carries %s" % (parsed["fingerprint"], ", ".join(dangerous)),
                     {"options": redacted_options[:300], "dangerous": dangerous}))
     config_path = ssh_directory / "config"
-    if config_path.is_file():
+    if safe_is_file(config_path):
         result.items.append(make_item("ssh-config", "ssh-config", facts={"sha256": sha256_of_file(config_path)}))
     sibling_names = sorted(os.listdir(str(ssh_directory)))
     for name in sibling_names:
         key_path = ssh_directory / name
-        if not key_path.is_file() or not looks_like_private_key(key_path, sibling_names):
+        if not safe_is_file(key_path) or not looks_like_private_key(key_path, sibling_names):
             continue
         mode = file_mode_octal(key_path)
         result.items.append(make_item("private-key|%s" % name, "private-keys", facts={"mode": mode}))

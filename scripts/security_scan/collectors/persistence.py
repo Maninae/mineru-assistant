@@ -23,7 +23,8 @@ from typing import Any, Dict, List, Tuple
 from security_scan.bounded_io import describe_failure, display_path, run_command, sha256_of_file
 from security_scan.config import HOME
 from security_scan.machine_context import MachineContext
-from security_scan.model import CollectorResult, make_item, make_violation
+from security_scan.removable_volumes import lands_on_removable_volume, safe_is_dir, safe_is_file
+from security_scan.model import CollectorResult, SeverityHint, make_item, make_violation
 from security_scan.redaction import redact_argv, redact_text, redact_with_digest, value_digest
 
 LAUNCHD_DIRECTORIES = {
@@ -71,7 +72,7 @@ def collect_launchd(result: CollectorResult) -> None:
     """
     plists_by_label = {}  # type: Dict[str, List[str]]
     for directory_kind, directory in LAUNCHD_DIRECTORIES.items():
-        if not directory.is_dir():
+        if not safe_is_dir(directory):
             continue
         try:
             plist_paths = sorted(directory.glob("*.plist"))
@@ -93,6 +94,12 @@ def collect_launchd(result: CollectorResult) -> None:
                 "launchd|%s" % display_path(plist_path), directory_kind, facts=summary,
                 info={"path": display_path(plist_path)}, alert_high=True))
             plists_by_label.setdefault(label, []).append(display_path(plist_path))
+            program = (summary.get("program_arguments") or [""])[0]
+            if program.startswith("/") and lands_on_removable_volume(program):
+                result.violations.append(make_violation(
+                    "launchd_program_on_removable_volume", display_path(plist_path),
+                    "launchd job %s runs a program on a removable volume" % label,
+                    {"path": display_path(plist_path), "program": program}, SeverityHint.REVIEW))
             if directory_kind == "user-agents" and label.startswith(APPLE_LABEL_PREFIX):
                 result.violations.append(make_violation(
                     "apple_label_in_user_launch_agents", label,
@@ -134,11 +141,11 @@ def collect_crontab(result: CollectorResult) -> None:
 
 def collect_privileged_helpers(result: CollectorResult) -> None:
     """One item per file in /Library/PrivilegedHelperTools (root-run helpers installed by apps)."""
-    if not PRIVILEGED_HELPERS_DIRECTORY.is_dir():
+    if not safe_is_dir(PRIVILEGED_HELPERS_DIRECTORY):
         return
     for helper_path in sorted(PRIVILEGED_HELPERS_DIRECTORY.iterdir()):
         try:
-            digest = sha256_of_file(helper_path) if helper_path.is_file() else "not-a-file"
+            digest = sha256_of_file(helper_path) if safe_is_file(helper_path) else "not-a-file"
         except OSError as read_error:
             digest = "unreadable:%s" % type(read_error).__name__
         result.items.append(make_item(

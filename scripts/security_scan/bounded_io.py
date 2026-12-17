@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from health_watchdog.subprocess_deadline import CommandOutcome, run_with_deadline
+from security_scan.removable_volumes import guard_path, lands_on_removable_volume
 from security_scan.config import (
     FILE_READ_DEADLINE_SECONDS,
     MAX_HASHED_FILE_BYTES,
@@ -59,8 +60,10 @@ def describe_failure(outcome: CommandOutcome) -> str:
 def sha256_of_file(path: Path) -> str:
     """Hex sha256 of a regular file; files over the size cap hash as "oversize:<size>".
 
-    Raises OSError when the file cannot be read (callers record it as a failed source).
+    Raises OSError when the file cannot be read (callers record it as a failed source),
+    including RemovableVolumePathError for anything on a removable volume (never touched).
     """
+    guard_path(path)
     size = path.stat().st_size
     if size > MAX_HASHED_FILE_BYTES:
         return "%s:%d" % (OVERSIZE_HASH_MARKER, size)
@@ -73,6 +76,7 @@ def sha256_of_file(path: Path) -> str:
 
 def read_text_in_process(path: Path, max_bytes: int = MAX_TEXT_READ_BYTES) -> str:
     """Up to max_bytes of a small text file we expect to be readable (UTF-8, errors replaced)."""
+    guard_path(path)
     with open(path, "rb") as handle:
         return handle.read(max_bytes).decode("utf-8", errors="replace")
 
@@ -83,6 +87,8 @@ def read_text_bounded(path: Path, max_bytes: int = MAX_TEXT_READ_BYTES) -> Tuple
     Returns:
         (text, "") on success, (None, reason) when the read failed or hung.
     """
+    if lands_on_removable_volume(path):
+        return None, "skipped: on a removable volume"
     outcome = run_with_deadline([HEAD_BIN, "-c", str(max_bytes), str(path)], FILE_READ_DEADLINE_SECONDS)
     if not outcome.succeeded:
         return None, describe_failure(outcome)
@@ -91,6 +97,7 @@ def read_text_bounded(path: Path, max_bytes: int = MAX_TEXT_READ_BYTES) -> Tuple
 
 def file_mode_octal(path: Path) -> str:
     """Permission bits as a 4-digit octal string, e.g. "0600" (lstat: a symlink is not followed)."""
+    guard_path(path)
     return "%04o" % stat.S_IMODE(os.lstat(str(path)).st_mode)
 
 

@@ -14,6 +14,7 @@ from typing import Dict, List
 
 from security_scan.bounded_io import describe_failure, run_command, sha256_of_file
 from security_scan.machine_context import MachineContext
+from security_scan.removable_volumes import safe_is_dir, safe_is_file
 from security_scan.model import CollectorResult, make_item
 
 HOSTS_FILE = Path("/etc/hosts")
@@ -63,9 +64,9 @@ def collect(context: MachineContext) -> CollectorResult:
     else:
         result.errors.append("scutil --proxy: %s" % describe_failure(proxy))
         result.failed_sources.append("proxy")
-    if HOSTS_FILE.is_file():
+    if safe_is_file(HOSTS_FILE):
         result.items.append(make_item("etc-hosts", "hosts", facts={"sha256": sha256_of_file(HOSTS_FILE)}, alert_high=True))
-    for resolver_file in sorted(RESOLVER_DIRECTORY.iterdir()) if RESOLVER_DIRECTORY.is_dir() else []:
+    for resolver_file in sorted(RESOLVER_DIRECTORY.iterdir()) if safe_is_dir(RESOLVER_DIRECTORY) else []:
         result.items.append(make_item("resolver|%s" % resolver_file.name, "resolver",
                                       facts={"sha256": sha256_of_file(resolver_file)}, alert_high=True))
     for domain_name, arguments in (("user", []), ("admin", ["-d"])):

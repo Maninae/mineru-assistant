@@ -24,6 +24,7 @@ from security_scan.agent_tree_hashing import hash_directory_tree
 from security_scan.bounded_io import display_path, read_text_in_process, sha256_of_file
 from security_scan.config import LARGE_SETUP_JS_BYTES
 from security_scan.machine_context import MachineContext
+from security_scan.removable_volumes import lands_on_removable_volume, safe_is_dir, safe_is_file
 from security_scan.model import CollectorResult, make_item, make_violation
 
 
@@ -57,13 +58,13 @@ def add_settings_items(path: Path, settings: Any, result: CollectorResult, sourc
 def collect_settings_files(context: MachineContext, result: CollectorResult) -> None:
     """User, workspace, and repo-level Claude/Gemini settings files (deduplicated by real path)."""
     candidates = [context.home / ".claude" / "settings.json", context.home / ".claude" / "settings.local.json"]
-    candidates += sorted((context.mineru_home / ".claude").glob("settings*.json")) if (context.mineru_home / ".claude").is_dir() else []
+    candidates += sorted((context.mineru_home / ".claude").glob("settings*.json")) if safe_is_dir((context.mineru_home / ".claude")) else []
     tree = context.project_tree
     if tree is not None:
         candidates += tree.claude_settings_files + tree.gemini_settings_files
     seen = set()  # type: Set[str]
     for path in candidates:
-        real = str(path.resolve()) if path.exists() else ""
+        real = str(path.resolve()) if not lands_on_removable_volume(path) and path.exists() else ""
         if not real or real in seen:
             continue
         seen.add(real)
@@ -76,7 +77,7 @@ def collect_settings_files(context: MachineContext, result: CollectorResult) -> 
 def collect_mcp_servers(context: MachineContext, result: CollectorResult) -> None:
     """MCP servers from ~/.claude.json (user + per-project) and every `.mcp.json`."""
     claude_json = context.home / ".claude.json"
-    if claude_json.is_file():
+    if safe_is_file(claude_json):
         document = load_json_file(claude_json, result, "claude.json")
         if isinstance(document, dict):
             for name, server in sorted((document.get("mcpServers") or {}).items()):
@@ -101,7 +102,7 @@ def collect_user_extensions(context: MachineContext, result: CollectorResult) ->
     """Skills (tree hash), commands and agents (file hash), user CLAUDE.md, plugins, marketplaces."""
     claude_home = context.home / ".claude"
     skills_directory = claude_home / "skills"
-    if skills_directory.is_dir():
+    if safe_is_dir(skills_directory):
         for skill_path in sorted(skills_directory.iterdir()):
             if skill_path.name.startswith("."):
                 continue
@@ -110,10 +111,10 @@ def collect_user_extensions(context: MachineContext, result: CollectorResult) ->
                                           facts={"tree_sha256": digest}, info={"files": file_count}))
     for kind in ("commands", "agents"):
         directory = claude_home / kind
-        for path in sorted(directory.glob("*.md")) if directory.is_dir() else []:
+        for path in sorted(directory.glob("*.md")) if safe_is_dir(directory) else []:
             result.items.append(make_item("%s|%s" % (kind[:-1], path.name), kind, facts={"sha256": sha256_of_file(path)}))
     user_instructions = claude_home / "CLAUDE.md"
-    if user_instructions.is_file():
+    if safe_is_file(user_instructions):
         result.items.append(make_item("claude-md|user", "claude-md", facts={"sha256": sha256_of_file(user_instructions)}))
     collect_plugins(claude_home / "plugins", result)
 
@@ -121,7 +122,7 @@ def collect_user_extensions(context: MachineContext, result: CollectorResult) ->
 def collect_plugins(plugins_directory: Path, result: CollectorResult) -> None:
     """Installed plugins (version + commit), their bundled hooks, and known marketplaces."""
     installed = plugins_directory / "installed_plugins.json"
-    if installed.is_file():
+    if safe_is_file(installed):
         document = load_json_file(installed, result, "plugins")
         plugins = document.get("plugins", document) if isinstance(document, dict) else {}
         for plugin_id, installs in sorted(plugins.items()):
@@ -132,12 +133,12 @@ def collect_plugins(plugins_directory: Path, result: CollectorResult) -> None:
                     "plugin|%s|%s" % (plugin_id, install.get("scope", "")), "plugins",
                     facts={"version": str(install.get("version", "")), "commit": str(install.get("gitCommitSha", ""))}))
                 hooks_file = Path(str(install.get("installPath", ""))) / "hooks" / "hooks.json"
-                if install.get("installPath") and hooks_file.is_file():
+                if install.get("installPath") and safe_is_file(hooks_file):
                     hooks_document = load_json_file(hooks_file, result, "plugins")
                     if hooks_document is not None:
                         add_settings_items(hooks_file, hooks_document, result, "plugins")
     marketplaces = plugins_directory / "known_marketplaces.json"
-    if marketplaces.is_file():
+    if safe_is_file(marketplaces):
         document = load_json_file(marketplaces, result, "plugins")
         for name, entry in sorted((document or {}).items()) if isinstance(document, dict) else []:
             source = entry.get("source") if isinstance(entry, dict) else None

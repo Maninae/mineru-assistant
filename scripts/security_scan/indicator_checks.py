@@ -16,7 +16,6 @@ Paths expand `~` and `$TMPDIR`. Every evaluator returns a list of evidence strin
 Adding a type: write `check_<type>(check, context) -> List[str]` and register it in CHECKS.
 """
 
-import glob
 import os
 import re
 import tempfile
@@ -24,7 +23,9 @@ from pathlib import Path
 from typing import Callable, Dict, List
 
 from security_scan.bounded_io import display_path, read_text_bounded
+from security_scan.local_walk import safe_glob
 from security_scan.machine_context import MachineContext
+from security_scan.removable_volumes import lands_on_removable_volume, safe_is_file
 from security_scan.socket_table import BindScope
 
 MAX_GLOB_MATCHES = 50
@@ -50,17 +51,21 @@ def expand_path_text(text: str) -> str:
 
 
 def matching_paths(text: str) -> List[str]:
-    """Existing paths for a literal path or a glob pattern (capped)."""
+    """Existing paths for a literal path or a glob pattern (capped); removable volumes are never touched."""
     expanded = expand_path_text(text)
     if any(character in expanded for character in GLOB_CHARACTERS):
-        return sorted(glob.glob(expanded))[:MAX_GLOB_MATCHES]
+        return safe_glob(expanded)[:MAX_GLOB_MATCHES]
+    if lands_on_removable_volume(expanded):
+        return []
     return [expanded] if os.path.lexists(expanded) else []
 
 
 def check_path_exists(check: Dict[str, object], context: MachineContext) -> List[str]:
     """Evidence when the exact path exists (symlinks count, even dangling)."""
     path = expand_path_text(required_field(check, "path"))
-    return ["exists: %s" % display_path(Path(path))] if os.path.lexists(path) else []
+    if lands_on_removable_volume(path) or not os.path.lexists(path):
+        return []
+    return ["exists: %s" % display_path(Path(path))]
 
 
 def check_path_glob(check: Dict[str, object], context: MachineContext) -> List[str]:
@@ -82,7 +87,7 @@ def check_file_contains(check: Dict[str, object], context: MachineContext) -> Li
         raise IndicatorCheckError("bad regex %r: %s" % (regex_text, regex_error))
     evidence = []  # type: List[str]
     for path in matching_paths(path_text):
-        if not os.path.isfile(path):
+        if not safe_is_file(path):
             continue
         text, _reason = read_text_bounded(Path(path))
         if text is None:

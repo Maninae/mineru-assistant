@@ -14,12 +14,13 @@ from typing import List
 from security_scan.bounded_io import display_path, file_mode_octal
 from security_scan.config import CREDENTIAL_FILE_PATHS, GROUP_OR_WORLD_READ_BITS
 from security_scan.machine_context import MachineContext
+from security_scan.removable_volumes import safe_is_dir, safe_is_file
 from security_scan.model import CollectorResult, make_item, make_violation
 
 
 def candidate_credential_files(context: MachineContext) -> List[Path]:
     """Known credential paths that exist, plus `.env` files under the project roots."""
-    paths = [path for path in CREDENTIAL_FILE_PATHS if path.is_file()]
+    paths = [path for path in CREDENTIAL_FILE_PATHS if safe_is_file(path)]
     if context.project_tree is not None:
         paths.extend(context.project_tree.env_files)
     return paths
