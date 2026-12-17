@@ -22,7 +22,7 @@ from typing import List, Optional
 
 from security_scan.bounded_io import display_path, sha256_of_file
 from security_scan.model import CollectorResult, make_item, make_violation
-from security_scan.removable_volumes import lands_on_removable_volume
+from security_scan.removable_volumes import is_on_removable_volume
 
 INTERPRETER_NAMES = frozenset({
     "bash", "sh", "zsh", "dash", "ksh", "fish", "python", "python3", "node", "deno", "bun",
@@ -69,7 +69,7 @@ def resolve_local_file(word: str, base_dir: Optional[Path]) -> Optional[Path]:
             return None
         expanded = os.path.join(str(base_dir), expanded)
     path = Path(os.path.normpath(expanded))
-    if lands_on_removable_volume(path) or not path.is_file():
+    if is_on_removable_volume(path) or not path.is_file():
         return None
     return path
 

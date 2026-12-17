@@ -24,7 +24,7 @@ from security_scan.agent_tree_hashing import hash_directory_tree
 from security_scan.bounded_io import display_path, read_text_in_process, sha256_of_file
 from security_scan.config import LARGE_SETUP_JS_BYTES
 from security_scan.machine_context import MachineContext
-from security_scan.removable_volumes import lands_on_removable_volume, safe_is_dir, safe_is_file
+from security_scan.removable_volumes import is_on_removable_volume, safe_is_dir, safe_is_file
 from security_scan.model import CollectorResult, make_item, make_violation
 from security_scan.referenced_scripts import add_script_items, local_files_in_command
 
@@ -71,7 +71,7 @@ def collect_settings_files(context: MachineContext, result: CollectorResult) -> 
         candidates += tree.claude_settings_files + tree.gemini_settings_files
     seen = set()  # type: Set[str]
     for path in candidates:
-        real = str(path.resolve()) if not lands_on_removable_volume(path) and path.exists() else ""
+        real = str(path.resolve()) if not is_on_removable_volume(path) and path.exists() else ""
         if not real or real in seen:
             continue
         seen.add(real)

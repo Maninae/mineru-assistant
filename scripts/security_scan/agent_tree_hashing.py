@@ -17,7 +17,7 @@ from typing import List, Tuple
 
 from security_scan.bounded_io import sha256_of_file
 from security_scan.local_walk import walk_without_following
-from security_scan.removable_volumes import lands_on_removable_volume
+from security_scan.removable_volumes import is_on_removable_volume
 from security_scan.config import MAX_FILES_PER_HASHED_TREE
 
 REMOVABLE_VOLUME_DIGEST = "removable-volume"
@@ -32,7 +32,7 @@ def hash_directory_tree(root: Path) -> Tuple[str, int]:
     Returns:
         (hex digest, number of entries hashed).
     """
-    if lands_on_removable_volume(root):
+    if is_on_removable_volume(root):
         return REMOVABLE_VOLUME_DIGEST, 0
     resolved = Path(os.path.realpath(str(root)))
     if resolved.is_file():

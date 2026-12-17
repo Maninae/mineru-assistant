@@ -26,7 +26,7 @@ from security_scan.config import HOMEBREW_PREFIXES, SIP_PROTECTED_DAEMON_PREFIXE
 from security_scan.bounded_io import display_path
 from security_scan.machine_context import MachineContext
 from security_scan.model import CollectorResult, SeverityHint, make_item, make_violation
-from security_scan.removable_volumes import is_volume_path_text, lands_on_removable_volume
+from security_scan.removable_volumes import is_volume_path_text, is_on_removable_volume
 
 
 def network_pids(context: MachineContext) -> Set[int]:
@@ -72,7 +72,7 @@ def collect(context: MachineContext) -> CollectorResult:
         executable = record.executable
         shown = display_path(Path(executable))
         identity = context.identity_executable_of(pid, "")
-        if is_volume_path_text(executable) or (executable.startswith("/") and lands_on_removable_volume(executable)):
+        if is_volume_path_text(executable) or (executable.startswith("/") and is_on_removable_volume(executable)):
             result.violations.append(make_violation(
                 "executable_on_removable_volume", shown, "A process is running from a removable volume: %s" % shown,
                 {"user": record.user}, SeverityHint.REVIEW))

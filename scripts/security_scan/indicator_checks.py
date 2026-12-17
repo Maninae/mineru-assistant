@@ -25,10 +25,12 @@ from typing import Callable, Dict, List, Tuple
 from security_scan.bounded_io import display_path, read_text_bounded
 from security_scan.local_walk import safe_glob
 from security_scan.machine_context import MachineContext
-from security_scan.removable_volumes import lands_on_removable_volume, safe_is_file
+from security_scan.removable_volumes import is_on_removable_volume, safe_is_file, strip_data_firmlink
 from security_scan.socket_table import BindScope
 
 MAX_GLOB_MATCHES = 50
+# Literal path components required before the first wildcard (refuses `/*/x`, `/Users/*`).
+MIN_LITERAL_GLOB_COMPONENTS = 2
 GLOB_CHARACTERS = ("*", "?", "[")
 
 
@@ -50,12 +52,42 @@ def expand_path_text(text: str) -> str:
     return os.path.expanduser(text.replace("$TMPDIR", temporary.rstrip("/")).replace("$HOME", str(Path.home())))
 
 
+def glob_problem(pattern: str) -> str:
+    """Why a watch-list glob is refused ("" when acceptable).
+
+    Refused: `**`; fewer than MIN_LITERAL_GLOB_COMPONENTS literal components before the first
+    wildcard (a root or near-root wildcard such as `/*/x`); a literal prefix that is, or that a
+    wildcard right after it could expand into, /Volumes or /System/Volumes.
+    """
+    expanded = expand_path_text(pattern)
+    if "**" in expanded:
+        return "recursive ** globs are not allowed"
+    parts = [part for part in strip_data_firmlink(os.path.abspath(expanded)).split("/") if part]
+    literal = []  # type: List[str]
+    for part in parts:
+        if any(character in part for character in GLOB_CHARACTERS):
+            break
+        literal.append(part)
+    if len(literal) == len(parts):
+        return ""
+    if len(literal) < MIN_LITERAL_GLOB_COMPONENTS:
+        return "wildcard too close to the filesystem root"
+    if literal[:1] == ["Volumes"] or literal[:2] == ["System", "Volumes"] or literal == ["System"]:
+        return "glob reaches into /Volumes or /System/Volumes"
+    if is_on_removable_volume("/" + "/".join(literal)):
+        return "glob prefix resolves onto a removable volume"
+    return ""
+
+
 def matching_paths(text: str) -> List[str]:
     """Existing paths for a literal path or a glob pattern (capped); removable volumes are never touched."""
     expanded = expand_path_text(text)
     if any(character in expanded for character in GLOB_CHARACTERS):
+        problem = glob_problem(expanded)
+        if problem:
+            raise IndicatorCheckError("glob %r refused: %s" % (text, problem))
         return safe_glob(expanded)[:MAX_GLOB_MATCHES]
-    if lands_on_removable_volume(expanded):
+    if is_on_removable_volume(expanded):
         return []
     return [expanded] if os.path.lexists(expanded) else []
 
@@ -63,7 +95,7 @@ def matching_paths(text: str) -> List[str]:
 def check_path_exists(check: Dict[str, object], context: MachineContext) -> List[str]:
     """Evidence when the exact path exists (symlinks count, even dangling)."""
     path = expand_path_text(required_field(check, "path"))
-    if lands_on_removable_volume(path) or not os.path.lexists(path):
+    if is_on_removable_volume(path) or not os.path.lexists(path):
         return []
     return ["exists: %s" % display_path(Path(path))]
 

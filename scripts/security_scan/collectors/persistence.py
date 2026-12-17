@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Tuple
 from security_scan.bounded_io import describe_failure, display_path, run_command, sha256_of_file
 from security_scan.config import HOME
 from security_scan.machine_context import MachineContext
-from security_scan.removable_volumes import lands_on_removable_volume, safe_is_dir, safe_is_file
+from security_scan.removable_volumes import is_on_removable_volume, safe_is_dir, safe_is_file
 from security_scan.model import CollectorResult, SeverityHint, make_item, make_violation
 from security_scan.referenced_scripts import add_script_items, local_files_in_argv
 from security_scan.redaction import redact_argv, redact_text, redact_with_digest, value_digest
@@ -99,7 +99,7 @@ def collect_launchd(result: CollectorResult) -> None:
                 info={"path": display_path(plist_path)}, alert_high=True))
             plists_by_label.setdefault(label, []).append(display_path(plist_path))
             program = (summary.get("program_arguments") or [""])[0]
-            if program.startswith("/") and lands_on_removable_volume(program):
+            if program.startswith("/") and is_on_removable_volume(program):
                 result.violations.append(make_violation(
                     "launchd_program_on_removable_volume", display_path(plist_path),
                     "launchd job %s runs a program on a removable volume" % label,

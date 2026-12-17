@@ -21,7 +21,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 from security_scan import bounded_io, process_inventory  # noqa: E402
 from security_scan.agent_tree_hashing import hash_directory_tree  # noqa: E402
 from security_scan.collectors import installed_software, persistence, processes, python_startup_hooks  # noqa: E402
-from security_scan.indicator_checks import evaluate_check  # noqa: E402
+from security_scan.indicator_checks import IndicatorCheckError, evaluate_check  # noqa: E402
 from security_scan.machine_context import MachineContext  # noqa: E402
 from security_scan.model import CollectorResult  # noqa: E402
 from security_scan.process_inventory import ProcessRecord  # noqa: E402
@@ -129,5 +129,6 @@ def test_no_volume_access_and_review_findings_for_volume_programs(tmp_path, monk
     context.project_tree = tree
     python_startup_hooks.collect(context)
     assert evaluate_check({"type": "path_exists", "path": str(home / ".ollama" / "id_ed25519")}, context) == []
-    assert evaluate_check({"type": "path_glob", "pattern": str(home / ".ollama" / "*")}, context) == []
+    with pytest.raises(IndicatorCheckError):
+        evaluate_check({"type": "path_glob", "pattern": str(home / ".ollama" / "*")}, context)
     assert touched == [] and commands == []

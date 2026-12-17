@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from security_scan.faq_sections import CONFIRMED_HEADING, section_text
-from security_scan.indicator_checks import REQUIRED_CHECK_FIELDS
+from security_scan.indicator_checks import REQUIRED_CHECK_FIELDS, glob_problem
 from security_scan.model import FindingKind, SeverityHint, make_finding
 from security_scan.report_markdown import BEGIN_UNTRUSTED_MARKER, END_UNTRUSTED_MARKER, finding_lines
 from security_scan.workspace_files import WorkspacePaths, write_json_atomically, write_text_atomically
@@ -75,6 +75,11 @@ def addition_problem(entry: Any) -> str:
             return "unknown check type"
         if not all(any(check.get(option) for option in field.split("|")) for field in fields):
             return "check %s lacks a required field" % check.get("type")
+        for key in ("pattern", "path"):
+            if isinstance(check.get(key), str) and any(mark in check[key] for mark in "*?["):
+                problem = glob_problem(check[key])
+                if problem:
+                    return "glob refused: %s" % problem
     return ""
 
 

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from health_watchdog.subprocess_deadline import CommandOutcome, run_with_deadline
-from security_scan.removable_volumes import guard_path, lands_on_removable_volume
+from security_scan.removable_volumes import guard_path, is_on_removable_volume
 from security_scan.config import (
     FILE_READ_DEADLINE_SECONDS,
     MAX_HASHED_FILE_BYTES,
@@ -97,7 +97,7 @@ def read_text_bounded(path: Path, max_bytes: int = MAX_TEXT_READ_BYTES) -> Tuple
     Returns:
         (text, "") on success, (None, reason) when the read failed or hung.
     """
-    if lands_on_removable_volume(path):
+    if is_on_removable_volume(path):
         return None, "skipped: on a removable volume"
     outcome = run_with_deadline([HEAD_BIN, "-c", str(max_bytes), str(path)], FILE_READ_DEADLINE_SECONDS,
                                 env=command_environment(), cwd=SAFE_COMMAND_CWD)

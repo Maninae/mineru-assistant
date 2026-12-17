@@ -19,7 +19,7 @@ from security_scan.config import HOMEBREW_PREFIXES
 from security_scan.machine_context import MachineContext
 from security_scan.local_walk import list_directory, safe_glob
 from security_scan.process_inventory import REMOVABLE_VOLUME_SIGNER
-from security_scan.removable_volumes import lands_on_removable_volume, safe_is_dir
+from security_scan.removable_volumes import is_on_removable_volume, safe_is_dir
 from security_scan.model import CollectorResult, make_item
 
 CHROMIUM_FAMILY_DATA_DIRS = (
@@ -55,7 +55,7 @@ def collect_applications(context: MachineContext, result: CollectorResult) -> No
             continue
         bundles = [Path(path) for path in safe_glob(str(applications_dir / "*.app")) + safe_glob(str(applications_dir / "*" / "*.app"))]
         for bundle in sorted(bundles):
-            if lands_on_removable_volume(bundle):
+            if is_on_removable_volume(bundle):
                 result.items.append(make_item("app|%s|removable-volume" % display_path(bundle), "applications",
                                               facts={"signer": REMOVABLE_VOLUME_SIGNER}))
                 continue

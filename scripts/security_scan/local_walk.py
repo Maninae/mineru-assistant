@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 from typing import Callable, Iterator, List, Optional, Tuple
 
-from security_scan.removable_volumes import lands_on_removable_volume
+from security_scan.removable_volumes import is_on_removable_volume
 
 GLOB_CHARACTERS = ("*", "?", "[")
 
@@ -40,7 +40,7 @@ def walk_without_following(
 
     The root itself is refused when it resolves onto a removable volume.
     """
-    if lands_on_removable_volume(root):
+    if is_on_removable_volume(root):
         return
     stack = [root]
     while stack:
@@ -64,7 +64,7 @@ def safe_glob(pattern: str) -> List[str]:
         last = index == len(parts) - 1
         expanded = []  # type: List[str]
         for base in candidates:
-            if lands_on_removable_volume(base):
+            if is_on_removable_volume(base):
                 continue
             if not any(character in part for character in GLOB_CHARACTERS):
                 child = os.path.join(base, part)
@@ -78,4 +78,4 @@ def safe_glob(pattern: str) -> List[str]:
             names = subdirectories + links + (files if last else [])
             expanded.extend(os.path.join(base, name) for name in names if fnmatch.fnmatchcase(name, part))
         candidates = sorted(set(expanded))
-    return [path for path in candidates if not lands_on_removable_volume(path)]
+    return [path for path in candidates if not is_on_removable_volume(path)]

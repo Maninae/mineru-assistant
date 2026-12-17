@@ -15,7 +15,7 @@ from typing import Dict, List, Optional
 
 from security_scan.bounded_io import run_command
 from security_scan.config import CODESIGN_DEADLINE_SECONDS
-from security_scan.removable_volumes import lands_on_removable_volume
+from security_scan.removable_volumes import is_on_removable_volume
 
 PS_ARGV = ["/bin/ps", "-axo", "pid=,ppid=,user=,comm="]
 CODESIGN_BIN = "/usr/bin/codesign"
@@ -102,7 +102,7 @@ class CodeSignatureCache:
                 return self.summaries[executable_path]
         if not executable_path.startswith("/"):
             summary = "unknown"
-        elif lands_on_removable_volume(executable_path):
+        elif is_on_removable_volume(executable_path):
             summary = REMOVABLE_VOLUME_SIGNER
         else:
             outcome = run_command([CODESIGN_BIN, "-dv", "--verbose=2", executable_path], CODESIGN_DEADLINE_SECONDS)

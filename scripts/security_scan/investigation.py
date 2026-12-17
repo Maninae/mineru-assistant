@@ -30,7 +30,7 @@ from security_scan.config import HOMEBREW_PREFIXES, SNAPSHOT_NAME_PREFIX
 from security_scan.local_walk import list_directory
 from security_scan.process_inventory import parse_ps_output, summarize_codesign_output
 from security_scan.referenced_scripts import owner_label
-from security_scan.removable_volumes import lands_on_removable_volume
+from security_scan.removable_volumes import is_on_removable_volume
 from security_scan.untrusted_text import clean_untrusted
 from security_scan.workspace_files import WorkspacePaths, read_json
 
@@ -197,7 +197,7 @@ def inspect_finding(paths: WorkspacePaths, today: str, finding_identifier: str, 
     lines += snapshot_history(paths, finding)
     for path in candidate_paths(finding, home):
         lines.append("path %s" % display_path(path))
-        if lands_on_removable_volume(path):
+        if is_on_removable_volume(path):
             lines.append("  on a removable volume: not inspected")
             continue
         details = file_facts(path)
