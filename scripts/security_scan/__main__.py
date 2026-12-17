@@ -39,20 +39,30 @@ from security_scan.config import (
 from security_scan.diffing import compute_findings
 from security_scan.machine_context import MachineContext
 from security_scan.model import FindingKind
+from security_scan.agent_permissions import agent_cli_arguments, agent_settings, environment_problems
 from security_scan.agent_write_guard import verify_agent_writes
+from security_scan.telegram_message import sanitized_message, telegram_text_path
 from security_scan.baseline_integrity import append_approvals_log
 from security_scan.collector_runner import run_with_thread_deadline
 from security_scan.investigation import FindingNotFound, inspect_finding, load_finding
 from security_scan.live_indicator_check import check_indicators_now, is_iso_date
 from security_scan.scan_pipeline import build_context, run_init, run_scan
 from security_scan.untrusted_text import clean_untrusted, is_safe_finding_id, is_safe_note
-from security_scan.workspace_files import WorkspacePaths, json_bytes, prune_dated_files, read_json, write_bytes_atomically
+from security_scan.workspace_files import (
+    WorkspacePaths,
+    json_bytes,
+    prune_dated_files,
+    read_json,
+    write_bytes_atomically,
+    write_json_atomically,
+)
 
 logger = logging.getLogger("security_scan")
 GUARD_RUN_PREFIX = "run-"
 # Hard wall-clock limits for the agent-facing commands (a stuck step is abandoned; os._exit ends the process).
 INSPECT_DEADLINE_SECONDS = 60
 CHECK_INDICATORS_DEADLINE_SECONDS = 180
+MAX_RAW_TELEGRAM_BYTES = 64 * 1024
 RETAINED_GUARD_RUN_COUNT = 30
 
 
@@ -214,6 +224,31 @@ def command_verify_agent_writes(paths: WorkspacePaths, backup: str) -> int:
     return 1 if findings else 0
 
 
+def command_agent_setup(paths: WorkspacePaths, settings_out: str, args_out: str) -> int:
+    """Write today's agent --settings JSON and CLI-args file; non-zero (and nothing written) if unsafe to start."""
+    problems = environment_problems(paths.mineru_home)
+    if problems:
+        for problem in problems:
+            print("agent not started: %s" % clean_untrusted(problem), file=sys.stderr)
+        return 1
+    settings_path = Path(settings_out)
+    write_json_atomically(settings_path, agent_settings(paths.mineru_home, today_text()))
+    Path(args_out).write_text("\n".join(agent_cli_arguments(settings_path)) + "\n", encoding="utf-8")
+    return 0
+
+
+def command_telegram_message(paths: WorkspacePaths, out: str) -> int:
+    """Write the sanitized, capped Telegram message from the agent's text; 1 when there is none."""
+    source = telegram_text_path(paths.mineru_home, today_text())
+    if not source.is_file() or source.is_symlink():
+        return 1
+    message = sanitized_message(source.read_text(encoding="utf-8", errors="replace")[:MAX_RAW_TELEGRAM_BYTES])
+    if message is None:
+        return 1
+    Path(out).write_text(message + "\n", encoding="utf-8")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """argparse definition for the three commands."""
     parser = argparse.ArgumentParser(prog="python3 -m security_scan", description="Daily security scan.")
@@ -232,6 +267,11 @@ def build_parser() -> argparse.ArgumentParser:
     inspect.add_argument("finding_id", help="a finding id from today's raw report")
     guard = commands.add_parser("verify-agent-writes", help="enforce the trust rules after the agent step")
     guard.add_argument("--backup", required=True, help="the run's backup folder under cache/security-scan/guard/")
+    setup = commands.add_parser("agent-setup", help="trigger only: write the review agent's settings and CLI args")
+    setup.add_argument("--settings-out", required=True)
+    setup.add_argument("--args-out", required=True)
+    telegram = commands.add_parser("telegram-message", help="trigger only: sanitize the agent's Telegram text")
+    telegram.add_argument("--out", required=True)
     check = commands.add_parser("check-indicators", help="evaluate the watch list against the machine now")
     check.add_argument("--only-new-since", default="", help="only entries added on or after YYYY-MM-DD")
     return parser
@@ -252,6 +292,10 @@ def main(argv: List[str]) -> int:
             return command_inspect(paths, arguments.finding_id)
         if arguments.command == "verify-agent-writes":
             return command_verify_agent_writes(paths, arguments.backup)
+        if arguments.command == "agent-setup":
+            return command_agent_setup(paths, arguments.settings_out, arguments.args_out)
+        if arguments.command == "telegram-message":
+            return command_telegram_message(paths, arguments.out)
         if arguments.command == "check-indicators":
             return command_check_indicators(paths, arguments.only_new_since)
         if arguments.command == "pending":

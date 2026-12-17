@@ -7,10 +7,13 @@
 #    Capped at SECURITY_SCAN_STEP_TIMEOUT_SECONDS; output goes to logs/security-scan/mechanical-<date>.log.
 # 2. Guard setup: the trust files are copied to cache/security-scan/guard/run-<timestamp>/ with
 #    their sha256, and baseline.json + approvals.log are made read-only (0444).
-# 3. Review agent (recurring/security-scan.md): explains findings, grows the FAQ and watch
-#    list, writes briefs_security/, and decides whether to ping Telegram.
+# 3. Review agent (recurring/security-scan.md), run headless as the restricted
+#    `security-scan-reviewer` agent: --permission-mode dontAsk + an allowlist (read its inputs,
+#    write only today's brief and Telegram text, append to the FAQ and watch list, run only
+#    scripts/security-scan-tool.sh, spawn only the web-only researcher). Never bypassPermissions.
 # 4. `security_scan verify-agent-writes` restores any trust file the agent broke, writes a
 #    guard report, and the trigger alerts. A trap puts the original file modes back on every path.
+# 5. Only if the guard passed, the trigger sends the agent's Telegram text (sanitized, capped).
 #
 # - bash stays the job's main program and python runs as a child: under launchd the
 #   Full Disk Access grant (needed to read the privacy-permission databases) follows the
@@ -78,10 +81,19 @@ for name in $READ_ONLY_DURING_AGENT; do
   fi
 done
 
-# --- review agent ---
+# --- review agent: restricted (dontAsk + allowlist + reviewer agent), never bypassPermissions ---
 cc_rc=0
-run_cc_job "$JOB_NAME" "$JOB_MODEL" "recurring/security-scan.md" \
-  "briefs_security/security-scan-*.md" || cc_rc=$?
+AGENT_HOME="$WORKSPACE/cache/$JOB_NAME/agent-home"
+mkdir -p "$AGENT_HOME"
+if scan_python agent-setup --settings-out "$GUARD_DIR/agent-settings.json" --args-out "$GUARD_DIR/cc-args.txt" \
+     >>"$MECHANICAL_LOG" 2>&1; then
+  CC_JOB_ARGS_FILE="$GUARD_DIR/cc-args.txt" CC_JOB_WORKDIR="$AGENT_HOME" \
+    run_cc_job "$JOB_NAME" "$JOB_MODEL" "$WORKSPACE/recurring/security-scan.md" \
+    "briefs_security/security-scan-*.md" || cc_rc=$?
+else
+  cc_rc=1
+  cc_alert "$JOB_NAME" 1 "review agent not started: its restricted setup failed (see logs/$JOB_NAME/mechanical-$(_today).log)"
+fi
 
 # --- guard check: restore anything the agent broke, then put modes back ---
 guard_rc=0
@@ -90,6 +102,13 @@ run_with_timeout "$GUARD_STEP_TIMEOUT_SECONDS" "$JOB_NAME" -- \
 restore_guarded_modes
 if [ "$guard_rc" -ne 0 ]; then
   cc_alert "$JOB_NAME" "$guard_rc" "agent-write guard restored security files the review agent changed; see $GUARD_DIR/guard-report.md"
+fi
+
+# --- delivery: the trigger (never the agent) sends the agent's Telegram text, sanitized, only after the guard passed ---
+if [ "$guard_rc" -eq 0 ] && scan_python telegram-message --out "$GUARD_DIR/telegram-message.md" >>"$MECHANICAL_LOG" 2>&1; then
+  # DELIVER_BIN may be a multi-word command.
+  # shellcheck disable=SC2086
+  $DELIVER_BIN "$GUARD_DIR/telegram-message.md" || echo "[$(_timestamp)] telegram delivery failed"
 fi
 
 if [ "$guard_rc" -ne 0 ]; then

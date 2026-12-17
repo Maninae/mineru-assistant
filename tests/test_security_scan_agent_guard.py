@@ -22,6 +22,9 @@ from security_scan import __main__ as cli  # noqa: E402
 from security_scan.faq_sections import PROPOSED_HEADING  # noqa: E402
 from security_scan.workspace_files import WorkspacePaths  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from security_scan_trigger_harness import make_workspace, run_trigger  # noqa: E402
+
 GUARDED_FILES = ("baseline.json", "indicators.json", "SECURITY-FAQ.md", "approvals.log")
 INDICATOR = {"id": "known", "name": "Known", "added": "2026-01-01", "source_url": "https://example.invalid/a",
              "notes": "", "checks": [{"type": "path_exists", "path": "~/.known-bad"}]}
@@ -105,7 +108,7 @@ def test_each_violation_is_restored_reported_and_fails(setup, tamper, rule, rest
 
 
 STUB_AGENT = """#!/bin/bash
-cd "$WORKSPACE/security" || exit 1
+cd "$MINERU_HOME/security" || exit 1
 echo tamper >> approvals.log 2>/dev/null
 chmod 644 baseline.json && echo '{}' > baseline.json
 /usr/bin/python3 - <<'EOF'
@@ -121,26 +124,11 @@ exit 0
 
 
 def test_trigger_guards_the_agent_step_end_to_end(tmp_path):
-    workspace = tmp_path / "ws"
+    workspace = make_workspace(tmp_path)
     paths = WorkspacePaths.for_home(workspace)
-    write_workspace(paths)
     originals = {name: (paths.security_dir / name).read_bytes() for name in GUARDED_FILES}
     modes = {name: stat.S_IMODE(os.stat(str(paths.security_dir / name)).st_mode) for name in GUARDED_FILES}
-    (workspace / "scripts").mkdir()
-    for package in ("security_scan", "health_watchdog"):
-        (workspace / "scripts" / package).symlink_to(SCRIPTS_DIR / package)
-    agent = tmp_path / "stub-agent.sh"
-    agent.write_text(STUB_AGENT)
-    agent.chmod(0o755)
-    alerts = tmp_path / "alerts.txt"
-    deliver = tmp_path / "deliver.sh"
-    deliver.write_text("#!/bin/bash\necho \"$@\" >> %s\n" % alerts)
-    deliver.chmod(0o755)
-    environment = dict(os.environ, WORKSPACE=str(workspace), MINERU_HOME=str(workspace), CC_BIN=str(agent),
-                       DELIVER_BIN=str(deliver), HOME=str(tmp_path))
-    environment.pop("PYTHONPATH", None)
-    completed = subprocess.run(["/bin/bash", str(SCRIPTS_DIR / "trigger-security-scan-claude-code.sh")],
-                               env=environment, capture_output=True, text=True, timeout=120)
+    completed = run_trigger(tmp_path, workspace, STUB_AGENT.split("\n", 1)[1])
     assert completed.returncode != 0
     assert {name: (paths.security_dir / name).read_bytes() for name in GUARDED_FILES} == originals
     assert {name: stat.S_IMODE(os.stat(str(paths.security_dir / name)).st_mode) for name in GUARDED_FILES} == modes
@@ -148,4 +136,4 @@ def test_trigger_guards_the_agent_step_end_to_end(tmp_path):
     assert len(reports) == 1
     rules = {finding["evidence"]["rule"] for finding in json.loads(reports[0].read_text())["findings"]}
     assert {"baseline_changed_by_agent", "indicator_removed_or_changed", "faq_line_removed"} <= rules
-    assert "guard" in alerts.read_text()
+    assert "guard" in (tmp_path / "deliveries.txt").read_text()
