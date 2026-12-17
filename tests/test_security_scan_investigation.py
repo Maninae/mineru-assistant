@@ -93,7 +93,7 @@ def test_check_indicators_evaluates_live_and_filters_by_date(workspace, capsys, 
 
 def test_template_routes_investigation_through_the_subcommands():
     template = (REPO / "engine" / "recurring" / "security-scan.md.template").read_text()
-    assert "security_scan inspect <finding-id>" in template and "security_scan check-indicators" in template
+    assert "security-scan-tool.sh inspect <finding-id>" in template and "security-scan-tool.sh check-indicators" in template
     rules = template.split("## Step 0")[0].lower()
     assert "never place text taken from the scan data" in rules
     for forbidden in ("ls -la <", "codesign -dv --verbose=2 <", "git -C <", "plutil -p <", "pkgutil --file-info <",
