@@ -29,13 +29,17 @@ REVIEWER_AGENT = "security-scan-reviewer"
 SESSION_TOOLS = "Read,Edit,Write,Bash"
 # Not in the session's tools at all; denied as well in case a future CLI adds them back implicitly.
 DENIED_TOOLS = ("Agent", "WebSearch", "WebFetch")
-FORBIDDEN_PROJECT_SETTINGS_KEYS = ("permissions", "hooks", "apiKeyHelper", "statusLine", "enabledPlugins", "mcpServers")
+FORBIDDEN_PROJECT_SETTINGS_KEYS = ("permissions", "hooks", "env", "apiKeyHelper", "statusLine", "enabledPlugins",
+                                  "mcpServers")
 WRAPPER_RELATIVE_PATH = "scripts/security-scan-tool.sh"
 AGENT_HOME_RELATIVE_PATH = "cache/security-scan/agent-home"
 INSTRUCTION_FILE_NAMES = ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".claude/CLAUDE.md", ".claude/AGENTS.md",
                           ".claude/rules/**")
 INSTRUCTION_FILE_GLOBS = ("**/CLAUDE.md", "**/CLAUDE.local.md", "**/AGENTS.md", "**/.claude/rules/**")
-PROJECT_SETTINGS_FILE_NAMES = ("settings.json", "settings.local.json")
+# Only settings.json: the agent runs with --setting-sources project, which skips settings.local.json
+# (probed with CLI 2.1.351: a git-root settings.local.json's permissions, env, and hooks did not apply,
+# and its env did apply once `local` was added). settings.local.json stays in the trigger's fingerprint.
+PROJECT_SETTINGS_FILE_NAMES = ("settings.json",)
 # Claude Code names a project's folder under ~/.claude/projects/ by replacing these characters with '-'.
 PROJECT_SLUG_REPLACED = re.compile(r"[^A-Za-z0-9]")
 
@@ -139,8 +143,8 @@ def environment_problems(mineru_home: Path, user_home: Path) -> List[str]:
 
     - agent-home is not empty (anything there is readable without a rule, and a CLAUDE.md or
       .claude/ there would configure the agent);
-    - a project settings file Claude Code reads (workspace, agent-home, git root) sets a key that
-      could widen permissions;
+    - a project settings.json (workspace, agent-home, git root) sets a key that could widen
+      permissions or change the agent's environment;
     - an auto-memory folder exists for the agent's working folder;
     - an agent definition or the wrapper is missing.
     """
