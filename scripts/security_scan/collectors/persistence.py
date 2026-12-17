@@ -26,7 +26,7 @@ from security_scan.machine_context import MachineContext
 from security_scan.removable_volumes import is_on_removable_volume, safe_is_dir, safe_is_file
 from security_scan.model import CollectorResult, SeverityHint, make_item, make_violation
 from security_scan.referenced_scripts import add_script_items, local_files_in_argv
-from security_scan.redaction import redact_argv, redact_text, redact_with_digest, value_digest
+from security_scan.redaction import redact_argv, redact_named_value, redact_with_digest, value_digest
 
 LAUNCHD_DIRECTORIES = {
     "user-agents": HOME / "Library" / "LaunchAgents",
@@ -60,7 +60,7 @@ def summarize_launchd_plist(plist: Dict[str, Any]) -> Dict[str, Any]:
         "keep_alive": bool(keepalive) if not isinstance(keepalive, dict) else "conditional",
     }  # type: Dict[str, Any]
     if environment:
-        summary["environment"] = {str(key): redact_text(str(value)) for key, value in sorted(environment.items())}
+        summary["environment"] = {str(key): redact_named_value(str(key), str(value)) for key, value in sorted(environment.items())}
         summary["environment_sha256"] = value_digest(json.dumps(environment, sort_keys=True, default=str))
     return summary
 
