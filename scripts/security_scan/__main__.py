@@ -7,6 +7,9 @@ Python 3.9 compatible (see config.py).
   scan                         run every collector, write snapshot + raw report; exit 0 even
                                with findings; 3 when the baseline is missing/unusable (never created here)
   pending                      list findings that differ from the baseline (newest snapshot)
+  inspect <finding-id>         read-only investigation of one finding in today's report (no shell)
+  check-indicators [--only-new-since YYYY-MM-DD]
+                               evaluate watch-list entries against the machine now
   approve --all|--id ID... --note "why"
                                fold pending findings into the baseline (the only writer of
                                approved entries); `--all` skips indicator matches
@@ -37,7 +40,9 @@ from security_scan.machine_context import MachineContext
 from security_scan.model import FindingKind
 from security_scan.baseline_integrity import append_approvals_log
 from security_scan.faq_sections import append_owner_note
-from security_scan.scan_pipeline import run_init, run_scan
+from security_scan.investigation import FindingNotFound, inspect_finding
+from security_scan.live_indicator_check import check_indicators_now, is_iso_date
+from security_scan.scan_pipeline import build_context, run_init, run_scan
 from security_scan.untrusted_text import clean_untrusted, is_safe_finding_id
 from security_scan.workspace_files import WorkspacePaths, read_json, write_json_atomically
 
@@ -148,6 +153,30 @@ def command_approve(paths: WorkspacePaths, approve_all: bool, requested_ids: Lis
     return 0
 
 
+def command_inspect(paths: WorkspacePaths, finding_identifier: str) -> int:
+    """Read-only investigation of one finding from today's report (id validated; no shell anywhere)."""
+    if not is_safe_finding_id(finding_identifier):
+        print("not a finding id: %s" % clean_untrusted(finding_identifier, 40), file=sys.stderr)
+        return 2
+    try:
+        lines = inspect_finding(paths, today_text(), finding_identifier, Path.home())
+    except FindingNotFound as missing:
+        print("finding %s: %s" % (finding_identifier, missing), file=sys.stderr)
+        return 2
+    print("\n".join(lines))
+    return 0
+
+
+def command_check_indicators(paths: WorkspacePaths, since: str) -> int:
+    """Evaluate watch-list entries (optionally only those added since a date) against the machine now."""
+    if since and not is_iso_date(since):
+        print("--only-new-since needs YYYY-MM-DD", file=sys.stderr)
+        return 2
+    context, max_depth = machine_context_for(paths)
+    print("\n".join(check_indicators_now(paths, context, max_depth, since, build_context)))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """argparse definition for the three commands."""
     parser = argparse.ArgumentParser(prog="python3 -m security_scan", description="Daily security scan.")
@@ -162,6 +191,10 @@ def build_parser() -> argparse.ArgumentParser:
     selection.add_argument("--all", action="store_true", help="every pending finding except indicator matches")
     selection.add_argument("--id", action="append", dest="ids", default=[], help="a finding id (repeatable)")
     approve.add_argument("--note", required=True, help="why this is approved")
+    inspect = commands.add_parser("inspect", help="read-only investigation of one finding in today's report")
+    inspect.add_argument("finding_id", help="a finding id from today's raw report")
+    check = commands.add_parser("check-indicators", help="evaluate the watch list against the machine now")
+    check.add_argument("--only-new-since", default="", help="only entries added on or after YYYY-MM-DD")
     return parser
 
 
@@ -176,6 +209,10 @@ def main(argv: List[str]) -> int:
             return command_scan(paths)
         if arguments.command == "init":
             return command_init(paths, arguments.force_reinit, arguments.note)
+        if arguments.command == "inspect":
+            return command_inspect(paths, arguments.finding_id)
+        if arguments.command == "check-indicators":
+            return command_check_indicators(paths, arguments.only_new_since)
         if arguments.command == "pending":
             return command_pending(paths)
         return command_approve(paths, arguments.all, arguments.ids, arguments.note)
