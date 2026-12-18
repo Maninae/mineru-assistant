@@ -186,6 +186,10 @@
   setStatus('Tap Continue to open the form for this link.', false);
   continueButton.hidden = false;
   var continueArmedAt = Date.now() + CONTINUE_ARMING_DELAY_MS;
+  // A page loaded behind another window must not be pre-armed when it surfaces.
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') continueArmedAt = Date.now() + CONTINUE_ARMING_DELAY_MS;
+  });
   continueButton.addEventListener('click', function (event) {
     if (!event.isTrusted || continueButton.hidden || Date.now() < continueArmedAt) return;
     continueButton.hidden = true;

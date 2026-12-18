@@ -24,7 +24,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -37,10 +37,11 @@ DNS_LABEL_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 @dataclass(frozen=True)
 class DeviceIdentity:
-    """`key`: the device's block key (node IPv4, else the address itself; None when unknown). `label`: DNS label."""
+    """`key`: block key (node IPv4, else the address; None when untrusted). `label`: DNS label. `addresses`: all of the node's."""
 
     key: Optional[str]
     label: Optional[str]
+    addresses: Tuple[str, ...] = ()
 
 
 def canonical_address(address: str) -> Optional[str]:
@@ -69,7 +70,7 @@ def parse_status(status: Dict) -> Dict[str, DeviceIdentity]:
         first_label = dns_name.split(".", 1)[0]
         label = first_label if DNS_LABEL_PATTERN.fullmatch(first_label) else None
         for address in addresses:
-            mapping[address] = DeviceIdentity(key=key, label=label)
+            mapping[address] = DeviceIdentity(key=key, label=label, addresses=tuple(addresses))
     return mapping
 
 
@@ -96,7 +97,7 @@ class TailnetDeviceDirectory:
             may_refresh = self.last_attempt_at is None or now - self.last_attempt_at >= REFRESH_MIN_INTERVAL_SECONDS
             if (stale or missing) and may_refresh:
                 self.refresh(now)
-            return self.mapping.get(canonical, DeviceIdentity(key=canonical, label=None))
+            return self.mapping.get(canonical, DeviceIdentity(key=canonical, label=None, addresses=(canonical,)))
 
     def refresh(self, now: float) -> None:
         """Reload the mapping; on any failure keep the old one (callers hold the lock)."""

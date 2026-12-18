@@ -18,6 +18,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lib import secret_tokens  # noqa: E402
@@ -277,12 +278,41 @@ class BlockTest(TokenStoreTestBase):
         self.assertEqual((first.block_started.scope, first.block_started.reason), (GLOBAL_BLOCK_SCOPE, BLOCK_REASON_STATE_UNREADABLE))
         self.assertIsNone(self.store.check("x" * 43, source=DEVICE_A).block_started, "reported once")
 
-    def test_block_also_applies_to_the_raw_address_alias(self):
+    def test_block_applies_to_every_address_of_the_device(self):
         self.miss("fd7a:115c:a1e0::30")
         token = self.store.mint("passport-number", False)
-        result = self.store.check(token, source="100.64.0.30", alias="fd7a:115c:a1e0::30")
-        self.assertTrue(result.blocked)
-        self.assertFalse(self.store.check(token, source="100.64.0.31", alias="fd7a:115c:a1e0::31").blocked)
+        node_addresses = ("100.64.0.30", "fd7a:115c:a1e0::30")
+        self.assertTrue(self.store.check(token, source="100.64.0.30", aliases=("fd7a:115c:a1e0::30",)).blocked)
+        self.assertTrue(self.store.check(token, source="100.64.0.30", aliases=node_addresses).blocked,
+                        "the node's IPv4 is blocked too once the directory lists both addresses")
+        self.assertFalse(self.store.check(token, source="100.64.0.31", aliases=("fd7a:115c:a1e0::31",)).blocked)
+
+    def test_transient_open_errors_are_raised_not_treated_as_corruption(self):
+        import errno
+        token = self.store.mint("passport-number", False)
+        real_open = os.open
+        def flaky_open(path, flags, *args):
+            if str(path).endswith("pending-tokens.json") and not flags & os.O_WRONLY:
+                raise OSError(errno.EMFILE, "Too many open files")
+            return real_open(path, flags, *args)
+        with mock.patch.object(secret_tokens.os, "open", flaky_open):
+            with self.assertRaises(OSError):
+                self.store.check(token, source=DEVICE_A)
+        self.assertIsNotNone(self.store.check(token, source=DEVICE_A).pending, "links and blocks survive a transient error")
+        self.assertIsNone(self.store.active_blocks().global_until)
+
+    def test_pathologically_nested_state_fails_closed_and_is_replaced(self):
+        state_path = self.state_dir / "pending-tokens.json"
+        self.store.mint("passport-number", False)
+        state_path.write_text("[" * 100000)
+        self.assertTrue(self.store.check("x" * 43).blocked)
+        self.assertIsInstance(json.loads(state_path.read_text()), dict)
+
+    def test_clear_blocks_reports_a_repaired_state_file(self):
+        self.store.mint("passport-number", False)
+        (self.state_dir / "pending-tokens.json").write_text("{corrupt")
+        self.assertTrue(self.store.clear_blocks())
+        self.assertFalse(self.store.clear_blocks())
 
     def test_missing_state_file_is_not_a_block(self):
         self.assertFalse(self.store.check("x" * 43, source=DEVICE_A).blocked)

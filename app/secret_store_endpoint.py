@@ -60,6 +60,11 @@ def resolve_device(client_address: Optional[str]) -> DeviceIdentity:
     """The requesting device (key None when the dispatcher could not trust the source)."""
     return DEVICE_DIRECTORY.resolve(client_address)
 
+
+def device_aliases(device: DeviceIdentity, client_address: Optional[str]) -> Tuple[str, ...]:
+    """Every address a block on this device may sit under: the node's addresses plus the raw one."""
+    return tuple(device.addresses) + ((client_address,) if client_address else ())
+
 # Stricter than the app's DEFAULT_CSP: no inline style, no data: images, no frames, nothing third-party.
 SECRET_PAGE_CSP = (
     "default-src 'none'; "
@@ -170,7 +175,7 @@ def handle_secret_check_post(_match, _query, raw_body: bytes, host: Optional[str
     try:
         token = parse_json_object(raw_body).get("token")
         device = resolve_device(client_source)
-        token_check = TOKEN_STORE.check(token, source=device.key, alias=client_source)
+        token_check = TOKEN_STORE.check(token, source=device.key, aliases=device_aliases(device, client_source))
         report_block(token_check, device)
         if token_check.pending is None:
             return not_found_response()
@@ -193,7 +198,7 @@ def handle_secret_store_post(_match, _query, raw_body: bytes, host: Optional[str
         request_fields = parse_json_object(raw_body)
         token = request_fields.get("token")
         device = resolve_device(client_source)
-        token_check = TOKEN_STORE.check(token, source=device.key, alias=client_source)
+        token_check = TOKEN_STORE.check(token, source=device.key, aliases=device_aliases(device, client_source))
         report_block(token_check, device)
         if token_check.pending is None:
             return not_found_response()
@@ -211,7 +216,7 @@ def handle_secret_store_post(_match, _query, raw_body: bytes, host: Optional[str
             token,
             lambda pending: secret_keychain_writer.write_secret_to_keychain(pending.name, value, note),
             source=device.key,
-            alias=client_source,
+            aliases=device_aliases(device, client_source),
         )
         report_block(redeem_result, device)
         if not redeem_result.token_valid:

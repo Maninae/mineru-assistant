@@ -317,9 +317,11 @@ class StoreRouteTest(SecretEndpointTestBase):
         raw = "fd7a:115c:a1e0::30"
         for _ in range(BAD_TOKEN_LIMIT):
             self.post("/api/secret/check", {"token": "z" * 43}, headers={"X-Forwarded-For": raw})
-        mapped = lambda ip: secret_store_endpoint.DeviceIdentity("100.64.0.30" if ip == raw else ip, None)
+        node = ("100.64.0.30", raw)
+        mapped = lambda ip: secret_store_endpoint.DeviceIdentity("100.64.0.30" if ip in node else ip, None, node if ip in node else ())
         with mock.patch.object(secret_store_endpoint, "resolve_device", mapped):
             self.assertEqual(self.store_value(token, headers={"X-Forwarded-For": raw})[0], 404)
+            self.assertEqual(self.store_value(token, headers={"X-Forwarded-For": "100.64.0.30"})[0], 404, "the node's other address too")
         self.assertEqual(self.writes, [])
 
     def test_unreadable_state_alerts_with_its_own_cause(self):

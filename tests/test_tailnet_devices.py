@@ -69,6 +69,10 @@ class TailnetDevicesTest(unittest.TestCase):
         self.assertIsNone(self.directory.resolve("100.64.0.3").label, "an invalid DNS label gives no name")
         self.assertIsNone(self.directory.resolve("fd7a:115c:a1e0::4").label, "no DNSName gives no name")
 
+    def test_identity_lists_all_node_addresses(self):
+        self.assertEqual(set(self.directory.resolve("100.64.0.2").addresses), {"100.64.0.2", "fd7a:115c:a1e0::2"})
+        self.assertEqual(self.directory.resolve("100.99.0.9").addresses, ("100.99.0.9",))
+
     def test_unknown_address_and_none(self):
         self.assertEqual(self.directory.resolve("100.99.0.9").key, "100.99.0.9")
         self.assertIsNone(self.directory.resolve("100.99.0.9").label)

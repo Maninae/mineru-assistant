@@ -23,6 +23,7 @@ Both sides go through `SecretTokenStore`, the only code that reads or writes the
 Python 3.9-compatible (runs under /usr/bin/python3). Stdlib only.
 """
 
+import errno
 import fcntl
 import hashlib
 import hmac
@@ -36,7 +37,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional
+from typing import Callable, Dict, Iterator, List, Optional, Sequence
 
 from lib.secret_block_state import (  # noqa: F401 - re-exported for callers and tests
     BAD_TOKEN_LIMIT,
@@ -81,6 +82,7 @@ STATE_FILE_NAME = "pending-tokens.json"
 LOCK_FILE_NAME = "pending-tokens.lock"
 STATE_FORMAT_VERSION = 4
 UNREADABLE_BLOCK_EVENT_KEY = "_unreadable_block_event"  # in-memory only; never written
+TRANSIENT_OPEN_ERRNOS = {errno.EMFILE, errno.ENFILE, errno.EINTR, errno.EAGAIN, errno.ENOMEM}
 
 
 def is_valid_secret_name(name: object) -> bool:
@@ -196,17 +198,17 @@ class SecretTokenStore:
             self.remember_retired(state, evicted["token_sha256"], now)
         state["pending"] = pending[-MAX_PENDING_TOKENS:]
 
-    def check(self, raw_token: object, source: Optional[str] = None, alias: Optional[str] = None) -> TokenCheck:
+    def check(self, raw_token: object, source: Optional[str] = None, aliases: Sequence[str] = ()) -> TokenCheck:
         """Report what the token grants WITHOUT consuming it; a miss counts against `source` (a device key).
 
-        `alias` (the raw address when `source` is a mapped key) is also checked for a block, never counted.
+        `aliases` (the device's other addresses and the raw one) are checked for a block, never counted.
         """
         now = self.clock()
         key = source_key(source)
-        alias_key = source_key(alias) if alias else None
+        alias_keys = tuple(source_key(alias) for alias in aliases)
         with self.locked_state() as state:
             unreadable_event = state.pop(UNREADABLE_BLOCK_EVENT_KEY, None)
-            if is_blocked(state, key, now, alias_key):
+            if is_blocked(state, key, now, alias_keys):
                 return TokenCheck(pending=None, blocked=True, block_started=unreadable_event)
             entry = self.find_entry(state, raw_token, now)
             if entry is None:
@@ -214,7 +216,7 @@ class SecretTokenStore:
             return TokenCheck(pending=self.entry_to_pending(entry))
 
     def redeem(self, raw_token: object, write_value: Callable[[PendingSecret], bool], source: Optional[str] = None,
-               alias: Optional[str] = None) -> RedeemResult:
+               aliases: Sequence[str] = ()) -> RedeemResult:
         """Run `write_value` for the token's name and burn the token only if it returned True.
 
         The lock is held across the block check, the write and the burn, so a block that lands meanwhile
@@ -222,10 +224,10 @@ class SecretTokenStore:
         """
         now = self.clock()
         key = source_key(source)
-        alias_key = source_key(alias) if alias else None
+        alias_keys = tuple(source_key(alias) for alias in aliases)
         with self.locked_state() as state:
             unreadable_event = state.pop(UNREADABLE_BLOCK_EVENT_KEY, None)
-            if is_blocked(state, key, now, alias_key):
+            if is_blocked(state, key, now, alias_keys):
                 return RedeemResult(pending=None, token_valid=False, blocked=True, block_started=unreadable_event)
             entry = self.find_entry(state, raw_token, now)
             if entry is None:
@@ -244,11 +246,12 @@ class SecretTokenStore:
             state.pop(UNREADABLE_BLOCK_EVENT_KEY, None)
             return active_blocks(state, now)
 
-    def clear_blocks(self) -> None:
-        """Lift every block and forget every bad-token count (the documented manual reset)."""
+    def clear_blocks(self) -> bool:
+        """Lift every block and forget every bad-token count. True when it also replaced a broken state file."""
         with self.locked_state() as state:
-            state.pop(UNREADABLE_BLOCK_EVENT_KEY, None)
+            repaired = state.pop(UNREADABLE_BLOCK_EVENT_KEY, None) is not None
             clear_all_blocks(state)
+        return repaired
 
     # --- State helpers (callers hold the lock) ----------------------------------------------------
 
@@ -360,11 +363,13 @@ class SecretTokenStore:
         except FileNotFoundError:
             return state
         except OSError as open_error:
+            if open_error.errno in TRANSIENT_OPEN_ERRNOS:
+                raise  # out of descriptors or interrupted: retryable, never a reason to drop links or block
             return self.fail_closed(state, now, "unreadable (errno %s)" % open_error.errno)
         try:
             with os.fdopen(state_fd, "r", encoding="utf-8") as state_file:
                 parsed = json.load(state_file)
-        except (OSError, ValueError) as parse_error:
+        except (OSError, ValueError, RecursionError) as parse_error:
             return self.fail_closed(state, now, "not valid JSON (%s)" % type(parse_error).__name__)
         if not isinstance(parsed, dict):
             return self.fail_closed(state, now, "not a JSON object")

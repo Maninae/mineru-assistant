@@ -24,7 +24,8 @@ from secret_command.telegram_notice import append_log, mineru_home  # noqa: E402
 def main(argv: List[str]) -> int:
     token_store = SecretTokenStore(default_state_dir(mineru_home()))
     blocks = token_store.active_blocks()
-    token_store.clear_blocks()
+    if token_store.clear_blocks():
+        print("the token state file was unreadable and has been replaced; any open links were dropped")
     lifted = ["everyone"] if blocks.global_until is not None else []
     lifted += sorted(blocks.devices)
     for scope in lifted:

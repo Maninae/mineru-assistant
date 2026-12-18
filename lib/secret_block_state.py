@@ -28,7 +28,7 @@ one chosen device.
 import ipaddress
 import math
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
 BAD_TOKEN_LIMIT = 10
 BAD_TOKEN_WINDOW_SECONDS = 900
@@ -121,11 +121,15 @@ def global_block_until(state: Dict, now: float) -> Optional[float]:
     return until if is_finite_number(until) and until > now else None
 
 
-def is_blocked(state: Dict, key: str, now: float, alias: Optional[str] = None) -> bool:
-    """Blocked globally, or as `key`, or as `alias` (the raw address, in case the key mapping changed)."""
+def is_blocked(state: Dict, key: str, now: float, aliases: Sequence[str] = ()) -> bool:
+    """Blocked globally, as `key`, or under any alias (the device's other addresses, the raw address).
+
+    Aliases matter when a block began while the address-to-device lookup was down and so sits under a raw
+    address rather than the node key.
+    """
     if global_block_until(state, now) is not None:
         return True
-    for candidate in (key, alias):
+    for candidate in (key,) + tuple(aliases):
         until = state.get("sources", {}).get(candidate, {}).get("blocked_until") if candidate else None
         if is_finite_number(until) and until > now:
             return True
