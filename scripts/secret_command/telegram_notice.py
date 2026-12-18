@@ -30,7 +30,9 @@ def send_telegram_html(html_text: str) -> bool:
     """Send one HTML-formatted message. Any failure (config, allowlist, network) returns False."""
     outbox_path = os.environ.get(OUTBOX_ENV_VAR)
     if outbox_path:
-        with open(outbox_path, "a", encoding="utf-8") as outbox_file:
+        outbox_fd = os.open(outbox_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, LOG_FILE_MODE)
+        os.fchmod(outbox_fd, LOG_FILE_MODE)  # it holds live links
+        with os.fdopen(outbox_fd, "a", encoding="utf-8") as outbox_file:
             outbox_file.write(html_text + "\n---\n")
         return True
     try:

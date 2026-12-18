@@ -6,6 +6,9 @@
  * so the server's write-guard for Content-Type=application/json passes)
  * and, on success, reloads the app shell — the freshly-set cookie carries
  * the session forward.
+ *
+ * A `/secret` store link that lands here keeps its one-time token (the URL fragment) in memory only: it is
+ * wiped from the address bar at once and the page returns to the form after unlock.
  */
 (function () {
   'use strict';
@@ -16,6 +19,16 @@
   var message = document.getElementById('lock-message');
 
   if (!form || !input || !button || !message) return;
+
+  var SECRET_TOKEN_FRAGMENT_PATTERN = /^#[A-Za-z0-9_-]{43}$/;
+  var returnTo = '/';
+  var onSecretForm = window.location.pathname === '/secret' || window.location.pathname === '/secret/';
+  if (onSecretForm && SECRET_TOKEN_FRAGMENT_PATTERN.test(window.location.hash)) {
+    returnTo = '/secret' + window.location.hash;
+    if (window.history && window.history.replaceState) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }
 
   function showMessage(text, tone) {
     message.textContent = text || '';
@@ -46,7 +59,13 @@
       if (response.status === 200) {
         showMessage('Unlocked. Loading…', 'ok');
         // Full navigation so the shell boots cleanly with the new cookie.
-        window.location.replace('/');
+        if (returnTo === '/') {
+          window.location.replace('/');
+        } else {
+          // Same path as this page, so replace() would only change the fragment: restore it, then reload.
+          window.history.replaceState(null, '', returnTo);
+          window.location.reload();
+        }
         return;
       }
       if (response.status === 429) {

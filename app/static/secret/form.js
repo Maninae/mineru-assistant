@@ -7,12 +7,17 @@
  *   successful store does.
  * - The value is read from the field only at Save, sent once, and the fields are cleared on success.
  *   Nothing is written to storage, cookies, or the console.
+ * - The value field is type=password (a secure field: the phone keyboard does not learn it); Show flips
+ *   it to text while the operator checks it.
+ * - One save in flight at a time, and once "Stored" shows nothing downgrades it (a double Enter used to
+ *   replace the success page with "Link not valid").
  */
 (function () {
   'use strict';
 
   var TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
   var PRINTABLE_ASCII_PATTERN = /^[\x20-\x7e]*$/;
+  var NOTE_TEXT_PATTERN = /^[\x20-\x5b\x5d-\x7e]*$/;  // printable ASCII minus backslash
   var DEAD_LINK_TEXT = 'This link has expired or was already used. Send /secret <name> in Telegram for a new one.';
   // A reload lands here too (the token was wiped from the URL on first load); the link itself still works.
   var NO_TOKEN_TEXT = 'Open the link from Telegram again. An unused link keeps working for 10 minutes.';
@@ -34,6 +39,8 @@
   var toggleButton = document.getElementById('toggle');
   var saveButton = document.getElementById('save');
   var finePrint = document.getElementById('fine-print');
+  var saveInFlight = false;
+  var stored = false;
 
   function postJson(path, payload) {
     return fetch(path, {
@@ -52,6 +59,7 @@
   }
 
   function showDeadLink(message) {
+    if (stored) return;
     oneTimeToken = '';
     valueInput.value = '';
     noteInput.value = '';
@@ -61,6 +69,7 @@
   }
 
   function showStored(name) {
+    stored = true;
     oneTimeToken = '';
     valueInput.value = '';
     noteInput.value = '';
@@ -80,7 +89,7 @@
   }
 
   function setValueVisible(visible) {
-    valueInput.classList.toggle('masked', !visible);
+    valueInput.type = visible ? 'text' : 'password';
     toggleButton.textContent = visible ? 'Hide' : 'Show';
     toggleButton.setAttribute('aria-pressed', visible ? 'true' : 'false');
   }
@@ -90,13 +99,14 @@
     if (value.length > 256 || !PRINTABLE_ASCII_PATTERN.test(value)) {
       return 'The value must be plain keyboard text (letters, digits, punctuation, spaces), up to 256 characters.';
     }
-    if (note.length > 200 || !PRINTABLE_ASCII_PATTERN.test(note)) {
-      return 'The note must be plain keyboard text, up to 200 characters.';
+    if (note.length > 200 || !NOTE_TEXT_PATTERN.test(note)) {
+      return 'The note must be plain keyboard text without a backslash, up to 200 characters.';
     }
     return '';
   }
 
   function save() {
+    if (saveInFlight || stored || !oneTimeToken) return;
     var value = valueInput.value;
     var note = noteInput.value;
     var problem = validateLocally(value, note);
@@ -104,11 +114,13 @@
       setStatus(problem, true);
       return;
     }
+    saveInFlight = true;
     saveButton.disabled = true;
     setStatus('Saving…', false);
     postJson('/api/secret/store', { token: oneTimeToken, value: value, note: note })
       .then(function (response) {
         value = '';
+        saveInFlight = false;
         return response.json().catch(function () { return {}; }).then(function (body) {
           if (response.status === 200 && typeof body.stored === 'string') {
             showStored(body.stored);
@@ -122,13 +134,15 @@
       })
       .catch(function () {
         value = '';
+        saveInFlight = false;
+        if (stored) return;
         setStatus('Could not reach the Mac. Check the connection and try again.', true);
         saveButton.disabled = false;
       });
   }
 
   toggleButton.addEventListener('click', function () {
-    setValueVisible(valueInput.classList.contains('masked'));
+    setValueVisible(valueInput.type === 'password');
   });
   saveButton.addEventListener('click', save);
   [valueInput, noteInput].forEach(function (input) {

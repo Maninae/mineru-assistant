@@ -26,7 +26,7 @@ from test_http_security import _HttpTestCaseBase  # noqa: E402
 
 import secret_store_endpoint  # noqa: E402
 import server as server_module  # noqa: E402
-from lib.secret_tokens import BAD_TOKEN_LIMIT, TOKEN_TTL_SECONDS, SecretTokenStore  # noqa: E402
+from lib.secret_tokens import BAD_TOKEN_LIMIT, LOCKOUT_SECONDS, TOKEN_TTL_SECONDS, SecretTokenStore  # noqa: E402
 
 DUMMY_VALUE = "ZZDUMMY-9931-value"
 DUMMY_NOTE = "kept in the blue folder"
@@ -120,6 +120,7 @@ class FormPageTest(SecretEndpointTestBase):
         self.assertNotIn("http://", text)
         self.assertNotIn("https://", text)
         self.assertIn('autocomplete="off"', text)
+        self.assertRegex(text, r'<input id="value"[^>]*type="password"')
 
     def test_get_never_touches_tokens(self):
         token = self.store.mint("passport-number", False)
@@ -279,13 +280,47 @@ class StoreRouteTest(SecretEndpointTestBase):
             self.assertNotIn(DUMMY_NOTE, line)
             self.assertNotIn(token, line)
 
-    def test_lockout_notifies_once_and_cancels_links(self):
+    def test_lockout_blocks_then_lifts_and_alerts_once(self):
         token = self.store.mint("passport-number", False)
         for _ in range(BAD_TOKEN_LIMIT):
             self.post("/api/secret/check", {"token": "z" * 43})
         self.assertEqual(self.notices, [["lockout"]])
         self.assertEqual(self.store_value(token)[0], 404)
-        self.assertEqual(self.notices, [["lockout"]])
+        self.assertEqual(self.writes, [])
+        self.clock.now += LOCKOUT_SECONDS
+        self.assertEqual(self.store_value(token)[0], 200, "the operator's link survives the lockout")
+        for _ in range(BAD_TOKEN_LIMIT):
+            self.post("/api/secret/store", {"token": "z" * 43, "value": "v"})
+        self.assertEqual(self.notices, [["lockout"], ["stored", "passport-number"]], "a second trip inside the hour must not alert again")
+
+    def test_double_submit_replay_does_not_count_toward_lockout(self):
+        token = self.store.mint("passport-number", False)
+        self.assertEqual(self.store_value(token)[0], 200)
+        for _ in range(BAD_TOKEN_LIMIT * 2):
+            self.assertEqual(self.store_value(token)[0], 404)
+        self.assertEqual(self.notices, [["stored", "passport-number"]])
+        self.assertEqual(self.store_value(self.store.mint("other-name", False))[0], 200)
+
+    def test_dead_token_404_is_identical_to_unknown_route_404(self):
+        self.store.mint("passport-number", False)
+        _s1, dead_headers, dead_body = self.post("/api/secret/check", {"token": "q" * 43})
+        _s2, unknown_headers, unknown_body = self.post("/api/nope", {"token": "q" * 43})
+        self.assertEqual(dead_body, unknown_body)
+        dead_headers.pop("Date", None)
+        unknown_headers.pop("Date", None)
+        self.assertEqual(dead_headers, unknown_headers)
+
+    def test_junk_content_length_is_400_without_traceback(self):
+        status, _headers, _body = self.fx.request("POST", "/api/secret/store", body=b"{}", extra_headers={
+            "Content-Type": "application/json", "Origin": "http://127.0.0.1:%d" % self.fx.port, "Content-Length": "CANARY-LEN-77"})
+        self.assertEqual(status, 400)
+        for line in self.log_lines:
+            self.assertNotIn("CANARY-LEN-77", line)
+            self.assertNotIn("Traceback", line)
+
+    def test_note_with_backslash_is_400(self):
+        token = self.store.mint("passport-number", False)
+        self.assertEqual(self.store_value(token, note="drawer\\2")[0], 400)
         self.assertEqual(self.writes, [])
 
 

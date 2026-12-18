@@ -154,7 +154,28 @@ class MintTest(CliTestBase):
         for _ in range(BAD_TOKEN_LIMIT):
             store.check("q" * 43)
         cli.main(["passport-number"])
-        self.assertIn("too many bad link attempts", self.messages()[0])
+        self.assertIn("paused after repeated bad link attempts", self.messages()[0])
+        self.assertRegex(self.messages()[0], r"until \d{1,2}:\d{2}")
+
+    def test_broken_token_dir_is_not_reported_as_lockout(self):
+        state_dir = default_state_dir(self.home)
+        state_dir.parent.mkdir(parents=True)
+        real_dir = Path(self.tempdir.name) / "elsewhere"
+        real_dir.mkdir()
+        state_dir.symlink_to(real_dir)
+        cli.main(["passport-number"])
+        self.assertIn("token store error: PermissionError", self.messages()[0])
+        self.assertNotIn("bad link attempts", self.messages()[0])
+
+    def test_link_is_an_explicit_anchor(self):
+        cli.main(["passport-number"])
+        message = self.messages()[0]
+        token = LINK_PATTERN.search(message).group(2)
+        self.assertIn('<a href="https://box.example-tailnet.ts.net:8443/secret#%s">' % token, message)
+
+    def test_outbox_seam_file_is_private(self):
+        cli.main(["passport-number"])
+        self.assertEqual(stat.S_IMODE(os.stat(self.outbox).st_mode), 0o600)
 
     def test_keychain_lookup_failure_replies(self):
         with mock.patch.object(cli.keychain_names, "secret_exists", side_effect=subprocess.TimeoutExpired("security", 15)):
@@ -196,6 +217,38 @@ class BaseUrlTest(unittest.TestCase):
 
 
 class RunShTest(unittest.TestCase):
+    def test_cwd_modules_cannot_shadow_imports(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            temp = Path(tempdir)
+            hostile_cwd = temp / "cwd"
+            hostile_cwd.mkdir()
+            for module_name in ("html", "secrets", "json"):
+                (hostile_cwd / (module_name + ".py")).write_text("raise SystemExit('shadowed %s')\n" % module_name)
+            (hostile_cwd / "lib").mkdir()
+            (hostile_cwd / "lib" / "__init__.py").write_text("raise SystemExit('shadowed lib')\n")
+            environment = dict(os.environ)
+            environment.update({"MINERU_HOME": str(temp / "home"), "SECRET_COMMAND_TELEGRAM_OUTBOX": str(temp / "outbox.txt")})
+            result = subprocess.run([str(RUN_SH)], cwd=str(hostile_cwd), env=environment, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("shadowed", result.stderr)
+
+    def test_crash_class_lands_in_command_log(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            temp = Path(tempdir)
+            fake_deliver = temp / "fake_deliver.py"
+            fake_deliver.write_text("pass\n")
+            environment = dict(os.environ)
+            environment.update({
+                "MINERU_HOME": str(temp / "home"),
+                "SECRET_COMMAND_TELEGRAM_OUTBOX": str(temp),
+                "SECRET_COMMAND_DELIVER_BIN": str(fake_deliver),
+            })
+            subprocess.run([str(RUN_SH), "123-45-6789"], env=environment, capture_output=True, text=True, timeout=60)
+            log_text = (temp / "home" / "logs" / "secret-command" / "command.log").read_text()
+            self.assertIn("crash", log_text)
+            self.assertIn("IsADirectoryError", log_text)
+            self.assertNotIn("123-45-6789", log_text)
+
     def test_fallback_alert_when_cli_cannot_reply(self):
         with tempfile.TemporaryDirectory() as tempdir:
             temp = Path(tempdir)

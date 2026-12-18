@@ -13,6 +13,8 @@ exact shape scripts/store-secret.sh creates and scripts/serve-secret.py reads.
   quote the command line. Callers get a bool only.
 - Values and notes are printable ASCII on one line (`security -w` prints anything else as hex, which
   serve-secret.py would then text verbatim), so the line-based stdin protocol cannot be split or injected.
+  Notes also refuse a backslash: `security` prints such a comment as hex and serve-secret.py drops it.
+- `-j` is always passed (empty clears it): `-U` without `-j` would keep a replaced item's old note.
 
 Python 3.9-compatible. Stdlib only.
 """
@@ -29,6 +31,7 @@ SECRET_SERVICE_PREFIX = "mineru-secret-"
 SECURITY_TIMEOUT_SECONDS = 15
 SECRET_NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 PRINTABLE_ASCII_PATTERN = re.compile(r"[\x20-\x7e]*")
+NOTE_TEXT_PATTERN = re.compile(r"[\x20-\x5b\x5d-\x7e]*")  # printable ASCII minus backslash
 MAX_SECRET_VALUE_CHARS = 256
 MAX_SECRET_NOTE_CHARS = 200
 
@@ -47,17 +50,21 @@ def is_storable_text(text: str, max_chars: int, allow_empty: bool) -> bool:
     return PRINTABLE_ASCII_PATTERN.fullmatch(text) is not None
 
 
+def is_storable_note(note: str) -> bool:
+    """Optional note: printable ASCII without backslash, one line, within the cap."""
+    return is_storable_text(note, MAX_SECRET_NOTE_CHARS, allow_empty=True) and NOTE_TEXT_PATTERN.fullmatch(note) is not None
+
+
 def build_add_command_line(name: str, value: str, note: str) -> str:
-    """The single stdin line for `security -i`: add-or-replace (-U) the item, label, optional comment."""
+    """The single stdin line for `security -i`: add-or-replace (-U) the item, label, comment (always set)."""
     parts = [
         "add-generic-password", "-U",
         "-a", KEYCHAIN_ACCOUNT,
         "-s", quote_for_security_interactive(SECRET_SERVICE_PREFIX + name),
         "-l", quote_for_security_interactive("Mineru secret: " + name),
+        "-j", quote_for_security_interactive(note),
+        "-w", quote_for_security_interactive(value),
     ]
-    if note:
-        parts += ["-j", quote_for_security_interactive(note)]
-    parts += ["-w", quote_for_security_interactive(value)]
     return " ".join(parts) + "\n"
 
 
@@ -73,7 +80,7 @@ def write_secret_to_keychain(name: str, value: str, note: str) -> bool:
     if not is_storable_text(value, MAX_SECRET_VALUE_CHARS, allow_empty=False):
         logger.warning("secret write refused for %s: value failed validation", name)
         return False
-    if not is_storable_text(note, MAX_SECRET_NOTE_CHARS, allow_empty=True):
+    if not is_storable_note(note):
         logger.warning("secret write refused for %s: note failed validation", name)
         return False
     command_line = build_add_command_line(name, value, note)

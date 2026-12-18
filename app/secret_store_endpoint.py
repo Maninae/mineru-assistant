@@ -8,14 +8,15 @@ Routes (wired in server.py):
 
 - The token (minted by scripts/secret_command/, state in lib/secret_tokens.py) is the only capability; the
   routes work the same with the passphrase gate off, and stay behind it when it is on.
-- Every failed token (unknown, malformed, expired, used, locked out) gets the same 404 as an unknown route.
+- Every failed token (unknown, malformed, expired, used, locked out) gets the dispatcher's own unknown-route
+  404 (same body and headers).
 - `check` never consumes; only a store whose Keychain write succeeded burns the token.
 - Both POSTs require a present, allowlisted Origin (`requires_origin`, enforced by server.py's write guard)
   on top of its JSON content-type check, and cap the body at SECRET_MAX_BODY_BYTES.
 - The value lives only in the request body and on its way to app/secret_keychain_writer.py. It is never
   logged, echoed in a response, or attached to an exception: every handler catches everything and logs
   the exception class name only.
-- On a stored value (and on a bad-token lockout) a detached `secret_command.notify` process sends one
+- On a stored value (and on a bad-token lockout, at most hourly) a detached `secret_command.notify` process sends one
   Telegram line naming the secret; this process never handles the bot token.
 
 Python 3.9-compatible. Stdlib only.
@@ -30,7 +31,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from config import MINERU_HOME, STATIC_DIR
-from http_helpers import BASE_SECURITY_HEADERS
+from http_helpers import BASE_SECURITY_HEADERS, error_response
 import secret_keychain_writer
 
 # `lib/` sits beside `app/` in the engine clone (same anchoring as feeds.py and unlock_gate.py).
@@ -60,7 +61,7 @@ SECRET_PAGE_CSP = (
 )
 
 INVALID_VALUE_MESSAGE = "The value must be 1-256 characters of plain keyboard text (letters, digits, punctuation, spaces) on one line."
-INVALID_NOTE_MESSAGE = "The note must be at most 200 characters of plain keyboard text on one line."
+INVALID_NOTE_MESSAGE = "The note must be at most 200 characters of plain keyboard text on one line, without a backslash."
 
 
 def secret_route_headers(content_type: str, body_length: int) -> Dict[str, str]:
@@ -80,8 +81,8 @@ def secret_json_response(payload: Dict, status: int) -> Tuple[int, Dict[str, str
 
 
 def not_found_response() -> Tuple[int, Dict[str, str], bytes]:
-    """Byte-identical to the dispatcher's unknown-route 404 body, so a dead token looks like no route."""
-    return secret_json_response({"error": "not found"}, 404)
+    """The dispatcher's own unknown-route 404 (same body and headers), so a dead token looks like no route."""
+    return error_response(404, "not found")
 
 
 def parse_json_object(raw_body: bytes) -> Dict:
@@ -125,9 +126,11 @@ def spawn_notifier(arguments: List[str]) -> None:
         logger.warning("secret notifier failed to start (errno %s)", spawn_error.errno)
 
 
-def notify_lockout_if_started(lockout_started: bool) -> None:
-    if lockout_started:
-        logger.warning("secret store: bad-token limit reached; pending links cancelled")
+def report_lockout(token_result) -> None:
+    """Log every trip of the bad-token limit; alert on Telegram only when the store says one is due."""
+    if token_result.lockout_started:
+        logger.warning("secret store: bad-token limit reached; token checks paused")
+    if token_result.alert_due:
         spawn_notifier(["lockout"])
 
 
@@ -147,7 +150,7 @@ def handle_secret_check_post(_match, _query, raw_body: bytes, host: Optional[str
     try:
         token = parse_json_object(raw_body).get("token")
         token_check = TOKEN_STORE.check(token)
-        notify_lockout_if_started(token_check.lockout_started)
+        report_lockout(token_check)
         if token_check.pending is None:
             return not_found_response()
         pending = token_check.pending
@@ -168,7 +171,7 @@ def handle_secret_store_post(_match, _query, raw_body: bytes, host: Optional[str
         request_fields = parse_json_object(raw_body)
         token = request_fields.get("token")
         token_check = TOKEN_STORE.check(token)
-        notify_lockout_if_started(token_check.lockout_started)
+        report_lockout(token_check)
         if token_check.pending is None:
             return not_found_response()
 
@@ -178,14 +181,14 @@ def handle_secret_store_post(_match, _query, raw_body: bytes, host: Optional[str
             note = ""
         if not secret_keychain_writer.is_storable_text(value, secret_keychain_writer.MAX_SECRET_VALUE_CHARS, allow_empty=False):
             return secret_json_response({"error": INVALID_VALUE_MESSAGE}, 400)
-        if not secret_keychain_writer.is_storable_text(note, secret_keychain_writer.MAX_SECRET_NOTE_CHARS, allow_empty=True):
+        if not isinstance(note, str) or not secret_keychain_writer.is_storable_note(note):
             return secret_json_response({"error": INVALID_NOTE_MESSAGE}, 400)
 
         redeem_result = TOKEN_STORE.redeem(
             token,
             lambda pending: secret_keychain_writer.write_secret_to_keychain(pending.name, value, note),
         )
-        notify_lockout_if_started(redeem_result.lockout_started)
+        report_lockout(redeem_result)
         if not redeem_result.token_valid:
             return not_found_response()
         if redeem_result.pending is None:

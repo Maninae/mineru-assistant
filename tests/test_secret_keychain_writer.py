@@ -93,9 +93,10 @@ class CommandLineTest(unittest.TestCase):
         quoted = secret_keychain_writer.quote_for_security_interactive('a"b\\c')
         self.assertEqual(quoted, '"a\\"b\\\\c"')
 
-    def test_note_omitted_when_empty(self):
+    def test_empty_note_clears_the_old_comment(self):
+        # -U without -j would keep a replaced item's old note, which serve-secret.py texts alongside the value.
         line = secret_keychain_writer.build_add_command_line("passport-number", DUMMY_VALUE, "")
-        self.assertNotIn(" -j ", line)
+        self.assertIn(' -j "" ', line)
 
 
 class ValidationTest(FakeSecurityTestBase):
@@ -109,6 +110,7 @@ class ValidationTest(FakeSecurityTestBase):
             ("passport-number", "x" * 257, ""),
             ("passport-number", DUMMY_VALUE, "n" * 201),
             ("passport-number", DUMMY_VALUE, "note\nbreak"),
+            ("passport-number", DUMMY_VALUE, "back\\slash"),
             ("Bad-Name", DUMMY_VALUE, ""),
             ("../escape", DUMMY_VALUE, ""),
             ("", DUMMY_VALUE, ""),

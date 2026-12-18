@@ -238,7 +238,12 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
                     if guard_response is not None:
                         self.write_response(*guard_response)
                         return
-                    length = int(self.headers.get("Content-Length") or "0")
+                    # A malformed Content-Length is a 400, not a logged traceback quoting the header.
+                    try:
+                        length = int(self.headers.get("Content-Length") or "0")
+                    except ValueError:
+                        self.write_response(*error_response(400, "bad content-length"))
+                        return
                     # A handler may raise its own cap (answer notes); default 4 KiB.
                     max_body_bytes = getattr(handler, "max_body_bytes", MAX_JSON_BODY_BYTES)
                     if length < 0 or length > max_body_bytes:
