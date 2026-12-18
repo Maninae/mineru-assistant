@@ -128,10 +128,9 @@ def spawn_notifier(arguments: List[str]) -> None:
 
 
 def report_lockout(token_result) -> None:
-    """Log each time the bad-token limit is reached; alert on Telegram only when the store says one is due."""
-    if token_result.limit_reached:
-        logger.warning("secret store: bad-token limit reached")
+    """Log and alert on the bad-token limit only when the store says an alert is due (at most hourly)."""
     if token_result.alert_due:
+        logger.warning("secret store: bad-token limit reached")
         spawn_notifier(["lockout"])
 
 

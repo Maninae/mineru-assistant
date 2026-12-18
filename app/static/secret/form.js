@@ -148,7 +148,15 @@
   }
 
   window.addEventListener('hashchange', function () {
-    if (TOKEN_PATTERN.test(window.location.hash.replace(/^#/, ''))) window.location.reload();
+    var newFragment = window.location.hash.replace(/^#/, '');
+    if (TOKEN_PATTERN.test(newFragment)) {
+      window.location.reload();  // keeps the new fragment; the fresh load reads and wipes it
+      return;
+    }
+    if (window.history && window.history.replaceState) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+    if (newFragment) showDeadLink();
   });
   toggleButton.addEventListener('click', function () {
     setValueVisible(valueInput.type === 'password');

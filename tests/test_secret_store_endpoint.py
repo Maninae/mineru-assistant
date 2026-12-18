@@ -289,6 +289,11 @@ class StoreRouteTest(SecretEndpointTestBase):
         self.assertEqual(self.store_value(token)[0], 200)
         self.assertEqual(self.notices, [["lockout"], ["stored", "passport-number"]])
 
+    def test_limit_warning_is_logged_only_when_an_alert_is_due(self):
+        for _ in range(BAD_TOKEN_LIMIT * 5):
+            self.post("/api/secret/check", {"token": "z" * 43})
+        self.assertEqual(sum("bad-token limit reached" in line for line in self.log_lines), 1)
+
     def test_form_html_is_not_reachable_under_static(self):
         status, _headers, body = self.fx.request("GET", "/static/secret/form.html")
         self.assertEqual(status, 404)

@@ -193,6 +193,18 @@ class BadTokenAlarmTest(TokenStoreTestBase):
             self.assertIsNone(result.pending)
             self.assertFalse(result.limit_reached)
 
+    def test_tapping_a_link_cancelled_by_remint_or_cap_does_not_count(self):
+        cancelled = self.store.mint("passport-number", False)
+        self.store.mint("passport-number", False)
+        evicted = self.store.mint("name-0", False)
+        for index in range(1, MAX_PENDING_TOKENS + 1):
+            self.store.mint("name-%d" % index, False)
+        for _ in range(BAD_TOKEN_LIMIT * 2):
+            for old_token in (cancelled, evicted):
+                result = self.store.check(old_token)
+                self.assertIsNone(result.pending)
+                self.assertFalse(result.limit_reached)
+
     def test_redeem_with_bad_token_counts(self):
         for _ in range(BAD_TOKEN_LIMIT - 1):
             self.assertFalse(self.store.redeem("y" * 43, self.record_write).limit_reached)
@@ -216,6 +228,16 @@ class StorageTest(TokenStoreTestBase):
         self.assertIsNone(self.store.check(token).pending)
         fresh = self.store.mint("passport-number", False)
         self.assertIsNotNone(self.store.check(fresh).pending)
+
+    def test_hand_edited_non_hex_hash_is_ignored_not_a_crash(self):
+        token = self.store.mint("passport-number", False)
+        state_path = self.state_dir / "pending-tokens.json"
+        state = json.loads(state_path.read_text())
+        state["pending"].append({"name": "odd-name", "token_sha256": "\u00e9" * 64, "expires_at": self.clock.now + 60})
+        state["retired"] = [{"token_sha256": "\u00e9" * 64, "forget_at": self.clock.now + 60}]
+        state_path.write_text(json.dumps(state))
+        self.assertIsNotNone(self.store.check(token).pending)
+        self.assertIsNone(self.store.check("w" * 43).pending)
 
     def test_symlinked_state_dir_refused(self):
         real_dir = Path(self.tempdir.name) / "elsewhere"

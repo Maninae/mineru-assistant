@@ -29,6 +29,14 @@
       window.history.replaceState(null, '', window.location.pathname);
     }
   }
+  // A newer /secret link opened in this tab while locked replaces the first one (a mangled one forgets it).
+  window.addEventListener('hashchange', function () {
+    if (!onSecretForm) return;
+    returnTo = SECRET_TOKEN_FRAGMENT_PATTERN.test(window.location.hash) ? '/secret' + window.location.hash : '/secret';
+    if (window.history && window.history.replaceState) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  });
 
   function showMessage(text, tone) {
     message.textContent = text || '';

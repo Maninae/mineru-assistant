@@ -14,8 +14,9 @@ Both sides go through `SecretTokenStore`, the only code that reads or writes the
 - Bad-token alarm: BAD_TOKEN_LIMIT misses inside BAD_TOKEN_WINDOW_SECONDS set `limit_reached`, and
   `alert_due` at most once per BAD_TOKEN_ALERT_MIN_INTERVAL_SECONDS. Misses never block a valid token or
   minting: a 256-bit token cannot be guessed, so a block would protect nothing and would let any device
-  that can reach the web app keep the operator's links dead. Replays of a link that was used or expired
-  in the last TOKEN_TTL_SECONDS (a double tap, an old Telegram link) are plain misses that do not count.
+  that can reach the web app keep the operator's links dead. Taps on the operator's own dead links (used,
+  expired, cancelled by a re-mint, or pushed out by the cap, within the last TOKEN_TTL_SECONDS) are plain
+  misses that do not count.
 - A corrupt or unreadable state file reads as "no tokens" (fail closed) and is rewritten on the next write.
 
 Python 3.9-compatible (runs under /usr/bin/python3). Stdlib only.
@@ -37,6 +38,7 @@ from typing import Callable, Dict, Iterator, List, Optional
 
 SECRET_NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")  # token_urlsafe(32) is exactly 43 chars
+TOKEN_HASH_PATTERN = re.compile(r"[0-9a-f]{64}")
 TOKEN_ENTROPY_BYTES = 32
 TOKEN_TTL_SECONDS = 600
 MAX_PENDING_TOKENS = 5
@@ -124,13 +126,20 @@ class SecretTokenStore:
         now = self.clock()
         with self.locked_state() as state:
             self.retire_expired(state, now)
-            pending = [entry for entry in state["pending"] if entry["name"] != name]
+            pending = []
+            for entry in state["pending"]:
+                if entry["name"] == name:
+                    self.remember_retired(state, entry["token_sha256"], now)
+                else:
+                    pending.append(entry)
             pending.append({
                 "name": name,
                 "token_sha256": hash_token(raw_token),
                 "expires_at": now + TOKEN_TTL_SECONDS,
                 "replaces_existing": bool(replaces_existing),
             })
+            for evicted in pending[:-MAX_PENDING_TOKENS]:
+                self.remember_retired(state, evicted["token_sha256"], now)
             state["pending"] = pending[-MAX_PENDING_TOKENS:]
         return raw_token
 
@@ -172,7 +181,7 @@ class SecretTokenStore:
                 continue
             if not is_valid_secret_name(entry.get("name")):
                 continue
-            if not isinstance(entry.get("token_sha256"), str):
+            if not isinstance(entry.get("token_sha256"), str) or TOKEN_HASH_PATTERN.fullmatch(entry["token_sha256"]) is None:
                 continue
             expires_at = entry.get("expires_at")
             if not isinstance(expires_at, (int, float)) or expires_at <= now:
@@ -185,6 +194,7 @@ class SecretTokenStore:
         return [
             entry for entry in state.get("retired", [])
             if isinstance(entry, dict) and isinstance(entry.get("token_sha256"), str)
+            and TOKEN_HASH_PATTERN.fullmatch(entry["token_sha256"]) is not None
             and isinstance(entry.get("forget_at"), (int, float)) and entry["forget_at"] > now
         ]
 
@@ -198,7 +208,8 @@ class SecretTokenStore:
         """Drop expired and malformed pending entries; remember the expired ones' hashes."""
         live = self.live_entries(state, now)
         for entry in state.get("pending", []):
-            if entry not in live and isinstance(entry, dict) and isinstance(entry.get("token_sha256"), str):
+            if entry not in live and isinstance(entry, dict) and isinstance(entry.get("token_sha256"), str) \
+                    and TOKEN_HASH_PATTERN.fullmatch(entry["token_sha256"]) is not None:
                 self.remember_retired(state, entry["token_sha256"], now)
         state["pending"] = live
 
