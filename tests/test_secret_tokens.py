@@ -2,8 +2,8 @@
 """Token lifecycle for the `/secret` store flow (lib/secret_tokens.py).
 
 Covers: mint/check/redeem, check never consumes, redeem burns only on a successful write, replay, expiry,
-re-mint invalidation, the pending cap, the bad-token alarm (counts misses, alerts at most hourly, never
-blocks a valid link or minting; replays of used or expired links do not count), malformed and non-string tokens, a corrupt state file, file modes, no raw token on disk, and
+re-mint invalidation, the pending cap, and the bad-token block (per device, global backstop, no consumption
+or counting while blocked, expiry, manual clear, persistence, alert rate, operator's dead links not counted), malformed and non-string tokens, a corrupt state file, file modes, no raw token on disk, and
 concurrent redeems writing at most once.
 
 Run: /usr/bin/python3 -m pytest tests/test_secret_tokens.py -q
@@ -22,10 +22,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lib import secret_tokens  # noqa: E402
 from lib.secret_tokens import (  # noqa: E402
-    BAD_TOKEN_ALERT_MIN_INTERVAL_SECONDS,
     BAD_TOKEN_LIMIT,
+    BAD_TOKEN_WINDOW_SECONDS,
+    BLOCK_ALERT_MIN_INTERVAL_SECONDS,
+    BLOCK_SECONDS,
+    GLOBAL_BAD_TOKEN_LIMIT,
+    GLOBAL_BLOCK_AFTER_BLOCKED_DEVICES,
+    GLOBAL_BLOCK_SCOPE,
     MAX_PENDING_TOKENS,
+    MAX_TRACKED_SOURCES,
     TOKEN_TTL_SECONDS,
+    SecretFormBlocked,
     SecretTokenStore,
 )
 
@@ -123,93 +130,144 @@ class LifecycleTest(TokenStoreTestBase):
             self.assertIsNone(self.store.check(bad_token).pending)
 
 
-class BadTokenAlarmTest(TokenStoreTestBase):
-    """Bad tokens are counted and alarm (at most hourly); they never block a valid link or minting.
+DEVICE_A = "100.64.0.11"
+DEVICE_B = "100.64.0.22"
 
-    A 256-bit token cannot be guessed, so a block would protect nothing and would hand any tailnet device a
-    way to keep /secret unusable (both audit rounds demonstrated that).
-    """
 
-    def miss_until_limit(self):
-        return [self.store.check("x" * 43) for _ in range(BAD_TOKEN_LIMIT)]
+class BlockTest(TokenStoreTestBase):
+    """Hard block on bad tokens: per source device when the source is known, global as the backstop."""
 
-    def test_limit_raises_alarm_once(self):
-        results = self.miss_until_limit()
-        self.assertEqual([result.limit_reached for result in results], [False] * (BAD_TOKEN_LIMIT - 1) + [True])
-        self.assertTrue(results[-1].alert_due)
+    def miss(self, source, count=BAD_TOKEN_LIMIT):
+        return [self.store.check("x" * 43, source=source) for _ in range(count)]
 
-    def test_valid_links_and_minting_survive_any_number_of_misses(self):
+    def test_ten_misses_block_that_device_only(self):
         token = self.store.mint("passport-number", False)
-        for _ in range(BAD_TOKEN_LIMIT * 20):
-            self.store.check("x" * 43)
-            self.store.redeem("y" * 43, self.record_write)
-        self.assertIsNotNone(self.store.check(token).pending)
-        self.assertIsNotNone(self.store.check(self.store.mint("other-name", False)).pending)
-        self.assertEqual(self.store.redeem(token, self.record_write).pending.name, "passport-number")
+        results = self.miss(DEVICE_A)
+        self.assertEqual([result.block_started is not None for result in results], [False] * (BAD_TOKEN_LIMIT - 1) + [True])
+        event = results[-1].block_started
+        self.assertEqual((event.scope, event.blocked_until, event.alert_due), (DEVICE_A, self.clock.now + BLOCK_SECONDS, True))
+        blocked = self.store.check(token, source=DEVICE_A)
+        self.assertIsNone(blocked.pending)
+        self.assertTrue(blocked.blocked)
+        self.assertFalse(self.store.redeem(token, self.record_write, source=DEVICE_A).token_valid)
+        self.assertEqual(self.writes, [])
+        self.assertIsNotNone(self.store.check(token, source=DEVICE_B).pending, "another device keeps working")
+        self.assertEqual(self.store.redeem(token, self.record_write, source=DEVICE_B).pending.name, "passport-number")
 
-    def test_alert_at_most_once_per_interval(self):
-        self.assertTrue(self.miss_until_limit()[-1].alert_due)
-        second = self.miss_until_limit()[-1]
-        self.assertTrue(second.limit_reached)
+    def test_blocked_request_neither_consumes_nor_counts_nor_extends(self):
+        token = self.store.mint("passport-number", False)
+        self.miss(DEVICE_A)
+        for _ in range(BAD_TOKEN_LIMIT * 3):
+            self.store.check(token, source=DEVICE_A)
+            self.store.redeem(token, self.record_write, source=DEVICE_A)
+            self.store.check("x" * 43, source=DEVICE_A)
+        self.assertEqual(self.writes, [])
+        self.assertIsNotNone(self.store.check(token, source=DEVICE_B).pending, "a blocked attempt must not consume the token")
+        self.assertEqual(self.store.active_blocks().devices, {DEVICE_A: self.clock.now + BLOCK_SECONDS})
+
+    def test_block_expires_and_the_count_starts_fresh(self):
+        self.miss(DEVICE_A)
+        self.clock.now += BLOCK_SECONDS
+        token = self.store.mint("passport-number", False)
+        self.assertIsNotNone(self.store.check(token, source=DEVICE_A).pending)
+        self.assertIsNone(self.miss(DEVICE_A, 1)[0].block_started)
+        self.assertFalse(self.store.check(token, source=DEVICE_A).blocked)
+
+    def test_unknown_source_blocks_everyone(self):
+        token = self.store.mint("passport-number", False)
+        event = self.miss(None)[-1].block_started
+        self.assertEqual(event.scope, GLOBAL_BLOCK_SCOPE)
+        for source in (None, DEVICE_A, DEVICE_B):
+            self.assertTrue(self.store.check(token, source=source).blocked)
+        with self.assertRaises(SecretFormBlocked) as raised:
+            self.store.mint("other-name", False)
+        self.assertEqual(raised.exception.blocked_until, self.clock.now + BLOCK_SECONDS)
+
+    def test_many_blocked_devices_escalate_to_global(self):
+        events = []
+        for index in range(GLOBAL_BLOCK_AFTER_BLOCKED_DEVICES):
+            events.append(self.miss("100.64.1.%d" % index)[-1].block_started)
+        self.assertEqual(events[-1].scope, GLOBAL_BLOCK_SCOPE)
+        self.assertTrue(self.store.check("y" * 43, source=DEVICE_B).blocked)
+
+    def test_spread_out_misses_escalate_to_global(self):
+        events = []
+        for index in range(GLOBAL_BAD_TOKEN_LIMIT):
+            event = self.store.check("x" * 43, source="100.64.2.%d" % index).block_started
+            if event is not None:
+                events.append(event)
+        self.assertEqual([event.scope for event in events], [GLOBAL_BLOCK_SCOPE])
+        self.assertTrue(self.store.check("y" * 43, source=DEVICE_B).blocked)
+
+    def test_global_block_expires_and_can_be_cleared_by_hand(self):
+        self.miss(None)
+        self.clock.now += BLOCK_SECONDS
+        self.assertFalse(self.store.check(self.store.mint("passport-number", False), source=DEVICE_A).blocked)
+        self.miss(None)
+        self.miss(DEVICE_B)
+        self.store.clear_blocks()
+        blocks = self.store.active_blocks()
+        self.assertIsNone(blocks.global_until)
+        self.assertEqual(blocks.devices, {})
+        self.assertIsNotNone(self.store.check(self.store.mint("passport-number", False), source=DEVICE_B).pending)
+
+    def test_block_survives_a_new_process(self):
+        self.miss(DEVICE_A)
+        fresh_store = SecretTokenStore(self.state_dir, clock=self.clock)
+        self.assertTrue(fresh_store.check("y" * 43, source=DEVICE_A).blocked)
+
+    def test_alert_once_per_scope_per_interval(self):
+        self.assertTrue(self.miss(DEVICE_A)[-1].block_started.alert_due)
+        self.clock.now += BLOCK_SECONDS
+        second = self.miss(DEVICE_A)[-1].block_started
+        self.assertIsNotNone(second)
         self.assertFalse(second.alert_due)
-        self.clock.now += BAD_TOKEN_ALERT_MIN_INTERVAL_SECONDS
-        self.assertTrue(self.miss_until_limit()[-1].alert_due)
+        self.assertTrue(self.miss(DEVICE_B)[-1].block_started.alert_due, "a different device gets its own alert")
+        self.clock.now += BLOCK_ALERT_MIN_INTERVAL_SECONDS
+        self.assertTrue(self.miss(DEVICE_A)[-1].block_started.alert_due)
 
-    def test_sustained_attacker_gets_few_alerts_and_operator_always_succeeds(self):
-        alerts = 0
-        operator_successes = 0
-        for minute in range(6 * 60):
-            for _ in range(60):  # one forged request every second
-                self.clock.now += 1
-                alerts += int(self.store.check("x" * 43).alert_due)
-            if minute % 60 == 30:
-                token = self.store.mint("passport-number", False)
-                if self.store.redeem(token, self.record_write).pending is not None:
-                    operator_successes += 1
-        self.assertLessEqual(alerts, 7)
-        self.assertEqual(operator_successes, 6)
+    def test_tracked_devices_are_bounded(self):
+        for index in range(MAX_TRACKED_SOURCES * 3):
+            self.clock.now += BAD_TOKEN_WINDOW_SECONDS  # spread out so no global escalation
+            self.store.check("x" * 43, source="100.65.%d.%d" % (index // 250, index % 250))
+        state = json.loads((self.state_dir / "pending-tokens.json").read_text())
+        self.assertLessEqual(len(state["sources"]), MAX_TRACKED_SOURCES)
 
     def test_good_tokens_do_not_count(self):
         token = self.store.mint("passport-number", False)
         for _ in range(BAD_TOKEN_LIMIT * 2):
-            self.assertIsNotNone(self.store.check(token).pending)
-            self.assertFalse(self.store.check(token).limit_reached)
+            result = self.store.check(token, source=DEVICE_A)
+            self.assertIsNotNone(result.pending)
+            self.assertIsNone(result.block_started)
 
-    def test_replaying_a_just_used_token_does_not_count(self):
-        token = self.store.mint("passport-number", False)
-        self.assertIsNotNone(self.store.redeem(token, self.record_write).pending)
-        for _ in range(BAD_TOKEN_LIMIT * 2):
-            self.assertIsNone(self.store.check(token).pending)
-            result = self.store.redeem(token, self.record_write)
-            self.assertFalse(result.token_valid)
-            self.assertFalse(result.limit_reached)
-        self.assertEqual(self.writes, ["passport-number"])
-
-    def test_tapping_an_expired_link_does_not_count(self):
-        token = self.store.mint("passport-number", False)
-        self.clock.now += TOKEN_TTL_SECONDS
-        for _ in range(BAD_TOKEN_LIMIT * 2):
-            result = self.store.check(token)
-            self.assertIsNone(result.pending)
-            self.assertFalse(result.limit_reached)
-
-    def test_tapping_a_link_cancelled_by_remint_or_cap_does_not_count(self):
+    def test_operator_dead_links_do_not_count(self):
+        used = self.store.mint("used-name", False)
+        self.store.redeem(used, self.record_write, source=DEVICE_A)
         cancelled = self.store.mint("passport-number", False)
         self.store.mint("passport-number", False)
-        evicted = self.store.mint("name-0", False)
-        for index in range(1, MAX_PENDING_TOKENS + 1):
-            self.store.mint("name-%d" % index, False)
+        expiring = self.store.mint("expiring-name", False)
+        self.clock.now += TOKEN_TTL_SECONDS
         for _ in range(BAD_TOKEN_LIMIT * 2):
-            for old_token in (cancelled, evicted):
-                result = self.store.check(old_token)
+            for old_token in (used, cancelled, expiring):
+                result = self.store.check(old_token, source=DEVICE_A)
                 self.assertIsNone(result.pending)
-                self.assertFalse(result.limit_reached)
+                self.assertIsNone(result.block_started)
+        self.assertFalse(self.store.check("y" * 43, source=DEVICE_A).blocked)
 
     def test_redeem_with_bad_token_counts(self):
         for _ in range(BAD_TOKEN_LIMIT - 1):
-            self.assertFalse(self.store.redeem("y" * 43, self.record_write).limit_reached)
-        self.assertTrue(self.store.redeem("y" * 43, self.record_write).limit_reached)
+            self.assertIsNone(self.store.redeem("y" * 43, self.record_write, source=DEVICE_A).block_started)
+        self.assertIsNotNone(self.store.redeem("y" * 43, self.record_write, source=DEVICE_A).block_started)
         self.assertEqual(self.writes, [])
+
+    def test_non_finite_block_numbers_are_ignored(self):
+        self.miss(DEVICE_A)
+        state_path = self.state_dir / "pending-tokens.json"
+        state = json.loads(state_path.read_text())
+        state["blocked_until"] = float("nan")
+        state["sources"][DEVICE_A]["blocked_until"] = float("inf")
+        state_path.write_text(json.dumps(state))
+        self.assertFalse(self.store.check("y" * 43, source=DEVICE_A).blocked)
 
 
 class StorageTest(TokenStoreTestBase):
@@ -244,10 +302,10 @@ class StorageTest(TokenStoreTestBase):
         state_path = self.state_dir / "pending-tokens.json"
         state = json.loads(state_path.read_text())
         state["pending"][0]["expires_at"] = float("inf")
-        state["last_alert_at"] = float("nan")
+        state["blocked_until"] = float("nan")
         state_path.write_text(json.dumps(state))
         self.assertIsNone(self.store.check(token).pending, "an infinite expiry must not make a never-expiring token")
-        self.assertTrue([self.store.check("x" * 43) for _ in range(BAD_TOKEN_LIMIT)][-1].alert_due, "a NaN alert stamp must not silence the alarm")
+        self.assertIsNotNone(self.store.check(self.store.mint("other-name", False)).pending)
 
     def test_symlinked_state_dir_refused(self):
         real_dir = Path(self.tempdir.name) / "elsewhere"

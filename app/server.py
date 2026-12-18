@@ -21,6 +21,7 @@ Python 3.9-compatible (system /usr/bin/python3). Stdlib only.
 """
 
 import http.server
+import ipaddress
 import logging
 import re
 import socketserver
@@ -255,7 +256,10 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
                         # whether the Set-Cookie carries `Secure` (on for the HTTPS
                         # tailnet, off for plain-HTTP loopback dev/QA). Other body
                         # handlers accept and ignore it.
-                        status, headers_out, body = handler(match, query, raw_body, host=host_header)
+                        handler_kwargs = {"host": host_header}
+                        if getattr(handler, "wants_client_source", False):
+                            handler_kwargs["client_source"] = self.client_source_from_headers(self.headers)
+                        status, headers_out, body = handler(match, query, raw_body, **handler_kwargs)
                 else:
                     status, headers_out, body = handler(match, query)
             except Exception as unexpected_error:
@@ -265,6 +269,24 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
             return
         status, headers_out, body = error_response(404, "not found")
         self.write_response(status, headers_out, body)
+
+    @staticmethod
+    def client_source_from_headers(headers) -> Optional[str]:
+        """The requesting device's tailnet IP, or None when it cannot be trusted.
+
+        `tailscale serve` SETS `X-Forwarded-For` to the TCP peer's tailnet address and drops any inbound
+        copy (verified on 1.106: forged lines arrive replaced, not appended), so through serve this is
+        exactly one IP a tailnet client cannot forge. Several headers, a list, or a non-IP mean the request
+        did not come through serve unaltered: None (the /secret block treats it as unknown, i.e. global).
+        A local process hitting the loopback port directly can still forge it; see secret_block_state.py.
+        """
+        values = headers.get_all("X-Forwarded-For") or []
+        if len(values) != 1:
+            return None
+        try:
+            return str(ipaddress.ip_address(values[0].strip()))
+        except ValueError:
+            return None
 
     def enforce_write_guards(self, requires_origin: bool = False) -> Optional[Tuple[int, Dict[str, str], bytes]]:
         """CSRF-hardening checks for state-changing requests.

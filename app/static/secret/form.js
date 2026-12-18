@@ -21,7 +21,8 @@
   var TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
   var PRINTABLE_ASCII_PATTERN = /^[\x20-\x7e]*$/;
   var NOTE_TEXT_PATTERN = /^[\x20-\x5b\x5d-\x7e]*$/;  // printable ASCII minus backslash
-  var DEAD_LINK_TEXT = 'This link has expired or was already used. Send /secret <name> in Telegram for a new one.';
+  // Deliberately the same text for every 404: expired, used, or blocked after bad link attempts (Telegram says until when).
+  var DEAD_LINK_TEXT = 'This link has expired, was already used, or the form is blocked for now after bad link attempts (Telegram says until when). Send /secret <name> in Telegram for a new one.';
   // A reload lands here too (the token was wiped from the URL on first load); the link itself still works.
   var NO_TOKEN_TEXT = 'Open the link from Telegram again. An unused link keeps working for 10 minutes.';
 

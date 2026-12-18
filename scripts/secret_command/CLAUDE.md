@@ -34,11 +34,12 @@ sequenceDiagram
 |---|---|
 | `run.sh` | Landline entry point; runs `cli.py`, sends one fallback alert (without the argument) on any non-zero exit |
 | `cli.py` | List names, validate the name, mint a token, send the link; exactly one Telegram line per run |
-| `notify.py` | `stored <name>` / `lockout` lines, spawned detached by the web app (which never handles the bot token) |
+| `notify.py` | `stored <name>` / `blocked <everyone|device-ip> <until>` lines, spawned detached by the web app (which never handles the bot token) |
 | `base_url_config.py` | Reads and validates `webapp_base_url` from `$MINERU_HOME/config/secret-command.json` |
 | `keychain_names.py` | Name-only Keychain lookups: the list (reusing serve-secret.py) and an attributes-only existence check |
 | `telegram_notice.py` | Sends through `scripts/deliver-output.py` in-process; the names-only log |
-| `../../lib/secret_tokens.py` | Token store shared with the web app |
+| `clear_blocks.py`, `clear-blocks.sh` | Lift every bad-token block by hand: `~/.mineru/scripts/secret_command/clear-blocks.sh` |
+| `../../lib/secret_tokens.py`, `../../lib/secret_block_state.py` | Token store shared with the web app; the bad-token block rules |
 | `../../app/secret_store_endpoint.py`, `../../app/secret_keychain_writer.py`, `../../app/secret_form.html`, `../../app/static/secret/` | Web side (see `app/CLAUDE.md`, contract #18) |
 
 ## Invariants
@@ -46,7 +47,14 @@ sequenceDiagram
 - The value exists only in the POST body and in memory on its way to `security -i`'s stdin. Never argv, a file, an env var, a log line, an exception message, a response body, or a URL.
 - The token (256 bits) exists only in the Telegram message and the browser. The state file (`cache/secret-command/pending-tokens.json`, dir 0700, file 0600) holds its SHA-256, the name, the expiry (10 min), and whether the name already had a value. The link puts it in the URL fragment, so no server log ever sees it, and the page wipes it from the address bar on load.
 - GET never consumes a token; only a store whose Keychain write succeeded does. Re-minting a name cancels its previous link; at most 5 links are open.
-- Bad tokens: counted, and 10 in 15 minutes raises a Telegram alarm (at most hourly). They never block a valid link or minting: a 256-bit token cannot be guessed, so a block protects nothing, and both audit rounds showed that any device able to reach the web app (it can forge `Origin`) could use a block to keep `/secret` dead. Tapping one of the operator's own dead links (used, expired, cancelled by a re-mint, or pushed out by the 5-link cap, in the last 10 minutes) is a plain 404 that does not count. The warning log line is as rate-limited as the alert.
+- **Bad tokens block (the operator's decision, Dec 17 2026).** Rules live in `lib/secret_block_state.py`:
+  - 10 bad tokens from one device in 15 minutes block that device for 15 minutes: both form endpoints refuse every token from it, valid ones included, with the ordinary 404.
+  - Global block (everyone, and minting) for 15 minutes when the source is unknown, when 3 devices were blocked within 15 minutes, or after 30 bad tokens in 15 minutes from any mix of devices.
+  - A blocked request is refused before any token lookup: nothing is consumed, counted, or extended. Counts start fresh when a block begins. Blocks live in the state file (survive a web app restart), expire on their own, and `clear-blocks.sh` lifts them by hand.
+  - Device identity is the `X-Forwarded-For` that `tailscale serve` sets: it overwrites any client copy (verified on 1.106.4 with forged headers, and end to end: forged `X-Forwarded-For` through serve blocked the real sender, not the forged address). The dispatcher accepts exactly one header holding a valid IP; anything else is "unknown", which counts toward the global block. A process on the Mac itself can reach the loopback port directly and forge it, which at worst causes the global block (or blocks the device it names); such a process could read the Keychain anyway.
+  - Minting during a block: a global block makes `/secret <name>` answer "the form is blocked until HH:MM" with no link (and no token minted). A device block still mints, and the reply adds which device is blocked until when.
+  - Alerts: one Telegram line per block that begins, saying what is blocked, until when, and the clear command; at most one per hour per device (or for everyone). A re-block inside that hour is logged, and the next `/secret` reply still shows it.
+  - Tapping one of the operator's own dead links (used, expired, cancelled by a re-mint, or pushed out by the 5-link cap, in the last 25 minutes) is a plain 404 that does not count.
 - Never `deliver-output.py --raw` for the link: `--raw` also injects the text into the AI session. The fallback alert in `run.sh` uses `--raw` because it carries no token and no argument.
 - An invalid argument is never echoed (it may be a value typed in the name's place); names must contain a letter for the same reason.
 - Values and notes are printable ASCII on one line: `security -w` prints anything else as hex, which serve-secret.py would text verbatim. Notes also refuse a backslash (`security` prints such a comment as hex and serve-secret.py drops it). The writer always passes `-j`, so replacing a value without a note clears the old note.

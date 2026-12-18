@@ -16,7 +16,10 @@ Routes (wired in server.py):
 - The value lives only in the request body and on its way to app/secret_keychain_writer.py. It is never
   logged, echoed in a response, or attached to an exception: every handler catches everything and logs
   the exception class name only.
-- On a stored value (and on the bad-token alarm, at most hourly) a detached `secret_command.notify` process sends one
+- Bad tokens block the sending device (its tailnet IP from serve's `X-Forwarded-For`, via the dispatcher)
+  or, as the backstop, everyone, for 15 minutes (rules: lib/secret_block_state.py). A blocked request gets
+  the same 404 and never reaches a token lookup.
+- On a stored value (and when a block begins, at most hourly per scope) a detached `secret_command.notify` process sends one
   Telegram line naming the secret; this process never handles the bot token.
 
 Python 3.9-compatible. Stdlib only.
@@ -38,7 +41,7 @@ import secret_keychain_writer
 ENGINE_ROOT = Path(__file__).resolve().parent.parent
 if str(ENGINE_ROOT) not in sys.path:
     sys.path.insert(0, str(ENGINE_ROOT))
-from lib.secret_tokens import SecretTokenStore, default_state_dir  # noqa: E402
+from lib.secret_tokens import BLOCK_SECONDS, SecretTokenStore, default_state_dir  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -127,11 +130,14 @@ def spawn_notifier(arguments: List[str]) -> None:
         logger.warning("secret notifier failed to start (errno %s)", spawn_error.errno)
 
 
-def report_lockout(token_result) -> None:
-    """Log and alert on the bad-token limit only when the store says an alert is due (at most hourly)."""
-    if token_result.alert_due:
-        logger.warning("secret store: bad-token limit reached")
-        spawn_notifier(["lockout"])
+def report_block(token_result) -> None:
+    """Log every block that begins (once per block); alert on Telegram when the store says one is due."""
+    event = token_result.block_started
+    if event is None:
+        return
+    logger.warning("secret store: blocked %s for %d s after repeated bad tokens", event.scope, BLOCK_SECONDS)
+    if event.alert_due:
+        spawn_notifier(["blocked", event.scope, str(int(event.blocked_until))])
 
 
 # --- Handlers ---------------------------------------------------------------------------------------
@@ -145,12 +151,13 @@ def handle_secret_form_page(_match, _query) -> Tuple[int, Dict[str, str], bytes]
     return 200, secret_route_headers("text/html; charset=utf-8", len(body)), body
 
 
-def handle_secret_check_post(_match, _query, raw_body: bytes, host: Optional[str] = None) -> Tuple[int, Dict[str, str], bytes]:
+def handle_secret_check_post(_match, _query, raw_body: bytes, host: Optional[str] = None,
+                             client_source: Optional[str] = None) -> Tuple[int, Dict[str, str], bytes]:
     """POST /api/secret/check: what the token grants, without consuming it."""
     try:
         token = parse_json_object(raw_body).get("token")
-        token_check = TOKEN_STORE.check(token)
-        report_lockout(token_check)
+        token_check = TOKEN_STORE.check(token, source=client_source)
+        report_block(token_check)
         if token_check.pending is None:
             return not_found_response()
         pending = token_check.pending
@@ -165,13 +172,14 @@ def handle_secret_check_post(_match, _query, raw_body: bytes, host: Optional[str
         return secret_json_response({"error": "internal error"}, 500)
 
 
-def handle_secret_store_post(_match, _query, raw_body: bytes, host: Optional[str] = None) -> Tuple[int, Dict[str, str], bytes]:
+def handle_secret_store_post(_match, _query, raw_body: bytes, host: Optional[str] = None,
+                             client_source: Optional[str] = None) -> Tuple[int, Dict[str, str], bytes]:
     """POST /api/secret/store: validate, write to the Keychain, burn the token, notify."""
     try:
         request_fields = parse_json_object(raw_body)
         token = request_fields.get("token")
-        token_check = TOKEN_STORE.check(token)
-        report_lockout(token_check)
+        token_check = TOKEN_STORE.check(token, source=client_source)
+        report_block(token_check)
         if token_check.pending is None:
             return not_found_response()
 
@@ -187,8 +195,9 @@ def handle_secret_store_post(_match, _query, raw_body: bytes, host: Optional[str
         redeem_result = TOKEN_STORE.redeem(
             token,
             lambda pending: secret_keychain_writer.write_secret_to_keychain(pending.name, value, note),
+            source=client_source,
         )
-        report_lockout(redeem_result)
+        report_block(redeem_result)
         if not redeem_result.token_valid:
             return not_found_response()
         if redeem_result.pending is None:
@@ -205,3 +214,4 @@ def handle_secret_store_post(_match, _query, raw_body: bytes, host: Optional[str
 for secret_post_handler in (handle_secret_check_post, handle_secret_store_post):
     secret_post_handler.max_body_bytes = SECRET_MAX_BODY_BYTES
     secret_post_handler.requires_origin = True
+    secret_post_handler.wants_client_source = True

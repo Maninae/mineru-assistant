@@ -29,7 +29,7 @@ for entry in (str(ENGINE_ROOT), str(ENGINE_ROOT / "scripts")):
         sys.path.insert(0, entry)
 
 from lib.secret_tokens import BAD_TOKEN_LIMIT, SecretTokenStore, default_state_dir, hash_token  # noqa: E402
-from secret_command import cli, notify  # noqa: E402
+from secret_command import clear_blocks, cli, notify  # noqa: E402
 from secret_command.base_url_config import BaseUrlConfigError, validate_base_url  # noqa: E402
 
 RUN_SH = ENGINE_ROOT / "scripts" / "secret_command" / "run.sh"
@@ -149,12 +149,33 @@ class MintTest(CliTestBase):
         cli.main(["passport-number"])
         self.assertIn("must use https", self.messages()[0])
 
-    def test_bad_token_alarm_never_refuses_mint(self):
+    def test_global_block_answers_without_a_link(self):
         store = SecretTokenStore(default_state_dir(self.home))
-        for _ in range(BAD_TOKEN_LIMIT * 3):
+        for _ in range(BAD_TOKEN_LIMIT):
             store.check("q" * 43)
+        self.assertEqual(cli.main(["passport-number"]), 0)
+        message = self.messages()[0]
+        self.assertIsNone(LINK_PATTERN.search(message))
+        self.assertRegex(message, r"form is blocked until \d{1,2}:\d{2}")
+        self.assertNotIn('"passport-number"', (default_state_dir(self.home) / "pending-tokens.json").read_text())
+
+    def test_device_block_still_mints_and_says_which_device(self):
+        store = SecretTokenStore(default_state_dir(self.home))
+        for _ in range(BAD_TOKEN_LIMIT):
+            store.check("q" * 43, source="100.64.0.11")
         cli.main(["passport-number"])
-        self.assertIsNotNone(LINK_PATTERN.search(self.messages()[0]))
+        message = self.messages()[0]
+        self.assertIsNotNone(LINK_PATTERN.search(message))
+        self.assertIn("100.64.0.11", message)
+        self.assertRegex(message, r"blocked from the form until \d{1,2}:\d{2}")
+
+    def test_clear_blocks_command(self):
+        store = SecretTokenStore(default_state_dir(self.home))
+        for _ in range(BAD_TOKEN_LIMIT):
+            store.check("q" * 43)
+        self.assertEqual(clear_blocks.main([]), 0)
+        self.assertIsNone(store.active_blocks().global_until)
+        self.assertIn("clear-blocks", self.log_text())
 
     def test_broken_token_dir_is_not_reported_as_lockout(self):
         state_dir = default_state_dir(self.home)
@@ -188,17 +209,21 @@ class MintTest(CliTestBase):
 
 
 class NotifyTest(CliTestBase):
-    def test_stored_and_lockout(self):
+    def test_stored_and_blocked(self):
+        until = 1_900_000_000
         self.assertEqual(notify.main(["stored", "passport-number"]), 0)
-        self.assertEqual(notify.main(["lockout"]), 0)
-        stored_message, lockout_message = self.messages()
+        self.assertEqual(notify.main(["blocked", "everyone", str(until)]), 0)
+        self.assertEqual(notify.main(["blocked", "100.64.0.11", str(until)]), 0)
+        stored_message, global_message, device_message = self.messages()
         self.assertIn("Stored <b>passport-number</b>", stored_message)
-        self.assertIn("bad link attempts", lockout_message)
-        self.assertNotIn("cancelled", lockout_message)
-        self.assertIn("still work", lockout_message)
+        hh_mm = __import__("datetime").datetime.fromtimestamp(until).strftime("%H:%M")
+        self.assertIn("/secret is blocked until " + hh_mm, global_message)
+        self.assertIn("100.64.0.11", device_message)
+        self.assertIn("blocked until " + hh_mm, device_message)
 
     def test_rejects_anything_else(self):
-        for argv in ([], ["stored"], ["stored", "Bad Name"], ["stored", "a", "b"], ["lockout", "x"], ["other"]):
+        for argv in ([], ["stored"], ["stored", "Bad Name"], ["stored", "a", "b"], ["lockout"], ["blocked", "evil<b>", "1900000000"],
+                     ["blocked", "everyone", "soon"], ["blocked", "everyone", "nan"], ["blocked", "everyone"], ["other"]):
             self.assertEqual(notify.main(argv), 2)
         self.assertEqual(self.messages(), [])
 

@@ -26,7 +26,7 @@ from test_http_security import _HttpTestCaseBase  # noqa: E402
 
 import secret_store_endpoint  # noqa: E402
 import server as server_module  # noqa: E402
-from lib.secret_tokens import BAD_TOKEN_LIMIT, TOKEN_TTL_SECONDS, SecretTokenStore  # noqa: E402
+from lib.secret_tokens import BAD_TOKEN_LIMIT, BLOCK_SECONDS, TOKEN_TTL_SECONDS, SecretTokenStore  # noqa: E402
 
 DUMMY_VALUE = "ZZDUMMY-9931-value"
 DUMMY_NOTE = "kept in the blue folder"
@@ -95,6 +95,17 @@ class SecretEndpointTestBase(_HttpTestCaseBase):
 
     def unknown_route_body(self):
         return self.fx.request("GET", "/api/does-not-exist")[2]
+
+
+class _FakeHeaders:
+    """Minimal stand-in for http.client.HTTPMessage's get_all (case-insensitive names)."""
+
+    def __init__(self, pairs):
+        self.pairs = pairs
+
+    def get_all(self, name, failobj=None):
+        found = [value for key, value in self.pairs if key.lower() == name.lower()]
+        return found or failobj
 
 
 class FormPageTest(SecretEndpointTestBase):
@@ -280,19 +291,48 @@ class StoreRouteTest(SecretEndpointTestBase):
             self.assertNotIn(DUMMY_NOTE, line)
             self.assertNotIn(token, line)
 
-    def test_bad_token_alarm_alerts_once_and_never_blocks_the_link(self):
+    def test_device_block_scoped_by_forwarded_for(self):
+        token = self.store.mint("passport-number", False)
+        attacker = {"X-Forwarded-For": "100.64.0.11"}
+        for _ in range(BAD_TOKEN_LIMIT):
+            self.post("/api/secret/check", {"token": "z" * 43}, headers=attacker)
+        self.assertEqual(len(self.notices), 1)
+        self.assertEqual(self.notices[0][:2], ["blocked", "100.64.0.11"])
+        self.assertEqual(int(self.notices[0][2]), int(self.clock.now + BLOCK_SECONDS))
+        status, headers, body = self.store_value(token, headers=attacker)
+        self.assertEqual(status, 404)
+        self.assertEqual(body, self.unknown_route_body())
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.store_value(token, headers={"X-Forwarded-For": "100.64.0.22"})[0], 200, "the operator's phone keeps working")
+
+    def test_missing_or_forged_forwarded_for_counts_as_unknown_and_blocks_globally(self):
+        token = self.store.mint("passport-number", False)
+        spoofs = [
+            {},
+            {"X-Forwarded-For": "not-an-ip"},
+            {"X-Forwarded-For": "100.64.0.11, 100.64.0.12"},
+        ]
+        for index in range(BAD_TOKEN_LIMIT):
+            self.post("/api/secret/check", {"token": "z" * 43}, headers=spoofs[index % len(spoofs)])
+        self.assertEqual(self.notices[-1][:2], ["blocked", "everyone"])
+        self.assertEqual(self.store_value(token, headers={"X-Forwarded-For": "100.64.0.22"})[0], 404)
+        self.assertEqual(self.writes, [])
+
+    def test_duplicate_forwarded_for_headers_are_unknown(self):
+        handler_class = server_module.MineruRequestHandler
+        self.assertIsNone(handler_class.client_source_from_headers(_FakeHeaders([("X-Forwarded-For", "100.64.0.1"), ("X-Forwarded-For", "100.64.0.2")])))
+        self.assertIsNone(handler_class.client_source_from_headers(_FakeHeaders([("X_Forwarded_For", "100.64.0.1")])))
+        self.assertIsNone(handler_class.client_source_from_headers(_FakeHeaders([])))
+        self.assertEqual(handler_class.client_source_from_headers(_FakeHeaders([("x-forwarded-for", " 100.64.0.1 ")])), "100.64.0.1")
+        self.assertEqual(handler_class.client_source_from_headers(_FakeHeaders([("X-Forwarded-For", "fd7a:115c:a1e0::1")])), "fd7a:115c:a1e0::1")
+
+    def test_block_log_line_once_per_block_and_no_secrets(self):
         token = self.store.mint("passport-number", False)
         for _ in range(BAD_TOKEN_LIMIT * 3):
-            self.post("/api/secret/check", {"token": "z" * 43})
-            self.post("/api/secret/store", {"token": "z" * 43, "value": "v"})
-        self.assertEqual(self.notices, [["lockout"]])
-        self.assertEqual(self.store_value(token)[0], 200)
-        self.assertEqual(self.notices, [["lockout"], ["stored", "passport-number"]])
-
-    def test_limit_warning_is_logged_only_when_an_alert_is_due(self):
-        for _ in range(BAD_TOKEN_LIMIT * 5):
-            self.post("/api/secret/check", {"token": "z" * 43})
-        self.assertEqual(sum("bad-token limit reached" in line for line in self.log_lines), 1)
+            self.post("/api/secret/check", {"token": "z" * 43}, headers={"X-Forwarded-For": "100.64.0.11"})
+        self.assertEqual(sum("blocked" in line and "secret store" in line for line in self.log_lines), 1)
+        for line in self.log_lines:
+            self.assertNotIn(token, line)
 
     def test_form_html_is_not_reachable_under_static(self):
         status, _headers, body = self.fx.request("GET", "/static/secret/form.html")

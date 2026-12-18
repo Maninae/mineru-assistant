@@ -16,16 +16,23 @@ line; exit 0 means that line went out, 1 means it could not be sent (run.sh then
 Python 3.9-compatible (runs under /usr/bin/python3). Stdlib only.
 """
 
+import datetime
 import html
 import sys
 from pathlib import Path
-from typing import List
+from typing import Dict, List
 
 ENGINE_ROOT = Path(__file__).resolve().parents[2]
 if str(ENGINE_ROOT) not in sys.path:
     sys.path.insert(0, str(ENGINE_ROOT))
 
-from lib.secret_tokens import TOKEN_TTL_SECONDS, SecretTokenStore, default_state_dir, is_valid_secret_name  # noqa: E402
+from lib.secret_tokens import (  # noqa: E402
+    TOKEN_TTL_SECONDS,
+    SecretFormBlocked,
+    SecretTokenStore,
+    default_state_dir,
+    is_valid_secret_name,
+)
 from secret_command import keychain_names  # noqa: E402
 from secret_command.base_url_config import BaseUrlConfigError, load_webapp_base_url  # noqa: E402
 from secret_command.telegram_notice import append_log, mineru_home, send_telegram_html  # noqa: E402
@@ -42,7 +49,12 @@ def has_letter(name: str) -> bool:
     return any("a" <= character <= "z" for character in name)
 
 
-def build_link_message(name: str, link: str, replaces_existing: bool) -> str:
+def clock_time(epoch_seconds: float) -> str:
+    """Local HH:MM for block messages."""
+    return datetime.datetime.fromtimestamp(epoch_seconds).strftime("%H:%M")
+
+
+def build_link_message(name: str, link: str, replaces_existing: bool, blocked_devices: Dict[str, float]) -> str:
     """The Telegram text carrying the link. HTML parse mode; the name is [a-z0-9-] but escaped anyway."""
     minutes = TOKEN_TTL_SECONDS // 60
     # An explicit anchor, so the whole token is linked whatever Telegram's auto-linker does with a trailing - or _.
@@ -54,6 +66,9 @@ def build_link_message(name: str, link: str, replaces_existing: bool) -> str:
     ]
     if replaces_existing:
         lines.append("Saving replaces the value already stored under %s." % html.escape(name))
+    for device, blocked_until in sorted(blocked_devices.items()):
+        lines.append("⛔ Device %s is blocked from the form until %s after bad link attempts; the link will not "
+                     "open there before then." % (html.escape(device), clock_time(blocked_until)))
     return "\n".join(lines)
 
 
@@ -93,10 +108,16 @@ def handle_mint(name: str) -> int:
     token_store = SecretTokenStore(default_state_dir(mineru_home()))
     try:
         raw_token = token_store.mint(name, replaces_existing)
-    except Exception as mint_error:  # noqa: BLE001
+        blocked_devices = token_store.active_blocks().devices
+    except SecretFormBlocked as blocked:
+        # No link: it would only 404 until the block lifts.
+        return reply("⛔ /secret %s: the form is blocked until %s after repeated bad link attempts. Send "
+                     "/secret %s again after that." % (html.escape(name), clock_time(blocked.blocked_until), html.escape(name)),
+                     "mint", name, "blocked")
+    except Exception as mint_error:  # noqa: BLE001 - a broken state dir is reported as such, never as a block
         return fail("token store error: %s" % type(mint_error).__name__)
     link = base_url + FORM_PATH + "#" + raw_token
-    return reply(build_link_message(name, link, replaces_existing), "mint", name, "link-sent")
+    return reply(build_link_message(name, link, replaces_existing, blocked_devices), "mint", name, "link-sent")
 
 
 def main(argv: List[str]) -> int:

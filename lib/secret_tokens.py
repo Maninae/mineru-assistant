@@ -11,13 +11,12 @@ Both sides go through `SecretTokenStore`, the only code that reads or writes the
 - Checking a token (`check`) never consumes it, so link prefetchers cannot burn a link. Only `redeem` does,
   and only when the caller's write succeeded.
 - Unknown, malformed, expired and used tokens are indistinguishable to callers (all `None`).
-- Bad-token alarm: BAD_TOKEN_LIMIT misses inside BAD_TOKEN_WINDOW_SECONDS set `limit_reached`, and
-  `alert_due` at most once per BAD_TOKEN_ALERT_MIN_INTERVAL_SECONDS. Misses never block a valid token or
-  minting: a 256-bit token cannot be guessed, so a block would protect nothing and would let any device
-  that can reach the web app keep the operator's links dead. Taps on the operator's own dead links (used,
-  expired, cancelled by a re-mint, or pushed out by the cap, within the last TOKEN_TTL_SECONDS) are plain
-  misses that do not count.
-- A corrupt or unreadable state file reads as "no tokens" (fail closed) and is rewritten on the next write.
+- Hard block on bad tokens (rules in lib/secret_block_state.py): too many misses block the source device,
+  or everyone, for a fixed period; a blocked request is refused before any lookup (nothing consumed,
+  counted, or extended) and a global block also refuses minting (SecretFormBlocked). Taps on the
+  operator's own dead links (used, expired, cancelled by a re-mint, or pushed out by the cap, within the
+  last RETIRED_TOKEN_MEMORY_SECONDS) are plain misses that do not count.
+- A corrupt or unreadable state file reads as "no tokens, no blocks" and is rewritten on the next write.
 
 Python 3.9-compatible (runs under /usr/bin/python3). Stdlib only.
 """
@@ -26,7 +25,6 @@ import fcntl
 import hashlib
 import hmac
 import json
-import math
 import os
 import re
 import secrets
@@ -37,6 +35,27 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional
 
+from lib.secret_block_state import (  # noqa: F401 - re-exported for callers and tests
+    BAD_TOKEN_LIMIT,
+    BAD_TOKEN_WINDOW_SECONDS,
+    BLOCK_ALERT_MIN_INTERVAL_SECONDS,
+    BLOCK_SECONDS,
+    GLOBAL_BAD_TOKEN_LIMIT,
+    GLOBAL_BLOCK_AFTER_BLOCKED_DEVICES,
+    GLOBAL_BLOCK_SCOPE,
+    MAX_TRACKED_SOURCES,
+    ActiveBlocks,
+    BlockEvent,
+    active_blocks,
+    clear_all_blocks,
+    global_block_until,
+    is_blocked,
+    is_finite_number,
+    normalize_block_state,
+    record_bad_attempt,
+    source_key,
+)
+
 SECRET_NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")  # token_urlsafe(32) is exactly 43 chars
 TOKEN_HASH_PATTERN = re.compile(r"[0-9a-f]{64}")
@@ -44,14 +63,13 @@ TOKEN_ENTROPY_BYTES = 32
 TOKEN_TTL_SECONDS = 600
 MAX_PENDING_TOKENS = 5
 MAX_RETIRED_TOKENS_REMEMBERED = 20
-BAD_TOKEN_LIMIT = 10
-BAD_TOKEN_WINDOW_SECONDS = 900
-BAD_TOKEN_ALERT_MIN_INTERVAL_SECONDS = 3600
+# A dead link stays "known" for as long as it could still be tapped from chat and land in a counting window.
+RETIRED_TOKEN_MEMORY_SECONDS = TOKEN_TTL_SECONDS + BAD_TOKEN_WINDOW_SECONDS
 STATE_DIR_MODE = 0o700
 STATE_FILE_MODE = 0o600
 STATE_FILE_NAME = "pending-tokens.json"
 LOCK_FILE_NAME = "pending-tokens.lock"
-STATE_FORMAT_VERSION = 3
+STATE_FORMAT_VERSION = 4
 
 
 def is_valid_secret_name(name: object) -> bool:
@@ -64,14 +82,17 @@ def default_state_dir(mineru_home: Path) -> Path:
     return mineru_home / "cache" / "secret-command"
 
 
-def is_finite_number(value: object) -> bool:
-    """A real, finite int/float (JSON can carry NaN and Infinity; a hand-edited state file must not)."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-
-
 def hash_token(raw_token: str) -> str:
     """Hex SHA-256 of the raw token: what the state file stores instead of the token."""
     return hashlib.sha256(raw_token.encode("ascii")).hexdigest()
+
+
+class SecretFormBlocked(Exception):
+    """Minting refused: the form is blocked for everyone until `blocked_until` (epoch seconds)."""
+
+    def __init__(self, blocked_until: float) -> None:
+        super().__init__("the /secret form is blocked after repeated bad tokens")
+        self.blocked_until = blocked_until
 
 
 @dataclass(frozen=True)
@@ -87,13 +108,14 @@ class PendingSecret:
 class TokenCheck:
     """Outcome of `check`.
 
-    - `pending` is set when the token is live.
-    - `limit_reached` is True on the miss that reached the bad-token limit; `alert_due` when it should alert.
+    - `pending` is set when the token is live and the source is not blocked.
+    - `blocked` is True when the request was refused because its source (or everyone) is blocked.
+    - `block_started` is the block this miss began, if any.
     """
 
     pending: Optional[PendingSecret]
-    limit_reached: bool = False
-    alert_due: bool = False
+    blocked: bool = False
+    block_started: Optional[BlockEvent] = None
 
 
 @dataclass(frozen=True)
@@ -102,13 +124,13 @@ class RedeemResult:
 
     - `pending` is set only when the token was valid AND the write succeeded (the token is now gone).
     - `token_valid` is True when the token matched, even if the write failed (the token survives).
-    - `limit_reached` / `alert_due` as in TokenCheck.
+    - `blocked` / `block_started` as in TokenCheck.
     """
 
     pending: Optional[PendingSecret]
     token_valid: bool
-    limit_reached: bool = False
-    alert_due: bool = False
+    blocked: bool = False
+    block_started: Optional[BlockEvent] = None
 
 
 class SecretTokenStore:
@@ -125,12 +147,16 @@ class SecretTokenStore:
 
         - Any earlier pending token for the same name is invalidated.
         - Pending tokens are capped at MAX_PENDING_TOKENS; the oldest go first.
+        - Raises SecretFormBlocked during a global block (a link would only 404).
         """
         if not is_valid_secret_name(name):
             raise ValueError("invalid secret name")
         raw_token = secrets.token_urlsafe(TOKEN_ENTROPY_BYTES)
         now = self.clock()
         with self.locked_state() as state:
+            blocked_until = global_block_until(state, now)
+            if blocked_until is not None:
+                raise SecretFormBlocked(blocked_until)
             self.retire_expired(state, now)
             pending = []
             for entry in state["pending"]:
@@ -149,33 +175,49 @@ class SecretTokenStore:
             state["pending"] = pending[-MAX_PENDING_TOKENS:]
         return raw_token
 
-    def check(self, raw_token: object) -> TokenCheck:
-        """Report what the token grants WITHOUT consuming it; a miss counts as a bad attempt."""
+    def check(self, raw_token: object, source: Optional[str] = None) -> TokenCheck:
+        """Report what the token grants WITHOUT consuming it; a miss counts against `source` (a device IP)."""
         now = self.clock()
+        key = source_key(source)
         with self.locked_state() as state:
+            if is_blocked(state, key, now):
+                return TokenCheck(pending=None, blocked=True)
             entry = self.find_entry(state, raw_token, now)
             if entry is None:
-                limit_reached, alert_due = self.record_miss(state, raw_token, now)
-                return TokenCheck(pending=None, limit_reached=limit_reached, alert_due=alert_due)
+                return TokenCheck(pending=None, block_started=self.record_miss(state, raw_token, key, now))
             return TokenCheck(pending=self.entry_to_pending(entry))
 
-    def redeem(self, raw_token: object, write_value: Callable[[PendingSecret], bool]) -> RedeemResult:
+    def redeem(self, raw_token: object, write_value: Callable[[PendingSecret], bool], source: Optional[str] = None) -> RedeemResult:
         """Run `write_value` for the token's name and burn the token only if it returned True.
 
-        The lock is held across the write, so two concurrent redeems of one token cannot both write.
+        The lock is held across the block check, the write and the burn, so a block that lands meanwhile
+        cannot be raced and two concurrent redeems of one token cannot both write.
         """
         now = self.clock()
+        key = source_key(source)
         with self.locked_state() as state:
+            if is_blocked(state, key, now):
+                return RedeemResult(pending=None, token_valid=False, blocked=True)
             entry = self.find_entry(state, raw_token, now)
             if entry is None:
-                limit_reached, alert_due = self.record_miss(state, raw_token, now)
-                return RedeemResult(pending=None, token_valid=False, limit_reached=limit_reached, alert_due=alert_due)
+                return RedeemResult(pending=None, token_valid=False, block_started=self.record_miss(state, raw_token, key, now))
             pending_secret = self.entry_to_pending(entry)
             if not write_value(pending_secret):
                 return RedeemResult(pending=None, token_valid=True)
             state["pending"] = [other for other in state["pending"] if other is not entry]
             self.remember_retired(state, entry["token_sha256"], now)
             return RedeemResult(pending=pending_secret, token_valid=True)
+
+    def active_blocks(self) -> ActiveBlocks:
+        """Blocks in force now (for the minting CLI's reply)."""
+        now = self.clock()
+        with self.locked_state() as state:
+            return active_blocks(state, now)
+
+    def clear_blocks(self) -> None:
+        """Lift every block and forget every bad-token count (the documented manual reset)."""
+        with self.locked_state() as state:
+            clear_all_blocks(state)
 
     # --- State helpers (callers hold the lock) ----------------------------------------------------
 
@@ -207,7 +249,7 @@ class SecretTokenStore:
     def remember_retired(self, state: Dict, token_sha256: str, now: float) -> None:
         state["retired"] = (self.live_retired(state, now) + [{
             "token_sha256": token_sha256,
-            "forget_at": now + TOKEN_TTL_SECONDS,
+            "forget_at": now + RETIRED_TOKEN_MEMORY_SECONDS,
         }])[-MAX_RETIRED_TOKENS_REMEMBERED:]
 
     def retire_expired(self, state: Dict, now: float) -> None:
@@ -244,25 +286,11 @@ class SecretTokenStore:
             expires_at=float(entry["expires_at"]),
         )
 
-    def record_miss(self, state: Dict, raw_token: object, now: float):
-        """Count one bad attempt (unless it replays a used or expired link). Returns (limit_reached, alert_due)."""
+    def record_miss(self, state: Dict, raw_token: object, key: str, now: float) -> Optional[BlockEvent]:
+        """Count one bad attempt against `key`, unless it replays one of the operator's own dead links."""
         if self.is_recently_retired(state, raw_token, now):
-            return False, False
-        attempts = [
-            stamp for stamp in state.get("bad_attempts", [])
-            if is_finite_number(stamp) and now - BAD_TOKEN_WINDOW_SECONDS < stamp <= now
-        ]
-        attempts.append(now)
-        if len(attempts) < BAD_TOKEN_LIMIT:
-            state["bad_attempts"] = attempts
-            return False, False
-        # Limit reached: start counting afresh; alert unless one went out within the interval.
-        state["bad_attempts"] = []
-        last_alert_at = state.get("last_alert_at")
-        alert_due = not is_finite_number(last_alert_at) or now - last_alert_at >= BAD_TOKEN_ALERT_MIN_INTERVAL_SECONDS
-        if alert_due:
-            state["last_alert_at"] = now
-        return True, alert_due
+            return None
+        return record_bad_attempt(state, key, now)
 
     # --- File handling ----------------------------------------------------------------------------
 
@@ -293,7 +321,8 @@ class SecretTokenStore:
 
     def read_state(self) -> Dict:
         """Parsed state, or an empty one when the file is missing, unreadable or malformed."""
-        empty_state: Dict = {"version": STATE_FORMAT_VERSION, "pending": [], "retired": [], "bad_attempts": []}
+        empty_state: Dict = {"version": STATE_FORMAT_VERSION, "pending": [], "retired": []}
+        normalize_block_state(empty_state, {})
         state_path = self.state_dir / STATE_FILE_NAME
         try:
             state_fd = os.open(str(state_path), os.O_RDONLY | os.O_NOFOLLOW)
@@ -306,13 +335,11 @@ class SecretTokenStore:
             return empty_state
         if not isinstance(parsed, dict):
             return empty_state
-        state = dict(empty_state)
-        for list_key in ("pending", "retired", "bad_attempts"):
+        state: Dict = {"version": STATE_FORMAT_VERSION, "pending": [], "retired": []}
+        for list_key in ("pending", "retired"):
             if isinstance(parsed.get(list_key), list):
                 state[list_key] = parsed[list_key]
-        for number_key in ("last_alert_at",):
-            if is_finite_number(parsed.get(number_key)):
-                state[number_key] = parsed[number_key]
+        normalize_block_state(state, parsed)
         return state
 
     def write_state(self, state: Dict) -> None:
