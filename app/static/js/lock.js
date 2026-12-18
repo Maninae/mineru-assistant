@@ -23,8 +23,9 @@
   var SECRET_TOKEN_FRAGMENT_PATTERN = /^#[A-Za-z0-9_-]{43}$/;
   var returnTo = '/';
   var onSecretForm = window.location.pathname === '/secret' || window.location.pathname === '/secret/';
-  if (onSecretForm && SECRET_TOKEN_FRAGMENT_PATTERN.test(window.location.hash)) {
-    returnTo = '/secret' + window.location.hash;
+  if (onSecretForm && window.location.hash) {
+    // Any fragment is wiped (a mangled link can still hold a live token); only a well-formed one is kept.
+    returnTo = SECRET_TOKEN_FRAGMENT_PATTERN.test(window.location.hash) ? '/secret' + window.location.hash : '/secret';
     if (window.history && window.history.replaceState) {
       window.history.replaceState(null, '', window.location.pathname);
     }

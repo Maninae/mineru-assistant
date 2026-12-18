@@ -26,6 +26,7 @@ import fcntl
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -61,6 +62,11 @@ def is_valid_secret_name(name: object) -> bool:
 def default_state_dir(mineru_home: Path) -> Path:
     """Where the CLI and the web app both look for the token state."""
     return mineru_home / "cache" / "secret-command"
+
+
+def is_finite_number(value: object) -> bool:
+    """A real, finite int/float (JSON can carry NaN and Infinity; a hand-edited state file must not)."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def hash_token(raw_token: str) -> str:
@@ -184,7 +190,7 @@ class SecretTokenStore:
             if not isinstance(entry.get("token_sha256"), str) or TOKEN_HASH_PATTERN.fullmatch(entry["token_sha256"]) is None:
                 continue
             expires_at = entry.get("expires_at")
-            if not isinstance(expires_at, (int, float)) or expires_at <= now:
+            if not is_finite_number(expires_at) or expires_at <= now:
                 continue
             live.append(entry)
         return live
@@ -195,7 +201,7 @@ class SecretTokenStore:
             entry for entry in state.get("retired", [])
             if isinstance(entry, dict) and isinstance(entry.get("token_sha256"), str)
             and TOKEN_HASH_PATTERN.fullmatch(entry["token_sha256"]) is not None
-            and isinstance(entry.get("forget_at"), (int, float)) and entry["forget_at"] > now
+            and is_finite_number(entry.get("forget_at")) and entry["forget_at"] > now
         ]
 
     def remember_retired(self, state: Dict, token_sha256: str, now: float) -> None:
@@ -244,7 +250,7 @@ class SecretTokenStore:
             return False, False
         attempts = [
             stamp for stamp in state.get("bad_attempts", [])
-            if isinstance(stamp, (int, float)) and now - BAD_TOKEN_WINDOW_SECONDS < stamp <= now
+            if is_finite_number(stamp) and now - BAD_TOKEN_WINDOW_SECONDS < stamp <= now
         ]
         attempts.append(now)
         if len(attempts) < BAD_TOKEN_LIMIT:
@@ -253,7 +259,7 @@ class SecretTokenStore:
         # Limit reached: start counting afresh; alert unless one went out within the interval.
         state["bad_attempts"] = []
         last_alert_at = state.get("last_alert_at")
-        alert_due = not isinstance(last_alert_at, (int, float)) or now - last_alert_at >= BAD_TOKEN_ALERT_MIN_INTERVAL_SECONDS
+        alert_due = not is_finite_number(last_alert_at) or now - last_alert_at >= BAD_TOKEN_ALERT_MIN_INTERVAL_SECONDS
         if alert_due:
             state["last_alert_at"] = now
         return True, alert_due
@@ -305,7 +311,7 @@ class SecretTokenStore:
             if isinstance(parsed.get(list_key), list):
                 state[list_key] = parsed[list_key]
         for number_key in ("last_alert_at",):
-            if isinstance(parsed.get(number_key), (int, float)):
+            if is_finite_number(parsed.get(number_key)):
                 state[number_key] = parsed[number_key]
         return state
 

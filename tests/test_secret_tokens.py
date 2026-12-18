@@ -239,6 +239,16 @@ class StorageTest(TokenStoreTestBase):
         self.assertIsNotNone(self.store.check(token).pending)
         self.assertIsNone(self.store.check("w" * 43).pending)
 
+    def test_non_finite_numbers_in_state_are_ignored(self):
+        token = self.store.mint("passport-number", False)
+        state_path = self.state_dir / "pending-tokens.json"
+        state = json.loads(state_path.read_text())
+        state["pending"][0]["expires_at"] = float("inf")
+        state["last_alert_at"] = float("nan")
+        state_path.write_text(json.dumps(state))
+        self.assertIsNone(self.store.check(token).pending, "an infinite expiry must not make a never-expiring token")
+        self.assertTrue([self.store.check("x" * 43) for _ in range(BAD_TOKEN_LIMIT)][-1].alert_due, "a NaN alert stamp must not silence the alarm")
+
     def test_symlinked_state_dir_refused(self):
         real_dir = Path(self.tempdir.name) / "elsewhere"
         real_dir.mkdir()
