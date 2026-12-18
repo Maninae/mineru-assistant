@@ -21,6 +21,8 @@
   'use strict';
 
   var TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+  // Continue ignores clicks this soon after it appears: defeats a double-click overlay trick by a hostile opener.
+  var CONTINUE_ARMING_DELAY_MS = 1000;
   var PRINTABLE_ASCII_PATTERN = /^[\x20-\x7e]*$/;
   var NOTE_TEXT_PATTERN = /^[\x20-\x5b\x5d-\x7e]*$/;  // printable ASCII minus backslash
   // Deliberately the same text for every 404: expired, used, or blocked after bad link attempts (Telegram says until when).
@@ -183,8 +185,9 @@
   eyebrow.hidden = true;
   setStatus('Tap Continue to open the form for this link.', false);
   continueButton.hidden = false;
+  var continueArmedAt = Date.now() + CONTINUE_ARMING_DELAY_MS;
   continueButton.addEventListener('click', function (event) {
-    if (!event.isTrusted || continueButton.hidden) return;
+    if (!event.isTrusted || continueButton.hidden || Date.now() < continueArmedAt) return;
     continueButton.hidden = true;
     eyebrow.hidden = false;
     heading.textContent = 'Checking link…';

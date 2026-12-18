@@ -160,6 +160,15 @@ class MintTest(CliTestBase):
         self.assertRegex(message, r"form is blocked until \d{1,2}:\d{2}")
         self.assertNotIn('"passport-number"', (default_state_dir(self.home) / "pending-tokens.json").read_text())
 
+    def test_unreadable_state_reply_names_the_real_cause(self):
+        SecretTokenStore(default_state_dir(self.home)).mint("other-name", False)
+        (default_state_dir(self.home) / "pending-tokens.json").write_text("{corrupt")
+        cli.main(["passport-number"])
+        message = self.messages()[0]
+        self.assertIsNone(LINK_PATTERN.search(message))
+        self.assertIn("could not be read", message)
+        self.assertNotIn("bad link attempts", message)
+
     def test_device_block_still_mints_and_says_which_device(self):
         store = SecretTokenStore(default_state_dir(self.home))
         for _ in range(BAD_TOKEN_LIMIT):
@@ -218,6 +227,8 @@ class NotifyTest(CliTestBase):
         stored_message, global_message, device_message = self.messages()
         self.assertIn("30 bad link attempts", global_message)
         self.assertIn("phone &lt;b&gt; (100.64.0.11)", device_message)
+        self.assertEqual(notify.main(["blocked", "everyone", str(until), "state-unreadable"]), 0)
+        self.assertIn("could not be read", self.messages()[-1])
         self.assertIn("Stored <b>passport-number</b>", stored_message)
         hh_mm = __import__("datetime").datetime.fromtimestamp(until).strftime("%H:%M")
         self.assertIn("/secret is blocked until " + hh_mm, global_message)

@@ -26,6 +26,7 @@ from lib.secret_tokens import (  # noqa: E402
     BLOCK_REASON_DEVICE,
     BLOCK_REASON_MANY_DEVICES,
     BLOCK_REASON_MANY_MISSES,
+    BLOCK_REASON_STATE_UNREADABLE,
     BLOCK_REASON_UNKNOWN_SOURCE,
     GLOBAL_BAD_TOKEN_LIMIT,
     GLOBAL_BLOCK_AFTER_BLOCKED_DEVICES,
@@ -43,7 +44,9 @@ REASON_TEXT = {
     BLOCK_REASON_MANY_DEVICES: "after %d devices were blocked for bad link attempts within %d minutes"
                                % (GLOBAL_BLOCK_AFTER_BLOCKED_DEVICES, WINDOW_MINUTES),
     BLOCK_REASON_MANY_MISSES: "after %d bad link attempts within %d minutes" % (GLOBAL_BAD_TOKEN_LIMIT, WINDOW_MINUTES),
+    BLOCK_REASON_STATE_UNREADABLE: "because its token state file could not be read (open links were dropped)",
 }
+PROBING_TEXT = "If that was not you, something is probing the web app. "
 
 
 def parse_blocked_until(text: str):
@@ -67,9 +70,10 @@ def build_blocked_text(scope: str, blocked_until: float, reason: str, label: str
     """Plain words: what is blocked, until when, why, and how to lift it early."""
     until = datetime.datetime.fromtimestamp(blocked_until).strftime("%H:%M")
     if scope == GLOBAL_BLOCK_SCOPE:
+        probing = "" if reason == BLOCK_REASON_STATE_UNREADABLE else PROBING_TEXT
         return ("⛔ /secret is blocked until %s for everyone, %s. Every /secret link shows \"Link not valid\" "
-                "until then, and /secret &lt;name&gt; will not hand out new links. If that was not you, something is "
-                "probing the web app. To lift it early: %s" % (until, REASON_TEXT[reason], CLEAR_COMMAND))
+                "until then, and /secret &lt;name&gt; will not hand out new links. %sTo lift it early: %s"
+                % (until, REASON_TEXT[reason], probing, CLEAR_COMMAND))
     device = "%s (%s)" % (html.escape(label), html.escape(scope)) if label else html.escape(scope)
     return ("⛔ /secret: device %s is blocked until %s, %s. Links opened on that device show \"Link not valid\" "
             "until then; other devices still work. If that was not you, that device is probing the web app. To "

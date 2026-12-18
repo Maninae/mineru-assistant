@@ -27,6 +27,7 @@ from lib.secret_tokens import (  # noqa: E402
     BLOCK_REASON_DEVICE,
     BLOCK_REASON_MANY_DEVICES,
     BLOCK_REASON_MANY_MISSES,
+    BLOCK_REASON_STATE_UNREADABLE,
     BLOCK_REASON_UNKNOWN_SOURCE,
     BLOCK_SECONDS,
     GLOBAL_BAD_TOKEN_LIMIT,
@@ -252,6 +253,36 @@ class BlockTest(TokenStoreTestBase):
             with self.assertRaises(SecretFormBlocked):
                 self.store.mint("other-name", False)
             self.assertLessEqual(self.store.active_blocks().global_until, self.clock.now + BLOCK_SECONDS)
+
+    def test_unreadable_state_block_is_reported_once_with_its_cause_and_expires(self):
+        state_path = self.state_dir / "pending-tokens.json"
+        self.store.mint("passport-number", False)
+        state_path.write_text("{corrupt")
+        with self.assertRaises(SecretFormBlocked) as raised:
+            self.store.mint("passport-number", False)
+        self.assertEqual(raised.exception.reason, BLOCK_REASON_STATE_UNREADABLE)
+        self.assertIsInstance(json.loads(state_path.read_text()), dict, "the broken file is replaced at once")
+        self.clock.now += 60
+        with self.assertRaises(SecretFormBlocked) as again:
+            self.store.mint("passport-number", False)
+        self.assertEqual(again.exception.blocked_until, raised.exception.blocked_until, "re-minting must not extend it")
+        self.clock.now += BLOCK_SECONDS
+        self.assertIsNotNone(self.store.check(self.store.mint("passport-number", False)).pending)
+
+    def test_unreadable_state_found_by_a_check_reports_the_block(self):
+        self.store.mint("passport-number", False)
+        (self.state_dir / "pending-tokens.json").write_text("[]")
+        first = self.store.check("x" * 43, source=DEVICE_A)
+        self.assertTrue(first.blocked)
+        self.assertEqual((first.block_started.scope, first.block_started.reason), (GLOBAL_BLOCK_SCOPE, BLOCK_REASON_STATE_UNREADABLE))
+        self.assertIsNone(self.store.check("x" * 43, source=DEVICE_A).block_started, "reported once")
+
+    def test_block_also_applies_to_the_raw_address_alias(self):
+        self.miss("fd7a:115c:a1e0::30")
+        token = self.store.mint("passport-number", False)
+        result = self.store.check(token, source="100.64.0.30", alias="fd7a:115c:a1e0::30")
+        self.assertTrue(result.blocked)
+        self.assertFalse(self.store.check(token, source="100.64.0.31", alias="fd7a:115c:a1e0::31").blocked)
 
     def test_missing_state_file_is_not_a_block(self):
         self.assertFalse(self.store.check("x" * 43, source=DEVICE_A).blocked)

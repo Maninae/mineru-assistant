@@ -27,6 +27,7 @@ if str(ENGINE_ROOT) not in sys.path:
     sys.path.insert(0, str(ENGINE_ROOT))
 
 from lib.secret_tokens import (  # noqa: E402
+    BLOCK_REASON_STATE_UNREADABLE,
     TOKEN_TTL_SECONDS,
     SecretFormBlocked,
     SecretTokenStore,
@@ -118,8 +119,10 @@ def handle_mint(name: str) -> int:
         blocked_devices = token_store.active_blocks().devices
     except SecretFormBlocked as blocked:
         # No link: it would only 404 until the block lifts.
-        return reply("⛔ /secret %s: the form is blocked until %s after repeated bad link attempts. Send "
-                     "/secret %s again after that." % (html.escape(name), clock_time(blocked.blocked_until), html.escape(name)),
+        cause = ("because its token state file could not be read" if blocked.reason == BLOCK_REASON_STATE_UNREADABLE
+                 else "after repeated bad link attempts")
+        return reply("⛔ /secret %s: the form is blocked until %s %s. Send /secret %s again after that."
+                     % (html.escape(name), clock_time(blocked.blocked_until), cause, html.escape(name)),
                      "mint", name, "blocked")
     except Exception as mint_error:  # noqa: BLE001 - a broken state dir is reported as such, never as a block
         return fail("token store error: %s" % type(mint_error).__name__)

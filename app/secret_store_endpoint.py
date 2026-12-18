@@ -19,7 +19,7 @@ Routes (wired in server.py):
 - Bad tokens block the sending device (its tailnet IP from serve's `X-Forwarded-For`, via the dispatcher)
   or, as the backstop, everyone, for 15 minutes (rules: lib/secret_block_state.py). A blocked request gets
   the same 404 and never reaches a token lookup.
-- On a stored value (and when a block begins, at most hourly per scope) a detached `secret_command.notify` process sends one
+- On a stored value (and when any block begins) a detached `secret_command.notify` process sends one
   Telegram line naming the secret; this process never handles the bot token.
 
 Python 3.9-compatible. Stdlib only.
@@ -81,6 +81,8 @@ def secret_route_headers(content_type: str, body_length: int) -> Dict[str, str]:
     headers = dict(BASE_SECURITY_HEADERS)
     headers["Content-Security-Policy"] = SECRET_PAGE_CSP
     headers["Cache-Control"] = "no-store"
+    # A page that opened this one loses its handle to it, so it cannot keep re-pointing the window.
+    headers["Cross-Origin-Opener-Policy"] = "same-origin"
     headers["Pragma"] = "no-cache"
     headers["Content-Type"] = content_type
     headers["Content-Length"] = str(body_length)
@@ -134,8 +136,8 @@ def spawn_notifier(arguments: List[str]) -> None:
             stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
-    except OSError as spawn_error:
-        logger.warning("secret notifier failed to start (errno %s)", spawn_error.errno)
+    except (OSError, ValueError, TypeError) as spawn_error:
+        logger.warning("secret notifier failed to start (%s)", type(spawn_error).__name__)
 
 
 def report_block(token_result, device: DeviceIdentity) -> None:
@@ -168,7 +170,7 @@ def handle_secret_check_post(_match, _query, raw_body: bytes, host: Optional[str
     try:
         token = parse_json_object(raw_body).get("token")
         device = resolve_device(client_source)
-        token_check = TOKEN_STORE.check(token, source=device.key)
+        token_check = TOKEN_STORE.check(token, source=device.key, alias=client_source)
         report_block(token_check, device)
         if token_check.pending is None:
             return not_found_response()
@@ -191,7 +193,7 @@ def handle_secret_store_post(_match, _query, raw_body: bytes, host: Optional[str
         request_fields = parse_json_object(raw_body)
         token = request_fields.get("token")
         device = resolve_device(client_source)
-        token_check = TOKEN_STORE.check(token, source=device.key)
+        token_check = TOKEN_STORE.check(token, source=device.key, alias=client_source)
         report_block(token_check, device)
         if token_check.pending is None:
             return not_found_response()
@@ -209,6 +211,7 @@ def handle_secret_store_post(_match, _query, raw_body: bytes, host: Optional[str
             token,
             lambda pending: secret_keychain_writer.write_secret_to_keychain(pending.name, value, note),
             source=device.key,
+            alias=client_source,
         )
         report_block(redeem_result, device)
         if not redeem_result.token_valid:

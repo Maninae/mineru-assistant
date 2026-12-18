@@ -44,6 +44,7 @@ from lib.secret_block_state import (  # noqa: F401 - re-exported for callers and
     BLOCK_REASON_DEVICE,
     BLOCK_REASON_MANY_DEVICES,
     BLOCK_REASON_MANY_MISSES,
+    BLOCK_REASON_STATE_UNREADABLE,
     BLOCK_REASON_UNKNOWN_SOURCE,
     BLOCK_REASONS,
     BLOCK_SECONDS,
@@ -79,6 +80,7 @@ STATE_FILE_MODE = 0o600
 STATE_FILE_NAME = "pending-tokens.json"
 LOCK_FILE_NAME = "pending-tokens.lock"
 STATE_FORMAT_VERSION = 4
+UNREADABLE_BLOCK_EVENT_KEY = "_unreadable_block_event"  # in-memory only; never written
 
 
 def is_valid_secret_name(name: object) -> bool:
@@ -97,11 +99,12 @@ def hash_token(raw_token: str) -> str:
 
 
 class SecretFormBlocked(Exception):
-    """Minting refused: the form is blocked for everyone until `blocked_until` (epoch seconds)."""
+    """Minting refused: the form is blocked for everyone until `blocked_until` (epoch s), for `reason` (BLOCK_REASON_*)."""
 
-    def __init__(self, blocked_until: float) -> None:
-        super().__init__("the /secret form is blocked after repeated bad tokens")
+    def __init__(self, blocked_until: float, reason: Optional[str]) -> None:
+        super().__init__("the /secret form is blocked for everyone")
         self.blocked_until = blocked_until
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -163,40 +166,55 @@ class SecretTokenStore:
         raw_token = secrets.token_urlsafe(TOKEN_ENTROPY_BYTES)
         now = self.clock()
         with self.locked_state() as state:
+            # Raise only after the state is written back: a fail-closed read must replace the broken file now,
+            # or every later mint would re-read it and start a fresh block.
             blocked_until = global_block_until(state, now)
-            if blocked_until is not None:
-                raise SecretFormBlocked(blocked_until)
-            self.retire_expired(state, now)
-            pending = []
-            for entry in state["pending"]:
-                if entry["name"] == name:
-                    self.remember_retired(state, entry["token_sha256"], now)
-                else:
-                    pending.append(entry)
-            pending.append({
-                "name": name,
-                "token_sha256": hash_token(raw_token),
-                "expires_at": now + TOKEN_TTL_SECONDS,
-                "replaces_existing": bool(replaces_existing),
-            })
-            for evicted in pending[:-MAX_PENDING_TOKENS]:
-                self.remember_retired(state, evicted["token_sha256"], now)
-            state["pending"] = pending[-MAX_PENDING_TOKENS:]
+            blocked_reason = state.get("blocked_reason")
+            state.pop(UNREADABLE_BLOCK_EVENT_KEY, None)
+            if blocked_until is None:
+                self.add_pending(state, name, raw_token, replaces_existing, now)
+        if blocked_until is not None:
+            raise SecretFormBlocked(blocked_until, blocked_reason)
         return raw_token
 
-    def check(self, raw_token: object, source: Optional[str] = None) -> TokenCheck:
-        """Report what the token grants WITHOUT consuming it; a miss counts against `source` (a device IP)."""
+    def add_pending(self, state: Dict, name: str, raw_token: str, replaces_existing: bool, now: float) -> None:
+        """Store the new token's hash, retiring the name's previous link and anything past the cap."""
+        self.retire_expired(state, now)
+        pending = []
+        for entry in state["pending"]:
+            if entry["name"] == name:
+                self.remember_retired(state, entry["token_sha256"], now)
+            else:
+                pending.append(entry)
+        pending.append({
+            "name": name,
+            "token_sha256": hash_token(raw_token),
+            "expires_at": now + TOKEN_TTL_SECONDS,
+            "replaces_existing": bool(replaces_existing),
+        })
+        for evicted in pending[:-MAX_PENDING_TOKENS]:
+            self.remember_retired(state, evicted["token_sha256"], now)
+        state["pending"] = pending[-MAX_PENDING_TOKENS:]
+
+    def check(self, raw_token: object, source: Optional[str] = None, alias: Optional[str] = None) -> TokenCheck:
+        """Report what the token grants WITHOUT consuming it; a miss counts against `source` (a device key).
+
+        `alias` (the raw address when `source` is a mapped key) is also checked for a block, never counted.
+        """
         now = self.clock()
         key = source_key(source)
+        alias_key = source_key(alias) if alias else None
         with self.locked_state() as state:
-            if is_blocked(state, key, now):
-                return TokenCheck(pending=None, blocked=True)
+            unreadable_event = state.pop(UNREADABLE_BLOCK_EVENT_KEY, None)
+            if is_blocked(state, key, now, alias_key):
+                return TokenCheck(pending=None, blocked=True, block_started=unreadable_event)
             entry = self.find_entry(state, raw_token, now)
             if entry is None:
                 return TokenCheck(pending=None, block_started=self.record_miss(state, raw_token, key, now))
             return TokenCheck(pending=self.entry_to_pending(entry))
 
-    def redeem(self, raw_token: object, write_value: Callable[[PendingSecret], bool], source: Optional[str] = None) -> RedeemResult:
+    def redeem(self, raw_token: object, write_value: Callable[[PendingSecret], bool], source: Optional[str] = None,
+               alias: Optional[str] = None) -> RedeemResult:
         """Run `write_value` for the token's name and burn the token only if it returned True.
 
         The lock is held across the block check, the write and the burn, so a block that lands meanwhile
@@ -204,9 +222,11 @@ class SecretTokenStore:
         """
         now = self.clock()
         key = source_key(source)
+        alias_key = source_key(alias) if alias else None
         with self.locked_state() as state:
-            if is_blocked(state, key, now):
-                return RedeemResult(pending=None, token_valid=False, blocked=True)
+            unreadable_event = state.pop(UNREADABLE_BLOCK_EVENT_KEY, None)
+            if is_blocked(state, key, now, alias_key):
+                return RedeemResult(pending=None, token_valid=False, blocked=True, block_started=unreadable_event)
             entry = self.find_entry(state, raw_token, now)
             if entry is None:
                 return RedeemResult(pending=None, token_valid=False, block_started=self.record_miss(state, raw_token, key, now))
@@ -221,11 +241,13 @@ class SecretTokenStore:
         """Blocks in force now (for the minting CLI's reply)."""
         now = self.clock()
         with self.locked_state() as state:
+            state.pop(UNREADABLE_BLOCK_EVENT_KEY, None)
             return active_blocks(state, now)
 
     def clear_blocks(self) -> None:
         """Lift every block and forget every bad-token count (the documented manual reset)."""
         with self.locked_state() as state:
+            state.pop(UNREADABLE_BLOCK_EVENT_KEY, None)
             clear_all_blocks(state)
 
     # --- State helpers (callers hold the lock) ----------------------------------------------------
@@ -353,9 +375,16 @@ class SecretTokenStore:
         return state
 
     def fail_closed(self, state: Dict, now: float, why: str) -> Dict:
-        """A broken state file must not lift blocks: drop its tokens and block everyone for one period."""
+        """A broken state file must not lift blocks: drop its tokens and block everyone for one period.
+
+        The caller writes the state back, replacing the broken file, so the block expires normally; the
+        one-off event (not persisted) lets the caller that found it raise the alert.
+        """
         logger.warning("secret token state %s; blocking the /secret form for everyone for %d s", why, BLOCK_SECONDS)
         state["blocked_until"] = now + BLOCK_SECONDS
+        state["blocked_reason"] = BLOCK_REASON_STATE_UNREADABLE
+        state[UNREADABLE_BLOCK_EVENT_KEY] = BlockEvent(
+            scope=GLOBAL_BLOCK_SCOPE, blocked_until=now + BLOCK_SECONDS, reason=BLOCK_REASON_STATE_UNREADABLE)
         return state
 
     def write_state(self, state: Dict) -> None:
@@ -365,7 +394,7 @@ class SecretTokenStore:
         temp_fd = os.open(str(temp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, STATE_FILE_MODE)
         try:
             with os.fdopen(temp_fd, "w", encoding="utf-8") as temp_file:
-                json.dump(state, temp_file)
+                json.dump({key: value for key, value in state.items() if not key.startswith("_")}, temp_file)
                 temp_file.flush()
                 os.fsync(temp_file.fileno())
             os.replace(str(temp_path), str(state_path))

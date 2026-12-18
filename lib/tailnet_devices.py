@@ -1,8 +1,10 @@
-"""Map a tailnet address to one device: its key (the node's IPv4) and its host name, from `tailscale status`.
+"""Map a tailnet address to one device: its key (the node's IPv4) and its name, from `tailscale status`.
 
 Every tailnet node has an IPv4 and an IPv6 address. Keyed on the raw address, one device would count as two
 for the /secret bad-token block (twice the misses before a block, and two "devices" toward the global
-backstop). This directory folds both addresses into one key and gives alerts a readable device name.
+backstop). This directory folds both addresses into one key and gives alerts a readable device name: the
+first label of the node's MagicDNS name ([a-z0-9-] only), never the self-reported HostName, which any
+node can set to arbitrary text (a URL, a newline, a NUL) that would land in Telegram.
 
 - Source: `<tailscale> status --json` (the node's own view of its tailnet; read-only, ~25 ms), cached for
   CACHE_SECONDS; an address not in the cache triggers at most one refresh per REFRESH_MIN_INTERVAL_SECONDS.
@@ -15,6 +17,7 @@ Python 3.9-compatible. Stdlib only.
 
 import ipaddress
 import json
+import re
 import logging
 import os
 import subprocess
@@ -29,12 +32,12 @@ DEFAULT_TAILSCALE_BIN = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 CACHE_SECONDS = 300
 REFRESH_MIN_INTERVAL_SECONDS = 30
 STATUS_TIMEOUT_SECONDS = 3
-MAX_LABEL_CHARS = 64
+DNS_LABEL_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
 @dataclass(frozen=True)
 class DeviceIdentity:
-    """`key`: the device's block key (node IPv4, else the address itself; None when unknown). `label`: host name."""
+    """`key`: the device's block key (node IPv4, else the address itself; None when unknown). `label`: DNS label."""
 
     key: Optional[str]
     label: Optional[str]
@@ -62,8 +65,9 @@ def parse_status(status: Dict) -> Dict[str, DeviceIdentity]:
             continue
         ipv4 = [address for address in addresses if "." in address]
         key = ipv4[0] if ipv4 else addresses[0]
-        label = node.get("HostName") if isinstance(node.get("HostName"), str) else None
-        label = label[:MAX_LABEL_CHARS] if label else None
+        dns_name = node.get("DNSName") if isinstance(node.get("DNSName"), str) else ""
+        first_label = dns_name.split(".", 1)[0]
+        label = first_label if DNS_LABEL_PATTERN.fullmatch(first_label) else None
         for address in addresses:
             mapping[address] = DeviceIdentity(key=key, label=label)
     return mapping

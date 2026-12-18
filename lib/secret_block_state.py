@@ -7,7 +7,8 @@ Source identity: the web app passes the client's tailnet IP from `X-Forwarded-Fo
 (1.106, `addProxyForwardedHeaders`) SETS that header to the TCP peer's address, and Go's ReverseProxy in
 Rewrite mode drops any inbound `X-Forwarded-*` first, so a tailnet client cannot forge or append to it
 (verified live: three forged lines arrived as the one real address). A process on the Mac itself can
-reach the loopback port directly and send any header; such forgery can at worst cause the global block.
+reach the loopback port directly and send any header: it can cause the global block, or block (and name)
+one chosen device.
 
 - BAD_TOKEN_LIMIT misses from one device inside BAD_TOKEN_WINDOW_SECONDS block that device for
   BLOCK_SECONDS: every token from it is refused, valid ones included.
@@ -41,7 +42,14 @@ BLOCK_REASON_DEVICE = "device"
 BLOCK_REASON_UNKNOWN_SOURCE = "unknown"
 BLOCK_REASON_MANY_DEVICES = "many-devices"
 BLOCK_REASON_MANY_MISSES = "many-misses"
-BLOCK_REASONS = (BLOCK_REASON_DEVICE, BLOCK_REASON_UNKNOWN_SOURCE, BLOCK_REASON_MANY_DEVICES, BLOCK_REASON_MANY_MISSES)
+BLOCK_REASON_STATE_UNREADABLE = "state-unreadable"  # set by secret_tokens when the state file is broken
+BLOCK_REASONS = (
+    BLOCK_REASON_DEVICE,
+    BLOCK_REASON_UNKNOWN_SOURCE,
+    BLOCK_REASON_MANY_DEVICES,
+    BLOCK_REASON_MANY_MISSES,
+    BLOCK_REASON_STATE_UNREADABLE,
+)
 
 
 @dataclass(frozen=True)
@@ -91,6 +99,7 @@ def capped_block_until(value: object, now: float) -> Optional[float]:
 def normalize_block_state(state: Dict, parsed: Dict, now: float) -> None:
     """Copy the block fields from a parsed state file into `state`, dropping anything malformed."""
     state["blocked_until"] = capped_block_until(parsed.get("blocked_until"), now)
+    state["blocked_reason"] = parsed.get("blocked_reason") if parsed.get("blocked_reason") in BLOCK_REASONS else None
     state["global_bad_attempts"] = [stamp for stamp in parsed.get("global_bad_attempts", []) if is_finite_number(stamp)] \
         if isinstance(parsed.get("global_bad_attempts"), list) else []
     sources: Dict[str, Dict] = {}
@@ -112,11 +121,15 @@ def global_block_until(state: Dict, now: float) -> Optional[float]:
     return until if is_finite_number(until) and until > now else None
 
 
-def is_blocked(state: Dict, key: str, now: float) -> bool:
+def is_blocked(state: Dict, key: str, now: float, alias: Optional[str] = None) -> bool:
+    """Blocked globally, or as `key`, or as `alias` (the raw address, in case the key mapping changed)."""
     if global_block_until(state, now) is not None:
         return True
-    until = state.get("sources", {}).get(key, {}).get("blocked_until")
-    return is_finite_number(until) and until > now
+    for candidate in (key, alias):
+        until = state.get("sources", {}).get(candidate, {}).get("blocked_until") if candidate else None
+        if is_finite_number(until) and until > now:
+            return True
+    return False
 
 
 def active_blocks(state: Dict, now: float) -> ActiveBlocks:
@@ -130,6 +143,7 @@ def active_blocks(state: Dict, now: float) -> ActiveBlocks:
 def clear_all_blocks(state: Dict) -> None:
     """Lift every block and forget every count (the documented manual reset)."""
     state["blocked_until"] = None
+    state["blocked_reason"] = None
     state["global_bad_attempts"] = []
     state["sources"] = {}
 
@@ -158,6 +172,7 @@ def start_block(state: Dict, scope: str, reason: str, now: float) -> BlockEvent:
     blocked_until = now + BLOCK_SECONDS
     if scope == GLOBAL_BLOCK_SCOPE:
         state["blocked_until"] = blocked_until
+        state["blocked_reason"] = reason
         state["global_bad_attempts"] = []
         for entry in state["sources"].values():
             entry["bad_attempts"] = []

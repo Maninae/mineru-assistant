@@ -125,6 +125,10 @@ class FormPageTest(SecretEndpointTestBase):
         self.assertNotIn("unsafe-inline", csp)
         self.assertIn(b"/static/secret/form.js", body)
 
+    def test_form_page_isolates_its_opener(self):
+        _status, headers, _body = self.fx.request("GET", "/secret")
+        self.assertEqual(headers["Cross-Origin-Opener-Policy"], "same-origin")
+
     def test_form_page_has_no_inline_script_or_style_or_third_party(self):
         _status, _headers, body = self.fx.request("GET", "/secret")
         text = body.decode("utf-8")
@@ -308,6 +312,23 @@ class StoreRouteTest(SecretEndpointTestBase):
             self.assertEqual(self.store_value(token, headers={"X-Forwarded-For": "fd7a:115c:a1e0::11"})[0], 404)
             self.assertEqual(self.store_value(token, headers={"X-Forwarded-For": "100.64.0.22"})[0], 200)
 
+    def test_block_on_raw_address_holds_after_the_device_lookup_recovers(self):
+        token = self.store.mint("passport-number", False)
+        raw = "fd7a:115c:a1e0::30"
+        for _ in range(BAD_TOKEN_LIMIT):
+            self.post("/api/secret/check", {"token": "z" * 43}, headers={"X-Forwarded-For": raw})
+        mapped = lambda ip: secret_store_endpoint.DeviceIdentity("100.64.0.30" if ip == raw else ip, None)
+        with mock.patch.object(secret_store_endpoint, "resolve_device", mapped):
+            self.assertEqual(self.store_value(token, headers={"X-Forwarded-For": raw})[0], 404)
+        self.assertEqual(self.writes, [])
+
+    def test_unreadable_state_alerts_with_its_own_cause(self):
+        self.store.mint("passport-number", False)
+        (self.store.state_dir / "pending-tokens.json").write_text("{corrupt")
+        self.assertEqual(self.post("/api/secret/check", {"token": "z" * 43})[0], 404)
+        self.assertEqual(self.notices[-1][0:2], ["blocked", "everyone"])
+        self.assertEqual(self.notices[-1][3], "state-unreadable")
+
     def test_device_block_scoped_by_forwarded_for(self):
         token = self.store.mint("passport-number", False)
         attacker = {"X-Forwarded-For": "100.64.0.11"}
@@ -385,6 +406,11 @@ class StoreRouteTest(SecretEndpointTestBase):
         token = self.store.mint("passport-number", False)
         self.assertEqual(self.store_value(token, note="drawer\\2")[0], 400)
         self.assertEqual(self.writes, [])
+
+
+class SpawnNotifierTest(unittest.TestCase):
+    def test_unspawnable_arguments_never_raise(self):
+        secret_store_endpoint.spawn_notifier(["blocked", "everyone", "1", "device", "bad\x00name"])
 
 
 class GateOnTest(SecretEndpointTestBase):
