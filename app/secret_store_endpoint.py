@@ -8,7 +8,7 @@ Routes (wired in server.py):
 
 - The token (minted by scripts/secret_command/, state in lib/secret_tokens.py) is the only capability; the
   routes work the same with the passphrase gate off, and stay behind it when it is on.
-- Every failed token (unknown, malformed, expired, used, locked out) gets the dispatcher's own unknown-route
+- Every failed token (unknown, malformed, expired, used) gets the dispatcher's own unknown-route
   404 (same body and headers).
 - `check` never consumes; only a store whose Keychain write succeeded burns the token.
 - Both POSTs require a present, allowlisted Origin (`requires_origin`, enforced by server.py's write guard)
@@ -16,7 +16,7 @@ Routes (wired in server.py):
 - The value lives only in the request body and on its way to app/secret_keychain_writer.py. It is never
   logged, echoed in a response, or attached to an exception: every handler catches everything and logs
   the exception class name only.
-- On a stored value (and on a bad-token lockout, at most hourly) a detached `secret_command.notify` process sends one
+- On a stored value (and on the bad-token alarm, at most hourly) a detached `secret_command.notify` process sends one
   Telegram line naming the secret; this process never handles the bot token.
 
 Python 3.9-compatible. Stdlib only.
@@ -30,7 +30,7 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from config import MINERU_HOME, STATIC_DIR
+from config import MINERU_HOME
 from http_helpers import BASE_SECURITY_HEADERS, error_response
 import secret_keychain_writer
 
@@ -43,7 +43,8 @@ from lib.secret_tokens import SecretTokenStore, default_state_dir  # noqa: E402
 logger = logging.getLogger(__name__)
 
 SECRET_MAX_BODY_BYTES = 2048
-SECRET_FORM_PAGE = STATIC_DIR / "secret" / "form.html"
+# Outside static/, so the form exists at exactly one URL (with this module's strict headers).
+SECRET_FORM_PAGE = Path(__file__).resolve().parent / "secret_form.html"
 PYTHON_FOR_NOTIFIER = "/usr/bin/python3"
 # Shared with the minting CLI; tests swap this for a tempdir-backed store.
 TOKEN_STORE = SecretTokenStore(default_state_dir(MINERU_HOME))
@@ -127,9 +128,9 @@ def spawn_notifier(arguments: List[str]) -> None:
 
 
 def report_lockout(token_result) -> None:
-    """Log every trip of the bad-token limit; alert on Telegram only when the store says one is due."""
-    if token_result.lockout_started:
-        logger.warning("secret store: bad-token limit reached; token checks paused")
+    """Log each time the bad-token limit is reached; alert on Telegram only when the store says one is due."""
+    if token_result.limit_reached:
+        logger.warning("secret store: bad-token limit reached")
     if token_result.alert_due:
         spawn_notifier(["lockout"])
 

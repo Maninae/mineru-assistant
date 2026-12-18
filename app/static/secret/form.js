@@ -9,6 +9,9 @@
  *   Nothing is written to storage, cookies, or the console.
  * - The value field is type=password (a secure field: the phone keyboard does not learn it); Show flips
  *   it to text while the operator checks it.
+ * - Opening a second /secret link in the same tab reloads, so the page never saves under the first link's
+ *   name. The field is emptied the moment Save reads it (put back only if the save fails), so a browser's
+ *   password manager finds nothing to offer to save.
  * - One save in flight at a time, and once "Stored" shows nothing downgrades it (a double Enter used to
  *   replace the success page with "Link not valid").
  */
@@ -115,11 +118,11 @@
       return;
     }
     saveInFlight = true;
+    valueInput.value = '';
     saveButton.disabled = true;
     setStatus('Saving…', false);
     postJson('/api/secret/store', { token: oneTimeToken, value: value, note: note })
       .then(function (response) {
-        value = '';
         saveInFlight = false;
         return response.json().catch(function () { return {}; }).then(function (body) {
           if (response.status === 200 && typeof body.stored === 'string') {
@@ -127,20 +130,26 @@
           } else if (response.status === 404) {
             showDeadLink();
           } else {
+            valueInput.value = value;
             setStatus(typeof body.error === 'string' ? body.error : 'Could not save. Try again.', true);
             saveButton.disabled = false;
           }
+          value = '';
         });
       })
       .catch(function () {
-        value = '';
         saveInFlight = false;
         if (stored) return;
+        valueInput.value = value;
+        value = '';
         setStatus('Could not reach the Mac. Check the connection and try again.', true);
         saveButton.disabled = false;
       });
   }
 
+  window.addEventListener('hashchange', function () {
+    if (TOKEN_PATTERN.test(window.location.hash.replace(/^#/, ''))) window.location.reload();
+  });
   toggleButton.addEventListener('click', function () {
     setValueVisible(valueInput.type === 'password');
   });

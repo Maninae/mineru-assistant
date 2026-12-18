@@ -2,8 +2,8 @@
 """Token lifecycle for the `/secret` store flow (lib/secret_tokens.py).
 
 Covers: mint/check/redeem, check never consumes, redeem burns only on a successful write, replay, expiry,
-re-mint invalidation, the pending cap, the bad-token lockout (fixed block that never burns links, does not
-extend under fire, rate-limited alert, replays of a just-used token not counted), malformed and non-string tokens, a corrupt state file, file modes, no raw token on disk, and
+re-mint invalidation, the pending cap, the bad-token alarm (counts misses, alerts at most hourly, never
+blocks a valid link or minting; replays of used or expired links do not count), malformed and non-string tokens, a corrupt state file, file modes, no raw token on disk, and
 concurrent redeems writing at most once.
 
 Run: /usr/bin/python3 -m pytest tests/test_secret_tokens.py -q
@@ -22,13 +22,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from lib import secret_tokens  # noqa: E402
 from lib.secret_tokens import (  # noqa: E402
+    BAD_TOKEN_ALERT_MIN_INTERVAL_SECONDS,
     BAD_TOKEN_LIMIT,
-    LOCKOUT_ALERT_MIN_INTERVAL_SECONDS,
-    LOCKOUT_SECONDS,
     MAX_PENDING_TOKENS,
     TOKEN_TTL_SECONDS,
     SecretTokenStore,
-    TokenStoreLockedOut,
 )
 
 
@@ -125,81 +123,81 @@ class LifecycleTest(TokenStoreTestBase):
             self.assertIsNone(self.store.check(bad_token).pending)
 
 
-class LockoutTest(TokenStoreTestBase):
-    def trip(self):
+class BadTokenAlarmTest(TokenStoreTestBase):
+    """Bad tokens are counted and alarm (at most hourly); they never block a valid link or minting.
+
+    A 256-bit token cannot be guessed, so a block would protect nothing and would hand any tailnet device a
+    way to keep /secret unusable (both audit rounds demonstrated that).
+    """
+
+    def miss_until_limit(self):
         return [self.store.check("x" * 43) for _ in range(BAD_TOKEN_LIMIT)]
 
-    def test_lockout_blocks_without_burning_pending_links(self):
-        good_token = self.store.mint("passport-number", False)
-        results = self.trip()
-        self.assertEqual([result.lockout_started for result in results], [False] * (BAD_TOKEN_LIMIT - 1) + [True])
+    def test_limit_raises_alarm_once(self):
+        results = self.miss_until_limit()
+        self.assertEqual([result.limit_reached for result in results], [False] * (BAD_TOKEN_LIMIT - 1) + [True])
         self.assertTrue(results[-1].alert_due)
-        self.assertIsNone(self.store.check(good_token).pending)
-        with self.assertRaises(TokenStoreLockedOut) as raised:
-            self.store.mint("other-name", False)
-        self.assertEqual(raised.exception.locked_until, self.clock.now + LOCKOUT_SECONDS)
-        self.clock.now += LOCKOUT_SECONDS
-        self.assertIsNotNone(self.store.check(good_token).pending, "the operator's link must survive a lockout")
 
-    def test_lockout_is_shorter_than_a_link_life(self):
-        self.assertLess(LOCKOUT_SECONDS, TOKEN_TTL_SECONDS)
-
-    def test_attempts_during_lockout_neither_count_nor_extend_it(self):
-        self.trip()
-        for _ in range(BAD_TOKEN_LIMIT * 5):
-            self.clock.now += 1
-            self.assertFalse(self.store.check("x" * 43).lockout_started)
-        self.clock.now += LOCKOUT_SECONDS
-        self.assertFalse(self.store.check("x" * 43).lockout_started, "one miss after the window must not re-trip")
-        self.assertIsNotNone(self.store.check(self.store.mint("passport-number", False)).pending)
+    def test_valid_links_and_minting_survive_any_number_of_misses(self):
+        token = self.store.mint("passport-number", False)
+        for _ in range(BAD_TOKEN_LIMIT * 20):
+            self.store.check("x" * 43)
+            self.store.redeem("y" * 43, self.record_write)
+        self.assertIsNotNone(self.store.check(token).pending)
+        self.assertIsNotNone(self.store.check(self.store.mint("other-name", False)).pending)
+        self.assertEqual(self.store.redeem(token, self.record_write).pending.name, "passport-number")
 
     def test_alert_at_most_once_per_interval(self):
-        self.assertTrue(self.trip()[-1].alert_due)
-        self.clock.now += LOCKOUT_SECONDS
-        second = self.trip()[-1]
-        self.assertTrue(second.lockout_started)
+        self.assertTrue(self.miss_until_limit()[-1].alert_due)
+        second = self.miss_until_limit()[-1]
+        self.assertTrue(second.limit_reached)
         self.assertFalse(second.alert_due)
-        self.clock.now += LOCKOUT_ALERT_MIN_INTERVAL_SECONDS
-        self.assertTrue(self.trip()[-1].alert_due)
+        self.clock.now += BAD_TOKEN_ALERT_MIN_INTERVAL_SECONDS
+        self.assertTrue(self.miss_until_limit()[-1].alert_due)
 
-    def test_sustained_attacker_gets_few_alerts_and_operator_links_survive(self):
+    def test_sustained_attacker_gets_few_alerts_and_operator_always_succeeds(self):
         alerts = 0
         operator_successes = 0
-        for minute in range(24 * 60):
-            for _ in range(6):  # one forged request every 10 seconds
-                self.clock.now += 10
-                result = self.store.check("x" * 43)
-                alerts += int(result.alert_due)
-            if minute % 60 == 30:  # the operator mints and stores once an hour
-                try:
-                    token = self.store.mint("passport-number", False)
-                except TokenStoreLockedOut as locked:
-                    self.clock.now = locked.locked_until
-                    token = self.store.mint("passport-number", False)
+        for minute in range(6 * 60):
+            for _ in range(60):  # one forged request every second
+                self.clock.now += 1
+                alerts += int(self.store.check("x" * 43).alert_due)
+            if minute % 60 == 30:
+                token = self.store.mint("passport-number", False)
                 if self.store.redeem(token, self.record_write).pending is not None:
                     operator_successes += 1
-        self.assertLessEqual(alerts, 25)
-        self.assertEqual(operator_successes, 24)
-
-    def test_redeem_with_bad_token_counts_toward_lockout(self):
-        for _ in range(BAD_TOKEN_LIMIT - 1):
-            self.assertFalse(self.store.redeem("y" * 43, self.record_write).lockout_started)
-        self.assertTrue(self.store.redeem("y" * 43, self.record_write).lockout_started)
-        self.assertEqual(self.writes, [])
+        self.assertLessEqual(alerts, 7)
+        self.assertEqual(operator_successes, 6)
 
     def test_good_tokens_do_not_count(self):
         token = self.store.mint("passport-number", False)
         for _ in range(BAD_TOKEN_LIMIT * 2):
             self.assertIsNotNone(self.store.check(token).pending)
+            self.assertFalse(self.store.check(token).limit_reached)
 
-    def test_replaying_a_just_used_token_does_not_count_as_bad(self):
+    def test_replaying_a_just_used_token_does_not_count(self):
         token = self.store.mint("passport-number", False)
         self.assertIsNotNone(self.store.redeem(token, self.record_write).pending)
         for _ in range(BAD_TOKEN_LIMIT * 2):
             self.assertIsNone(self.store.check(token).pending)
-            self.assertFalse(self.store.redeem(token, self.record_write).token_valid)
-        self.assertIsNotNone(self.store.check(self.store.mint("other-name", False)).pending)
+            result = self.store.redeem(token, self.record_write)
+            self.assertFalse(result.token_valid)
+            self.assertFalse(result.limit_reached)
         self.assertEqual(self.writes, ["passport-number"])
+
+    def test_tapping_an_expired_link_does_not_count(self):
+        token = self.store.mint("passport-number", False)
+        self.clock.now += TOKEN_TTL_SECONDS
+        for _ in range(BAD_TOKEN_LIMIT * 2):
+            result = self.store.check(token)
+            self.assertIsNone(result.pending)
+            self.assertFalse(result.limit_reached)
+
+    def test_redeem_with_bad_token_counts(self):
+        for _ in range(BAD_TOKEN_LIMIT - 1):
+            self.assertFalse(self.store.redeem("y" * 43, self.record_write).limit_reached)
+        self.assertTrue(self.store.redeem("y" * 43, self.record_write).limit_reached)
+        self.assertEqual(self.writes, [])
 
 
 class StorageTest(TokenStoreTestBase):

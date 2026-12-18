@@ -26,7 +26,7 @@ from test_http_security import _HttpTestCaseBase  # noqa: E402
 
 import secret_store_endpoint  # noqa: E402
 import server as server_module  # noqa: E402
-from lib.secret_tokens import BAD_TOKEN_LIMIT, LOCKOUT_SECONDS, TOKEN_TTL_SECONDS, SecretTokenStore  # noqa: E402
+from lib.secret_tokens import BAD_TOKEN_LIMIT, TOKEN_TTL_SECONDS, SecretTokenStore  # noqa: E402
 
 DUMMY_VALUE = "ZZDUMMY-9931-value"
 DUMMY_NOTE = "kept in the blue folder"
@@ -280,18 +280,18 @@ class StoreRouteTest(SecretEndpointTestBase):
             self.assertNotIn(DUMMY_NOTE, line)
             self.assertNotIn(token, line)
 
-    def test_lockout_blocks_then_lifts_and_alerts_once(self):
+    def test_bad_token_alarm_alerts_once_and_never_blocks_the_link(self):
         token = self.store.mint("passport-number", False)
-        for _ in range(BAD_TOKEN_LIMIT):
+        for _ in range(BAD_TOKEN_LIMIT * 3):
             self.post("/api/secret/check", {"token": "z" * 43})
-        self.assertEqual(self.notices, [["lockout"]])
-        self.assertEqual(self.store_value(token)[0], 404)
-        self.assertEqual(self.writes, [])
-        self.clock.now += LOCKOUT_SECONDS
-        self.assertEqual(self.store_value(token)[0], 200, "the operator's link survives the lockout")
-        for _ in range(BAD_TOKEN_LIMIT):
             self.post("/api/secret/store", {"token": "z" * 43, "value": "v"})
-        self.assertEqual(self.notices, [["lockout"], ["stored", "passport-number"]], "a second trip inside the hour must not alert again")
+        self.assertEqual(self.notices, [["lockout"]])
+        self.assertEqual(self.store_value(token)[0], 200)
+        self.assertEqual(self.notices, [["lockout"], ["stored", "passport-number"]])
+
+    def test_form_html_is_not_reachable_under_static(self):
+        status, _headers, body = self.fx.request("GET", "/static/secret/form.html")
+        self.assertEqual(status, 404)
 
     def test_double_submit_replay_does_not_count_toward_lockout(self):
         token = self.store.mint("passport-number", False)

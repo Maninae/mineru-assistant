@@ -16,7 +16,6 @@ line; exit 0 means that line went out, 1 means it could not be sent (run.sh then
 Python 3.9-compatible (runs under /usr/bin/python3). Stdlib only.
 """
 
-import datetime
 import html
 import sys
 from pathlib import Path
@@ -26,13 +25,7 @@ ENGINE_ROOT = Path(__file__).resolve().parents[2]
 if str(ENGINE_ROOT) not in sys.path:
     sys.path.insert(0, str(ENGINE_ROOT))
 
-from lib.secret_tokens import (  # noqa: E402
-    TOKEN_TTL_SECONDS,
-    SecretTokenStore,
-    TokenStoreLockedOut,
-    default_state_dir,
-    is_valid_secret_name,
-)
+from lib.secret_tokens import TOKEN_TTL_SECONDS, SecretTokenStore, default_state_dir, is_valid_secret_name  # noqa: E402
 from secret_command import keychain_names  # noqa: E402
 from secret_command.base_url_config import BaseUrlConfigError, load_webapp_base_url  # noqa: E402
 from secret_command.telegram_notice import append_log, mineru_home, send_telegram_html  # noqa: E402
@@ -100,9 +93,6 @@ def handle_mint(name: str) -> int:
     token_store = SecretTokenStore(default_state_dir(mineru_home()))
     try:
         raw_token = token_store.mint(name, replaces_existing)
-    except TokenStoreLockedOut as locked_out:
-        resume_at = datetime.datetime.fromtimestamp(locked_out.locked_until).strftime("%H:%M")
-        return fail("links are paused after repeated bad link attempts, until %s" % resume_at)
     except Exception as mint_error:  # noqa: BLE001
         return fail("token store error: %s" % type(mint_error).__name__)
     link = base_url + FORM_PATH + "#" + raw_token

@@ -1,7 +1,7 @@
 """Telegram lines the web app triggers after the form is used (spawned detached by secret_store_endpoint).
 
     python3 -m secret_command.notify stored <name>    "🔐 Stored <name> in the Keychain."
-    python3 -m secret_command.notify lockout          bad-token limit hit; every open link was cancelled
+    python3 -m secret_command.notify lockout          the bad-token alarm (links keep working)
 
 Runs as its own process so the web app never handles the Telegram bot token. argv carries a name at most.
 
@@ -21,8 +21,8 @@ from lib.secret_tokens import BAD_TOKEN_LIMIT, BAD_TOKEN_WINDOW_SECONDS, is_vali
 from secret_command.telegram_notice import append_log, send_telegram_html  # noqa: E402
 
 LOCKOUT_TEXT = (
-    "⚠️ /secret: %d bad link attempts within %d minutes, so every open /secret link was cancelled and new "
-    "ones are refused for a while. If that was not you, something on the tailnet is probing the web app."
+    "⚠️ /secret: %d bad link attempts within %d minutes. Your open links still work. If that was not you, "
+    "something that can reach the web app is probing it (this alert repeats at most hourly)."
     % (BAD_TOKEN_LIMIT, BAD_TOKEN_WINDOW_SECONDS // 60)
 )
 

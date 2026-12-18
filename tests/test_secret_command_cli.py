@@ -149,13 +149,12 @@ class MintTest(CliTestBase):
         cli.main(["passport-number"])
         self.assertIn("must use https", self.messages()[0])
 
-    def test_lockout_refuses_mint(self):
+    def test_bad_token_alarm_never_refuses_mint(self):
         store = SecretTokenStore(default_state_dir(self.home))
-        for _ in range(BAD_TOKEN_LIMIT):
+        for _ in range(BAD_TOKEN_LIMIT * 3):
             store.check("q" * 43)
         cli.main(["passport-number"])
-        self.assertIn("paused after repeated bad link attempts", self.messages()[0])
-        self.assertRegex(self.messages()[0], r"until \d{1,2}:\d{2}")
+        self.assertIsNotNone(LINK_PATTERN.search(self.messages()[0]))
 
     def test_broken_token_dir_is_not_reported_as_lockout(self):
         state_dir = default_state_dir(self.home)
@@ -195,6 +194,8 @@ class NotifyTest(CliTestBase):
         stored_message, lockout_message = self.messages()
         self.assertIn("Stored <b>passport-number</b>", stored_message)
         self.assertIn("bad link attempts", lockout_message)
+        self.assertNotIn("cancelled", lockout_message)
+        self.assertIn("still work", lockout_message)
 
     def test_rejects_anything_else(self):
         for argv in ([], ["stored"], ["stored", "Bad Name"], ["stored", "a", "b"], ["lockout", "x"], ["other"]):

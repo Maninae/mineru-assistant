@@ -39,18 +39,18 @@ sequenceDiagram
 | `keychain_names.py` | Name-only Keychain lookups: the list (reusing serve-secret.py) and an attributes-only existence check |
 | `telegram_notice.py` | Sends through `scripts/deliver-output.py` in-process; the names-only log |
 | `../../lib/secret_tokens.py` | Token store shared with the web app |
-| `../../app/secret_store_endpoint.py`, `../../app/secret_keychain_writer.py`, `../../app/static/secret/` | Web side (see `app/CLAUDE.md`, contract #18) |
+| `../../app/secret_store_endpoint.py`, `../../app/secret_keychain_writer.py`, `../../app/secret_form.html`, `../../app/static/secret/` | Web side (see `app/CLAUDE.md`, contract #18) |
 
 ## Invariants
 
 - The value exists only in the POST body and in memory on its way to `security -i`'s stdin. Never argv, a file, an env var, a log line, an exception message, a response body, or a URL.
 - The token (256 bits) exists only in the Telegram message and the browser. The state file (`cache/secret-command/pending-tokens.json`, dir 0700, file 0600) holds its SHA-256, the name, the expiry (10 min), and whether the name already had a value. The link puts it in the URL fragment, so no server log ever sees it, and the page wipes it from the address bar on load.
 - GET never consumes a token; only a store whose Keychain write succeeded does. Re-minting a name cancels its previous link; at most 5 links are open.
-- Brute-force limit: 10 bad tokens in 15 minutes blocks every token (valid ones too) and refuses minting for a fixed 5 minutes. It never cancels open links (5 minutes is shorter than a link's 10), misses during the block are not counted (it cannot be extended under fire), and the Telegram alert goes out at most once an hour. A replay of a just-used token (a double tap) is a plain 404 that does not count. Any tailnet device can forge `Origin` and trip it, so a determined device can keep `/secret` paused in 5-minute steps; the hourly alert is the tell.
+- Bad tokens: counted, and 10 in 15 minutes raises a Telegram alarm (at most hourly). They never block a valid link or minting: a 256-bit token cannot be guessed, so a block protects nothing, and both audit rounds showed that any device able to reach the web app (it can forge `Origin`) could use a block to keep `/secret` dead. Tapping a link that was used or expired in the last 10 minutes (a double tap, an old Telegram link) is a plain 404 that does not count.
 - Never `deliver-output.py --raw` for the link: `--raw` also injects the text into the AI session. The fallback alert in `run.sh` uses `--raw` because it carries no token and no argument.
 - An invalid argument is never echoed (it may be a value typed in the name's place); names must contain a letter for the same reason.
 - Values and notes are printable ASCII on one line: `security -w` prints anything else as hex, which serve-secret.py would text verbatim. Notes also refuse a backslash (`security` prints such a comment as hex and serve-secret.py drops it). The writer always passes `-j`, so replacing a value without a note clears the old note.
-- The value field is `type=password` (a secure field, so the phone keyboard does not learn it); Show switches it to text.
+- The value field is `type=password` (a secure field, so the phone keyboard does not learn it); Show switches it to text. Save empties the field before sending (restored only if the save fails), so a password manager finds nothing to offer to save. Opening a second link in the same tab reloads the page for the new link.
 - Python is `/usr/bin/python3` (3.9): no `X | None`, no `match`. `run.sh` `cd`s to the engine root (so the daemon's cwd cannot shadow a module) and sets `PYTHONPATH=<engine>:<engine>/scripts`; a crash logs its exception class (never the message) to `command.log`.
 - With the web app's passphrase gate on, the link lands on the lock screen; `static/js/lock.js` keeps the token in memory, wipes it from the address bar, and reloads the form after unlock.
 - Landline acks every custom command ("▶️ /secret started…") before the script's own line, so the chat shows two messages per command; the script itself sends exactly one.

@@ -11,11 +11,11 @@ Both sides go through `SecretTokenStore`, the only code that reads or writes the
 - Checking a token (`check`) never consumes it, so link prefetchers cannot burn a link. Only `redeem` does,
   and only when the caller's write succeeded.
 - Unknown, malformed, expired and used tokens are indistinguishable to callers (all `None`).
-- Brute-force limit: BAD_TOKEN_LIMIT misses inside BAD_TOKEN_WINDOW_SECONDS block every token (valid ones
-  too) for a fixed LOCKOUT_SECONDS. The block never burns pending links and is shorter than a link's life,
-  misses during it are not counted (so it cannot be extended under fire), and `alert_due` is raised at
-  most once per LOCKOUT_ALERT_MIN_INTERVAL_SECONDS. A replay of a token redeemed in the last
-  TOKEN_TTL_SECONDS (a double tap) is a plain miss that does not count.
+- Bad-token alarm: BAD_TOKEN_LIMIT misses inside BAD_TOKEN_WINDOW_SECONDS set `limit_reached`, and
+  `alert_due` at most once per BAD_TOKEN_ALERT_MIN_INTERVAL_SECONDS. Misses never block a valid token or
+  minting: a 256-bit token cannot be guessed, so a block would protect nothing and would let any device
+  that can reach the web app keep the operator's links dead. Replays of a link that was used or expired
+  in the last TOKEN_TTL_SECONDS (a double tap, an old Telegram link) are plain misses that do not count.
 - A corrupt or unreadable state file reads as "no tokens" (fail closed) and is rewritten on the next write.
 
 Python 3.9-compatible (runs under /usr/bin/python3). Stdlib only.
@@ -40,16 +40,15 @@ TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")  # token_urlsafe(32) is exactly
 TOKEN_ENTROPY_BYTES = 32
 TOKEN_TTL_SECONDS = 600
 MAX_PENDING_TOKENS = 5
-MAX_USED_TOKENS_REMEMBERED = 20
+MAX_RETIRED_TOKENS_REMEMBERED = 20
 BAD_TOKEN_LIMIT = 10
 BAD_TOKEN_WINDOW_SECONDS = 900
-LOCKOUT_SECONDS = 300  # shorter than TOKEN_TTL_SECONDS, so an open link outlives a lockout
-LOCKOUT_ALERT_MIN_INTERVAL_SECONDS = 3600
+BAD_TOKEN_ALERT_MIN_INTERVAL_SECONDS = 3600
 STATE_DIR_MODE = 0o700
 STATE_FILE_MODE = 0o600
 STATE_FILE_NAME = "pending-tokens.json"
 LOCK_FILE_NAME = "pending-tokens.lock"
-STATE_FORMAT_VERSION = 2
+STATE_FORMAT_VERSION = 3
 
 
 def is_valid_secret_name(name: object) -> bool:
@@ -67,14 +66,6 @@ def hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("ascii")).hexdigest()
 
 
-class TokenStoreLockedOut(Exception):
-    """Minting refused during a bad-token lockout; `locked_until` is the epoch second it lifts."""
-
-    def __init__(self, locked_until: float) -> None:
-        super().__init__("secret store locked out after repeated bad tokens")
-        self.locked_until = locked_until
-
-
 @dataclass(frozen=True)
 class PendingSecret:
     """What a valid token grants: the right to store exactly one value under `name`."""
@@ -89,11 +80,11 @@ class TokenCheck:
     """Outcome of `check`.
 
     - `pending` is set when the token is live.
-    - `lockout_started` is True on the call that tripped the limit; `alert_due` when that trip should alert.
+    - `limit_reached` is True on the miss that reached the bad-token limit; `alert_due` when it should alert.
     """
 
     pending: Optional[PendingSecret]
-    lockout_started: bool = False
+    limit_reached: bool = False
     alert_due: bool = False
 
 
@@ -103,12 +94,12 @@ class RedeemResult:
 
     - `pending` is set only when the token was valid AND the write succeeded (the token is now gone).
     - `token_valid` is True when the token matched, even if the write failed (the token survives).
-    - `lockout_started` / `alert_due` as in TokenCheck.
+    - `limit_reached` / `alert_due` as in TokenCheck.
     """
 
     pending: Optional[PendingSecret]
     token_valid: bool
-    lockout_started: bool = False
+    limit_reached: bool = False
     alert_due: bool = False
 
 
@@ -126,16 +117,14 @@ class SecretTokenStore:
 
         - Any earlier pending token for the same name is invalidated.
         - Pending tokens are capped at MAX_PENDING_TOKENS; the oldest go first.
-        - Raises TokenStoreLockedOut during a lockout.
         """
         if not is_valid_secret_name(name):
             raise ValueError("invalid secret name")
         raw_token = secrets.token_urlsafe(TOKEN_ENTROPY_BYTES)
         now = self.clock()
         with self.locked_state() as state:
-            if self.is_locked_out(state, now):
-                raise TokenStoreLockedOut(state["locked_until"])
-            pending = [entry for entry in self.live_entries(state, now) if entry["name"] != name]
+            self.retire_expired(state, now)
+            pending = [entry for entry in state["pending"] if entry["name"] != name]
             pending.append({
                 "name": name,
                 "token_sha256": hash_token(raw_token),
@@ -149,12 +138,10 @@ class SecretTokenStore:
         """Report what the token grants WITHOUT consuming it; a miss counts as a bad attempt."""
         now = self.clock()
         with self.locked_state() as state:
-            if self.is_locked_out(state, now):
-                return TokenCheck(pending=None)
             entry = self.find_entry(state, raw_token, now)
             if entry is None:
-                lockout_started, alert_due = self.record_miss(state, raw_token, now)
-                return TokenCheck(pending=None, lockout_started=lockout_started, alert_due=alert_due)
+                limit_reached, alert_due = self.record_miss(state, raw_token, now)
+                return TokenCheck(pending=None, limit_reached=limit_reached, alert_due=alert_due)
             return TokenCheck(pending=self.entry_to_pending(entry))
 
     def redeem(self, raw_token: object, write_value: Callable[[PendingSecret], bool]) -> RedeemResult:
@@ -164,20 +151,15 @@ class SecretTokenStore:
         """
         now = self.clock()
         with self.locked_state() as state:
-            if self.is_locked_out(state, now):
-                return RedeemResult(pending=None, token_valid=False)
             entry = self.find_entry(state, raw_token, now)
             if entry is None:
-                lockout_started, alert_due = self.record_miss(state, raw_token, now)
-                return RedeemResult(pending=None, token_valid=False, lockout_started=lockout_started, alert_due=alert_due)
+                limit_reached, alert_due = self.record_miss(state, raw_token, now)
+                return RedeemResult(pending=None, token_valid=False, limit_reached=limit_reached, alert_due=alert_due)
             pending_secret = self.entry_to_pending(entry)
             if not write_value(pending_secret):
                 return RedeemResult(pending=None, token_valid=True)
             state["pending"] = [other for other in state["pending"] if other is not entry]
-            state["used"] = (self.live_used(state, now) + [{
-                "token_sha256": entry["token_sha256"],
-                "expires_at": now + TOKEN_TTL_SECONDS,
-            }])[-MAX_USED_TOKENS_REMEMBERED:]
+            self.remember_retired(state, entry["token_sha256"], now)
             return RedeemResult(pending=pending_secret, token_valid=True)
 
     # --- State helpers (callers hold the lock) ----------------------------------------------------
@@ -198,17 +180,31 @@ class SecretTokenStore:
             live.append(entry)
         return live
 
-    def live_used(self, state: Dict, now: float) -> List[Dict]:
-        """Recently redeemed token hashes, kept so a double tap is not counted as an attack."""
+    def live_retired(self, state: Dict, now: float) -> List[Dict]:
+        """Hashes of links used or expired recently, kept so tapping one again is not counted as an attack."""
         return [
-            entry for entry in state.get("used", [])
+            entry for entry in state.get("retired", [])
             if isinstance(entry, dict) and isinstance(entry.get("token_sha256"), str)
-            and isinstance(entry.get("expires_at"), (int, float)) and entry["expires_at"] > now
+            and isinstance(entry.get("forget_at"), (int, float)) and entry["forget_at"] > now
         ]
+
+    def remember_retired(self, state: Dict, token_sha256: str, now: float) -> None:
+        state["retired"] = (self.live_retired(state, now) + [{
+            "token_sha256": token_sha256,
+            "forget_at": now + TOKEN_TTL_SECONDS,
+        }])[-MAX_RETIRED_TOKENS_REMEMBERED:]
+
+    def retire_expired(self, state: Dict, now: float) -> None:
+        """Drop expired and malformed pending entries; remember the expired ones' hashes."""
+        live = self.live_entries(state, now)
+        for entry in state.get("pending", []):
+            if entry not in live and isinstance(entry, dict) and isinstance(entry.get("token_sha256"), str):
+                self.remember_retired(state, entry["token_sha256"], now)
+        state["pending"] = live
 
     def find_entry(self, state: Dict, raw_token: object, now: float) -> Optional[Dict]:
         """The live entry whose hash matches, compared in constant time against every entry."""
-        state["pending"] = self.live_entries(state, now)
+        self.retire_expired(state, now)
         if not isinstance(raw_token, str) or TOKEN_PATTERN.fullmatch(raw_token) is None:
             return None
         candidate_hash = hash_token(raw_token)
@@ -218,11 +214,11 @@ class SecretTokenStore:
                 match = entry
         return match
 
-    def is_recently_used(self, state: Dict, raw_token: object, now: float) -> bool:
+    def is_recently_retired(self, state: Dict, raw_token: object, now: float) -> bool:
         if not isinstance(raw_token, str) or TOKEN_PATTERN.fullmatch(raw_token) is None:
             return False
         candidate_hash = hash_token(raw_token)
-        return any(hmac.compare_digest(entry["token_sha256"], candidate_hash) for entry in self.live_used(state, now))
+        return any(hmac.compare_digest(entry["token_sha256"], candidate_hash) for entry in self.live_retired(state, now))
 
     def entry_to_pending(self, entry: Dict) -> PendingSecret:
         return PendingSecret(
@@ -231,13 +227,9 @@ class SecretTokenStore:
             expires_at=float(entry["expires_at"]),
         )
 
-    def is_locked_out(self, state: Dict, now: float) -> bool:
-        locked_until = state.get("locked_until")
-        return isinstance(locked_until, (int, float)) and now < locked_until
-
     def record_miss(self, state: Dict, raw_token: object, now: float):
-        """Count one bad attempt (unless it replays a just-used token). Returns (lockout_started, alert_due)."""
-        if self.is_recently_used(state, raw_token, now):
+        """Count one bad attempt (unless it replays a used or expired link). Returns (limit_reached, alert_due)."""
+        if self.is_recently_retired(state, raw_token, now):
             return False, False
         attempts = [
             stamp for stamp in state.get("bad_attempts", [])
@@ -247,11 +239,10 @@ class SecretTokenStore:
         if len(attempts) < BAD_TOKEN_LIMIT:
             state["bad_attempts"] = attempts
             return False, False
-        # Trip: block for a fixed window and start counting afresh afterwards.
+        # Limit reached: start counting afresh; alert unless one went out within the interval.
         state["bad_attempts"] = []
-        state["locked_until"] = now + LOCKOUT_SECONDS
         last_alert_at = state.get("last_alert_at")
-        alert_due = not isinstance(last_alert_at, (int, float)) or now - last_alert_at >= LOCKOUT_ALERT_MIN_INTERVAL_SECONDS
+        alert_due = not isinstance(last_alert_at, (int, float)) or now - last_alert_at >= BAD_TOKEN_ALERT_MIN_INTERVAL_SECONDS
         if alert_due:
             state["last_alert_at"] = now
         return True, alert_due
@@ -285,7 +276,7 @@ class SecretTokenStore:
 
     def read_state(self) -> Dict:
         """Parsed state, or an empty one when the file is missing, unreadable or malformed."""
-        empty_state: Dict = {"version": STATE_FORMAT_VERSION, "pending": [], "used": [], "bad_attempts": []}
+        empty_state: Dict = {"version": STATE_FORMAT_VERSION, "pending": [], "retired": [], "bad_attempts": []}
         state_path = self.state_dir / STATE_FILE_NAME
         try:
             state_fd = os.open(str(state_path), os.O_RDONLY | os.O_NOFOLLOW)
@@ -299,10 +290,10 @@ class SecretTokenStore:
         if not isinstance(parsed, dict):
             return empty_state
         state = dict(empty_state)
-        for list_key in ("pending", "used", "bad_attempts"):
+        for list_key in ("pending", "retired", "bad_attempts"):
             if isinstance(parsed.get(list_key), list):
                 state[list_key] = parsed[list_key]
-        for number_key in ("locked_until", "last_alert_at"):
+        for number_key in ("last_alert_at",):
             if isinstance(parsed.get(number_key), (int, float)):
                 state[number_key] = parsed[number_key]
         return state
