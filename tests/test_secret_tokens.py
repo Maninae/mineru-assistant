@@ -24,7 +24,10 @@ from lib import secret_tokens  # noqa: E402
 from lib.secret_tokens import (  # noqa: E402
     BAD_TOKEN_LIMIT,
     BAD_TOKEN_WINDOW_SECONDS,
-    BLOCK_ALERT_MIN_INTERVAL_SECONDS,
+    BLOCK_REASON_DEVICE,
+    BLOCK_REASON_MANY_DEVICES,
+    BLOCK_REASON_MANY_MISSES,
+    BLOCK_REASON_UNKNOWN_SOURCE,
     BLOCK_SECONDS,
     GLOBAL_BAD_TOKEN_LIMIT,
     GLOBAL_BLOCK_AFTER_BLOCKED_DEVICES,
@@ -216,15 +219,53 @@ class BlockTest(TokenStoreTestBase):
         fresh_store = SecretTokenStore(self.state_dir, clock=self.clock)
         self.assertTrue(fresh_store.check("y" * 43, source=DEVICE_A).blocked)
 
-    def test_alert_once_per_scope_per_interval(self):
+    def test_every_block_alerts_including_after_a_manual_clear(self):
         self.assertTrue(self.miss(DEVICE_A)[-1].block_started.alert_due)
         self.clock.now += BLOCK_SECONDS
-        second = self.miss(DEVICE_A)[-1].block_started
-        self.assertIsNotNone(second)
-        self.assertFalse(second.alert_due)
-        self.assertTrue(self.miss(DEVICE_B)[-1].block_started.alert_due, "a different device gets its own alert")
-        self.clock.now += BLOCK_ALERT_MIN_INTERVAL_SECONDS
-        self.assertTrue(self.miss(DEVICE_A)[-1].block_started.alert_due)
+        self.assertTrue(self.miss(DEVICE_A)[-1].block_started.alert_due, "a re-block after expiry alerts again")
+        self.store.clear_blocks()
+        self.assertTrue(self.miss(DEVICE_A)[-1].block_started.alert_due, "a block right after a manual clear alerts")
+        self.assertTrue(self.miss(None)[-1].block_started.alert_due)
+
+    def test_block_reason_says_what_happened(self):
+        self.assertEqual(self.miss(DEVICE_A)[-1].block_started.reason, BLOCK_REASON_DEVICE)
+        self.store.clear_blocks()
+        self.assertEqual(self.miss(None)[-1].block_started.reason, BLOCK_REASON_UNKNOWN_SOURCE)
+        self.store.clear_blocks()
+        reasons = [self.miss("100.64.3.%d" % index)[-1].block_started.reason for index in range(GLOBAL_BLOCK_AFTER_BLOCKED_DEVICES)]
+        self.assertEqual(reasons[-1], BLOCK_REASON_MANY_DEVICES)
+        self.store.clear_blocks()
+        spread = [self.store.check("x" * 43, source="100.64.4.%d" % index).block_started for index in range(GLOBAL_BAD_TOKEN_LIMIT)]
+        self.assertEqual(spread[-1].reason, BLOCK_REASON_MANY_MISSES)
+
+    def test_unreadable_or_corrupt_state_blocks_everyone_instead_of_failing_open(self):
+        token = self.store.mint("passport-number", False)
+        self.miss(DEVICE_A)
+        state_path = self.state_dir / "pending-tokens.json"
+        for break_file in (lambda: state_path.write_text("{not json"), lambda: os.chmod(state_path, 0)):
+            self.store.clear_blocks()
+            self.store.mint("passport-number", False)
+            break_file()
+            result = self.store.check(token, source=DEVICE_B)
+            self.assertTrue(result.blocked)
+            self.assertEqual(stat.S_IMODE(os.stat(state_path).st_mode), 0o600)
+            with self.assertRaises(SecretFormBlocked):
+                self.store.mint("other-name", False)
+            self.assertLessEqual(self.store.active_blocks().global_until, self.clock.now + BLOCK_SECONDS)
+
+    def test_missing_state_file_is_not_a_block(self):
+        self.assertFalse(self.store.check("x" * 43, source=DEVICE_A).blocked)
+
+    def test_hand_edited_block_cannot_exceed_the_block_period(self):
+        self.miss(DEVICE_A)
+        state_path = self.state_dir / "pending-tokens.json"
+        state = json.loads(state_path.read_text())
+        state["blocked_until"] = 9e18
+        state["sources"][DEVICE_A]["blocked_until"] = 9e18
+        state_path.write_text(json.dumps(state))
+        blocks = self.store.active_blocks()
+        self.assertLessEqual(blocks.global_until, self.clock.now + BLOCK_SECONDS)
+        self.assertLessEqual(blocks.devices[DEVICE_A], self.clock.now + BLOCK_SECONDS)
 
     def test_tracked_devices_are_bounded(self):
         for index in range(MAX_TRACKED_SOURCES * 3):
@@ -280,10 +321,12 @@ class StorageTest(TokenStoreTestBase):
         state = json.loads((self.state_dir / "pending-tokens.json").read_text())
         self.assertEqual(state["pending"][0]["token_sha256"], secret_tokens.hash_token(token))
 
-    def test_corrupt_state_reads_as_empty(self):
+    def test_corrupt_state_drops_tokens_and_blocks_for_one_period(self):
         token = self.store.mint("passport-number", False)
         (self.state_dir / "pending-tokens.json").write_text("{not json")
         self.assertIsNone(self.store.check(token).pending)
+        self.clock.now += BLOCK_SECONDS
+        self.assertIsNone(self.store.check(token).pending, "tokens in a corrupt file are gone for good")
         fresh = self.store.mint("passport-number", False)
         self.assertIsNotNone(self.store.check(fresh).pending)
 

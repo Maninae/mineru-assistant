@@ -42,6 +42,7 @@ ENGINE_ROOT = Path(__file__).resolve().parent.parent
 if str(ENGINE_ROOT) not in sys.path:
     sys.path.insert(0, str(ENGINE_ROOT))
 from lib.secret_tokens import BLOCK_SECONDS, SecretTokenStore, default_state_dir  # noqa: E402
+from lib.tailnet_devices import DeviceIdentity, TailnetDeviceDirectory  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,13 @@ SECRET_FORM_PAGE = Path(__file__).resolve().parent / "secret_form.html"
 PYTHON_FOR_NOTIFIER = "/usr/bin/python3"
 # Shared with the minting CLI; tests swap this for a tempdir-backed store.
 TOKEN_STORE = SecretTokenStore(default_state_dir(MINERU_HOME))
+# Folds a device's IPv4 and IPv6 tailnet addresses into one block key and names it for alerts.
+DEVICE_DIRECTORY = TailnetDeviceDirectory()
+
+
+def resolve_device(client_address: Optional[str]) -> DeviceIdentity:
+    """The requesting device (key None when the dispatcher could not trust the source)."""
+    return DEVICE_DIRECTORY.resolve(client_address)
 
 # Stricter than the app's DEFAULT_CSP: no inline style, no data: images, no frames, nothing third-party.
 SECRET_PAGE_CSP = (
@@ -130,14 +138,17 @@ def spawn_notifier(arguments: List[str]) -> None:
         logger.warning("secret notifier failed to start (errno %s)", spawn_error.errno)
 
 
-def report_block(token_result) -> None:
-    """Log every block that begins (once per block); alert on Telegram when the store says one is due."""
+def report_block(token_result, device: DeviceIdentity) -> None:
+    """Log and alert (Telegram) every block that begins: scope, end time, cause, and the device's name."""
     event = token_result.block_started
     if event is None:
         return
-    logger.warning("secret store: blocked %s for %d s after repeated bad tokens", event.scope, BLOCK_SECONDS)
+    logger.warning("secret store: blocked %s for %d s (%s)", event.scope, BLOCK_SECONDS, event.reason)
     if event.alert_due:
-        spawn_notifier(["blocked", event.scope, str(int(event.blocked_until))])
+        arguments = ["blocked", event.scope, str(int(event.blocked_until)), event.reason]
+        if device.label and event.scope == device.key:
+            arguments.append(device.label)
+        spawn_notifier(arguments)
 
 
 # --- Handlers ---------------------------------------------------------------------------------------
@@ -156,8 +167,9 @@ def handle_secret_check_post(_match, _query, raw_body: bytes, host: Optional[str
     """POST /api/secret/check: what the token grants, without consuming it."""
     try:
         token = parse_json_object(raw_body).get("token")
-        token_check = TOKEN_STORE.check(token, source=client_source)
-        report_block(token_check)
+        device = resolve_device(client_source)
+        token_check = TOKEN_STORE.check(token, source=device.key)
+        report_block(token_check, device)
         if token_check.pending is None:
             return not_found_response()
         pending = token_check.pending
@@ -178,8 +190,9 @@ def handle_secret_store_post(_match, _query, raw_body: bytes, host: Optional[str
     try:
         request_fields = parse_json_object(raw_body)
         token = request_fields.get("token")
-        token_check = TOKEN_STORE.check(token, source=client_source)
-        report_block(token_check)
+        device = resolve_device(client_source)
+        token_check = TOKEN_STORE.check(token, source=device.key)
+        report_block(token_check, device)
         if token_check.pending is None:
             return not_found_response()
 
@@ -195,9 +208,9 @@ def handle_secret_store_post(_match, _query, raw_body: bytes, host: Optional[str
         redeem_result = TOKEN_STORE.redeem(
             token,
             lambda pending: secret_keychain_writer.write_secret_to_keychain(pending.name, value, note),
-            source=client_source,
+            source=device.key,
         )
-        report_block(redeem_result)
+        report_block(redeem_result, device)
         if not redeem_result.token_valid:
             return not_found_response()
         if redeem_result.pending is None:

@@ -43,7 +43,8 @@ class CliTestBase(unittest.TestCase):
         (self.home / "config").mkdir(parents=True)
         self.write_config({"webapp_base_url": "https://box.example-tailnet.ts.net:8443"})
         self.outbox = Path(self.tempdir.name) / "outbox.txt"
-        environment = {"MINERU_HOME": str(self.home), "SECRET_COMMAND_TELEGRAM_OUTBOX": str(self.outbox)}
+        environment = {"MINERU_HOME": str(self.home), "SECRET_COMMAND_TELEGRAM_OUTBOX": str(self.outbox),
+                       "MINERU_TAILSCALE_BIN": str(Path(self.tempdir.name) / "no-tailscale")}
         env_patch = mock.patch.dict(os.environ, environment)
         env_patch.start()
         self.addCleanup(env_patch.stop)
@@ -212,9 +213,11 @@ class NotifyTest(CliTestBase):
     def test_stored_and_blocked(self):
         until = 1_900_000_000
         self.assertEqual(notify.main(["stored", "passport-number"]), 0)
-        self.assertEqual(notify.main(["blocked", "everyone", str(until)]), 0)
-        self.assertEqual(notify.main(["blocked", "100.64.0.11", str(until)]), 0)
+        self.assertEqual(notify.main(["blocked", "everyone", str(until), "many-misses"]), 0)
+        self.assertEqual(notify.main(["blocked", "100.64.0.11", str(until), "device", "phone <b>"]), 0)
         stored_message, global_message, device_message = self.messages()
+        self.assertIn("30 bad link attempts", global_message)
+        self.assertIn("phone &lt;b&gt; (100.64.0.11)", device_message)
         self.assertIn("Stored <b>passport-number</b>", stored_message)
         hh_mm = __import__("datetime").datetime.fromtimestamp(until).strftime("%H:%M")
         self.assertIn("/secret is blocked until " + hh_mm, global_message)
@@ -223,7 +226,8 @@ class NotifyTest(CliTestBase):
 
     def test_rejects_anything_else(self):
         for argv in ([], ["stored"], ["stored", "Bad Name"], ["stored", "a", "b"], ["lockout"], ["blocked", "evil<b>", "1900000000"],
-                     ["blocked", "everyone", "soon"], ["blocked", "everyone", "nan"], ["blocked", "everyone"], ["other"]):
+                     ["blocked", "everyone", "soon", "device"], ["blocked", "everyone", "nan", "device"], ["blocked", "everyone"],
+                     ["blocked", "everyone", "1900000000", "made-up-reason"], ["other"]):
             self.assertEqual(notify.main(argv), 2)
         self.assertEqual(self.messages(), [])
 

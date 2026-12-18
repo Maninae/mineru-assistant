@@ -16,8 +16,12 @@ reach the loopback port directly and send any header; such forgery can at worst 
   the window; or GLOBAL_BAD_TOKEN_LIMIT misses arrived in the window from any mix of sources.
 - While blocked, attempts are refused before any token lookup: nothing is consumed, counted, or extended.
   The count starts fresh when a block begins.
-- A block alerts at most once per BLOCK_ALERT_MIN_INTERVAL_SECONDS per scope (a device, or everyone).
-- Blocks persist in the state file, expire on their own, and `clear_all_blocks` lifts them by hand.
+- Every block that begins alerts (a scope can only re-block once its BLOCK_SECONDS are over, so that is at
+  most four alerts an hour per device, or for everyone). Each block carries its cause (BLOCK_REASON_*).
+- Blocks persist in the state file, expire on their own, and `clear_all_blocks` lifts them by hand. A block
+  read back from the file never runs longer than BLOCK_SECONDS from now (a hand-edited far-future value).
+- Device keys: the caller maps both tailnet addresses of a node to one key (lib/tailnet_devices.py), so a
+  dual-stack device is one device.
 """
 
 import ipaddress
@@ -30,19 +34,24 @@ BAD_TOKEN_WINDOW_SECONDS = 900
 BLOCK_SECONDS = 900
 GLOBAL_BAD_TOKEN_LIMIT = 30
 GLOBAL_BLOCK_AFTER_BLOCKED_DEVICES = 3
-BLOCK_ALERT_MIN_INTERVAL_SECONDS = 3600
 MAX_TRACKED_SOURCES = 50
 UNKNOWN_SOURCE_KEY = "unknown"
 GLOBAL_BLOCK_SCOPE = "everyone"
+BLOCK_REASON_DEVICE = "device"
+BLOCK_REASON_UNKNOWN_SOURCE = "unknown"
+BLOCK_REASON_MANY_DEVICES = "many-devices"
+BLOCK_REASON_MANY_MISSES = "many-misses"
+BLOCK_REASONS = (BLOCK_REASON_DEVICE, BLOCK_REASON_UNKNOWN_SOURCE, BLOCK_REASON_MANY_DEVICES, BLOCK_REASON_MANY_MISSES)
 
 
 @dataclass(frozen=True)
 class BlockEvent:
-    """A block that just began. `scope` is a device IP or GLOBAL_BLOCK_SCOPE."""
+    """A block that just began. `scope` is a device key (IP) or GLOBAL_BLOCK_SCOPE; `reason` a BLOCK_REASON_*."""
 
     scope: str
     blocked_until: float
-    alert_due: bool
+    reason: str
+    alert_due: bool = True
 
 
 @dataclass(frozen=True)
@@ -74,9 +83,14 @@ def recent_stamps(stamps: object, now: float) -> List[float]:
     return [stamp for stamp in stamps if is_finite_number(stamp) and now - BAD_TOKEN_WINDOW_SECONDS < stamp <= now]
 
 
-def normalize_block_state(state: Dict, parsed: Dict) -> None:
+def capped_block_until(value: object, now: float) -> Optional[float]:
+    """A stored block end, never later than one block period from now; None when malformed."""
+    return min(value, now + BLOCK_SECONDS) if is_finite_number(value) else None
+
+
+def normalize_block_state(state: Dict, parsed: Dict, now: float) -> None:
     """Copy the block fields from a parsed state file into `state`, dropping anything malformed."""
-    state["blocked_until"] = parsed["blocked_until"] if is_finite_number(parsed.get("blocked_until")) else None
+    state["blocked_until"] = capped_block_until(parsed.get("blocked_until"), now)
     state["global_bad_attempts"] = [stamp for stamp in parsed.get("global_bad_attempts", []) if is_finite_number(stamp)] \
         if isinstance(parsed.get("global_bad_attempts"), list) else []
     sources: Dict[str, Dict] = {}
@@ -87,14 +101,10 @@ def normalize_block_state(state: Dict, parsed: Dict) -> None:
             sources[key] = {
                 "bad_attempts": [stamp for stamp in entry.get("bad_attempts", []) if is_finite_number(stamp)]
                 if isinstance(entry.get("bad_attempts"), list) else [],
-                "blocked_until": entry["blocked_until"] if is_finite_number(entry.get("blocked_until")) else None,
+                "blocked_until": capped_block_until(entry.get("blocked_until"), now),
                 "blocked_at": entry["blocked_at"] if is_finite_number(entry.get("blocked_at")) else None,
             }
     state["sources"] = sources
-    alerts = parsed.get("last_alert_at")
-    state["last_alert_at"] = {
-        scope: stamp for scope, stamp in alerts.items() if isinstance(scope, str) and is_finite_number(stamp)
-    } if isinstance(alerts, dict) else {}
 
 
 def global_block_until(state: Dict, now: float) -> Optional[float]:
@@ -143,8 +153,8 @@ def prune_sources(state: Dict, now: float) -> None:
     state["sources"] = kept
 
 
-def start_block(state: Dict, scope: str, now: float) -> BlockEvent:
-    """Record a block on `scope` and decide whether it alerts."""
+def start_block(state: Dict, scope: str, reason: str, now: float) -> BlockEvent:
+    """Record a block on `scope` (every block alerts)."""
     blocked_until = now + BLOCK_SECONDS
     if scope == GLOBAL_BLOCK_SCOPE:
         state["blocked_until"] = blocked_until
@@ -156,12 +166,7 @@ def start_block(state: Dict, scope: str, now: float) -> BlockEvent:
         entry["blocked_until"] = blocked_until
         entry["blocked_at"] = now
         entry["bad_attempts"] = []
-    last_alerts = state.setdefault("last_alert_at", {})
-    last_alert = last_alerts.get(scope)
-    alert_due = not is_finite_number(last_alert) or now - last_alert >= BLOCK_ALERT_MIN_INTERVAL_SECONDS
-    if alert_due:
-        last_alerts[scope] = now
-    return BlockEvent(scope=scope, blocked_until=blocked_until, alert_due=alert_due)
+    return BlockEvent(scope=scope, blocked_until=blocked_until, reason=reason)
 
 
 def record_bad_attempt(state: Dict, key: str, now: float) -> Optional[BlockEvent]:
@@ -172,16 +177,16 @@ def record_bad_attempt(state: Dict, key: str, now: float) -> Optional[BlockEvent
     state["global_bad_attempts"] = recent_stamps(state.get("global_bad_attempts"), now) + [now]
     if len(entry["bad_attempts"]) >= BAD_TOKEN_LIMIT:
         if key == UNKNOWN_SOURCE_KEY:
-            return start_block(state, GLOBAL_BLOCK_SCOPE, now)
-        device_event = start_block(state, key, now)
+            return start_block(state, GLOBAL_BLOCK_SCOPE, BLOCK_REASON_UNKNOWN_SOURCE, now)
+        device_event = start_block(state, key, BLOCK_REASON_DEVICE, now)
         recently_blocked_devices = [
             other for other_key, other in state["sources"].items()
             if other_key != UNKNOWN_SOURCE_KEY and is_finite_number(other.get("blocked_at"))
             and now - other["blocked_at"] < BAD_TOKEN_WINDOW_SECONDS
         ]
         if len(recently_blocked_devices) >= GLOBAL_BLOCK_AFTER_BLOCKED_DEVICES:
-            return start_block(state, GLOBAL_BLOCK_SCOPE, now)
+            return start_block(state, GLOBAL_BLOCK_SCOPE, BLOCK_REASON_MANY_DEVICES, now)
         return device_event
     if len(state["global_bad_attempts"]) >= GLOBAL_BAD_TOKEN_LIMIT:
-        return start_block(state, GLOBAL_BLOCK_SCOPE, now)
+        return start_block(state, GLOBAL_BLOCK_SCOPE, BLOCK_REASON_MANY_MISSES, now)
     return None

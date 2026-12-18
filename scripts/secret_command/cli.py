@@ -33,6 +33,7 @@ from lib.secret_tokens import (  # noqa: E402
     default_state_dir,
     is_valid_secret_name,
 )
+from lib.tailnet_devices import TailnetDeviceDirectory  # noqa: E402
 from secret_command import keychain_names  # noqa: E402
 from secret_command.base_url_config import BaseUrlConfigError, load_webapp_base_url  # noqa: E402
 from secret_command.telegram_notice import append_log, mineru_home, send_telegram_html  # noqa: E402
@@ -54,6 +55,12 @@ def clock_time(epoch_seconds: float) -> str:
     return datetime.datetime.fromtimestamp(epoch_seconds).strftime("%H:%M")
 
 
+def describe_device(device_key: str) -> str:
+    """'host-name (100.x.y.z)' when the tailnet knows the device, else the address; HTML-escaped."""
+    label = TailnetDeviceDirectory().resolve(device_key).label
+    return "%s (%s)" % (html.escape(label), html.escape(device_key)) if label else html.escape(device_key)
+
+
 def build_link_message(name: str, link: str, replaces_existing: bool, blocked_devices: Dict[str, float]) -> str:
     """The Telegram text carrying the link. HTML parse mode; the name is [a-z0-9-] but escaped anyway."""
     minutes = TOKEN_TTL_SECONDS // 60
@@ -68,7 +75,7 @@ def build_link_message(name: str, link: str, replaces_existing: bool, blocked_de
         lines.append("Saving replaces the value already stored under %s." % html.escape(name))
     for device, blocked_until in sorted(blocked_devices.items()):
         lines.append("⛔ Device %s is blocked from the form until %s after bad link attempts; the link will not "
-                     "open there before then." % (html.escape(device), clock_time(blocked_until)))
+                     "open there before then." % (describe_device(device), clock_time(blocked_until)))
     return "\n".join(lines)
 
 

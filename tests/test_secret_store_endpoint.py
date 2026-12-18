@@ -54,6 +54,9 @@ class SecretEndpointTestBase(_HttpTestCaseBase):
             mock.patch.object(secret_store_endpoint, "TOKEN_STORE", self.store),
             mock.patch.object(secret_store_endpoint.secret_keychain_writer, "write_secret_to_keychain", self.fake_write),
             mock.patch.object(secret_store_endpoint, "spawn_notifier", self.notices.append),
+            # Never call the real Tailscale CLI from unit tests: each address is its own device.
+            mock.patch.object(secret_store_endpoint, "resolve_device",
+                              lambda ip: secret_store_endpoint.DeviceIdentity(ip, None)),
         ]
         for patcher in patches:
             patcher.start()
@@ -131,6 +134,7 @@ class FormPageTest(SecretEndpointTestBase):
         self.assertNotIn("http://", text)
         self.assertNotIn("https://", text)
         self.assertIn('autocomplete="off"', text)
+        self.assertRegex(text, r'<button id="continue"[^>]*>')
         self.assertRegex(text, r'<input id="value"[^>]*type="password"')
 
     def test_get_never_touches_tokens(self):
@@ -291,6 +295,19 @@ class StoreRouteTest(SecretEndpointTestBase):
             self.assertNotIn(DUMMY_NOTE, line)
             self.assertNotIn(token, line)
 
+    def test_both_addresses_of_one_device_share_a_block_and_alert_names_it(self):
+        token = self.store.mint("passport-number", False)
+        directory = {"100.64.0.11": "100.64.0.11", "fd7a:115c:a1e0::11": "100.64.0.11"}
+        resolver = lambda ip: secret_store_endpoint.DeviceIdentity(directory.get(ip, ip) if ip else None, "phone-host" if ip in directory else None)
+        with mock.patch.object(secret_store_endpoint, "resolve_device", resolver):
+            for index in range(BAD_TOKEN_LIMIT):
+                address = "100.64.0.11" if index % 2 else "fd7a:115c:a1e0::11"
+                self.post("/api/secret/check", {"token": "z" * 43}, headers={"X-Forwarded-For": address})
+            self.assertEqual(self.notices[-1][0:2], ["blocked", "100.64.0.11"])
+            self.assertEqual(self.notices[-1][3:], ["device", "phone-host"])
+            self.assertEqual(self.store_value(token, headers={"X-Forwarded-For": "fd7a:115c:a1e0::11"})[0], 404)
+            self.assertEqual(self.store_value(token, headers={"X-Forwarded-For": "100.64.0.22"})[0], 200)
+
     def test_device_block_scoped_by_forwarded_for(self):
         token = self.store.mint("passport-number", False)
         attacker = {"X-Forwarded-For": "100.64.0.11"}
@@ -315,6 +332,7 @@ class StoreRouteTest(SecretEndpointTestBase):
         for index in range(BAD_TOKEN_LIMIT):
             self.post("/api/secret/check", {"token": "z" * 43}, headers=spoofs[index % len(spoofs)])
         self.assertEqual(self.notices[-1][:2], ["blocked", "everyone"])
+        self.assertEqual(self.notices[-1][3], "unknown")
         self.assertEqual(self.store_value(token, headers={"X-Forwarded-For": "100.64.0.22"})[0], 404)
         self.assertEqual(self.writes, [])
 

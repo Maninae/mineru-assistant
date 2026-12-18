@@ -3,6 +3,8 @@
  *
  * - The token lives in the fragment (#...), which the browser never sends to the server, and is wiped
  *   from the address bar and history entry before anything else runs.
+ * - Nothing is sent until the operator taps Continue (a trusted click): a hostile page that opens or
+ *   re-points this URL cannot click inside it, so it cannot spend the bad-token budget and block the device.
  * - The check call never consumes the token (a reload or a link prefetch cannot burn it); only a
  *   successful store does.
  * - The value is read from the field only at Save, sent once, and the fields are cleared on success.
@@ -43,6 +45,7 @@
   var toggleButton = document.getElementById('toggle');
   var saveButton = document.getElementById('save');
   var finePrint = document.getElementById('fine-print');
+  var continueButton = document.getElementById('continue');
   var saveInFlight = false;
   var stored = false;
 
@@ -176,6 +179,20 @@
     showDeadLink(NO_TOKEN_TEXT);
     return;
   }
+  heading.textContent = 'Store in Keychain';
+  eyebrow.hidden = true;
+  setStatus('Tap Continue to open the form for this link.', false);
+  continueButton.hidden = false;
+  continueButton.addEventListener('click', function (event) {
+    if (!event.isTrusted || continueButton.hidden) return;
+    continueButton.hidden = true;
+    eyebrow.hidden = false;
+    heading.textContent = 'Checking link…';
+    setStatus('', false);
+    checkLink();
+  });
+
+  function checkLink() {
   postJson('/api/secret/check', { token: oneTimeToken })
     .then(function (response) {
       if (response.status !== 200) {
@@ -189,6 +206,7 @@
     })
     .catch(function () {
       heading.textContent = 'Could not reach the Mac';
-      setStatus('Check the connection, then reload this page.', true);
+      setStatus('Check the connection, then open the link from Telegram again.', true);
     });
+  }
 })();

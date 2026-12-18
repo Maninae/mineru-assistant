@@ -16,7 +16,9 @@ Both sides go through `SecretTokenStore`, the only code that reads or writes the
   counted, or extended) and a global block also refuses minting (SecretFormBlocked). Taps on the
   operator's own dead links (used, expired, cancelled by a re-mint, or pushed out by the cap, within the
   last RETIRED_TOKEN_MEMORY_SECONDS) are plain misses that do not count.
-- A corrupt or unreadable state file reads as "no tokens, no blocks" and is rewritten on the next write.
+- A state file that exists but cannot be read or parsed fails closed: its tokens are dropped and the form
+  is blocked for everyone for BLOCK_SECONDS (logged); the next write replaces it. A missing file is a fresh
+  start.
 
 Python 3.9-compatible (runs under /usr/bin/python3). Stdlib only.
 """
@@ -25,6 +27,7 @@ import fcntl
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -38,7 +41,11 @@ from typing import Callable, Dict, Iterator, List, Optional
 from lib.secret_block_state import (  # noqa: F401 - re-exported for callers and tests
     BAD_TOKEN_LIMIT,
     BAD_TOKEN_WINDOW_SECONDS,
-    BLOCK_ALERT_MIN_INTERVAL_SECONDS,
+    BLOCK_REASON_DEVICE,
+    BLOCK_REASON_MANY_DEVICES,
+    BLOCK_REASON_MANY_MISSES,
+    BLOCK_REASON_UNKNOWN_SOURCE,
+    BLOCK_REASONS,
     BLOCK_SECONDS,
     GLOBAL_BAD_TOKEN_LIMIT,
     GLOBAL_BLOCK_AFTER_BLOCKED_DEVICES,
@@ -55,6 +62,8 @@ from lib.secret_block_state import (  # noqa: F401 - re-exported for callers and
     record_bad_attempt,
     source_key,
 )
+
+logger = logging.getLogger(__name__)
 
 SECRET_NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")  # token_urlsafe(32) is exactly 43 chars
@@ -313,33 +322,40 @@ class SecretTokenStore:
         try:
             os.fchmod(lock_fd, STATE_FILE_MODE)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            state = self.read_state()
+            state = self.read_state(self.clock())
             yield state
             self.write_state(state)
         finally:
             os.close(lock_fd)  # closing the fd releases the flock
 
-    def read_state(self) -> Dict:
-        """Parsed state, or an empty one when the file is missing, unreadable or malformed."""
-        empty_state: Dict = {"version": STATE_FORMAT_VERSION, "pending": [], "retired": []}
-        normalize_block_state(empty_state, {})
+    def read_state(self, now: float) -> Dict:
+        """Parsed state. Missing file: empty. Unreadable or malformed file: empty plus a global block."""
+        state: Dict = {"version": STATE_FORMAT_VERSION, "pending": [], "retired": []}
+        normalize_block_state(state, {}, now)
         state_path = self.state_dir / STATE_FILE_NAME
         try:
             state_fd = os.open(str(state_path), os.O_RDONLY | os.O_NOFOLLOW)
-        except OSError:
-            return empty_state
+        except FileNotFoundError:
+            return state
+        except OSError as open_error:
+            return self.fail_closed(state, now, "unreadable (errno %s)" % open_error.errno)
         try:
             with os.fdopen(state_fd, "r", encoding="utf-8") as state_file:
                 parsed = json.load(state_file)
-        except (OSError, ValueError):
-            return empty_state
+        except (OSError, ValueError) as parse_error:
+            return self.fail_closed(state, now, "not valid JSON (%s)" % type(parse_error).__name__)
         if not isinstance(parsed, dict):
-            return empty_state
-        state: Dict = {"version": STATE_FORMAT_VERSION, "pending": [], "retired": []}
+            return self.fail_closed(state, now, "not a JSON object")
         for list_key in ("pending", "retired"):
             if isinstance(parsed.get(list_key), list):
                 state[list_key] = parsed[list_key]
-        normalize_block_state(state, parsed)
+        normalize_block_state(state, parsed, now)
+        return state
+
+    def fail_closed(self, state: Dict, now: float, why: str) -> Dict:
+        """A broken state file must not lift blocks: drop its tokens and block everyone for one period."""
+        logger.warning("secret token state %s; blocking the /secret form for everyone for %d s", why, BLOCK_SECONDS)
+        state["blocked_until"] = now + BLOCK_SECONDS
         return state
 
     def write_state(self, state: Dict) -> None:
