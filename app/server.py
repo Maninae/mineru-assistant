@@ -39,6 +39,7 @@ from config import (
 import brief_answer_endpoint
 import handlers
 import push_endpoints
+import secret_store_endpoint
 import seen_ledger
 import unlock_gate
 from http_helpers import MAX_JSON_BODY_BYTES, error_response
@@ -73,6 +74,10 @@ ROUTES: List[Tuple[str, re.Pattern, Callable, bool]] = [
     ("GET", re.compile(r"^/api/push/vapid-key/?$"), push_endpoints.handle_push_vapid_key, False),
     ("POST", re.compile(r"^/api/push/subscribe/?$"), push_endpoints.handle_push_subscribe, True),
     ("POST", re.compile(r"^/api/push/unsubscribe/?$"), push_endpoints.handle_push_unsubscribe, True),
+    # The /secret store flow (secret_store_endpoint.py): token-gated, Origin required, never cached.
+    ("GET", re.compile(r"^/secret/?$"), secret_store_endpoint.handle_secret_form_page, False),
+    ("POST", re.compile(r"^/api/secret/check/?$"), secret_store_endpoint.handle_secret_check_post, True),
+    ("POST", re.compile(r"^/api/secret/store/?$"), secret_store_endpoint.handle_secret_store_post, True),
 ]
 
 
@@ -229,7 +234,7 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
                 continue
             try:
                 if wants_body:
-                    guard_response = self.enforce_write_guards()
+                    guard_response = self.enforce_write_guards(getattr(handler, "requires_origin", False))
                     if guard_response is not None:
                         self.write_response(*guard_response)
                         return
@@ -256,7 +261,7 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
         status, headers_out, body = error_response(404, "not found")
         self.write_response(status, headers_out, body)
 
-    def enforce_write_guards(self) -> Optional[Tuple[int, Dict[str, str], bytes]]:
+    def enforce_write_guards(self, requires_origin: bool = False) -> Optional[Tuple[int, Dict[str, str], bytes]]:
         """CSRF-hardening checks for state-changing requests.
 
         Returns an error triple to short-circuit dispatch, or None to proceed.
@@ -269,6 +274,8 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
           value is a cross-site attempt. A missing Origin is only produced by
           legitimate non-browser clients (curl, tests), and those are still
           blocked by the Content-Type check unless they set it explicitly.
+        - A handler marked `requires_origin` (the /secret routes) also refuses a
+          MISSING Origin, so only a same-origin browser page can reach it.
         """
         raw_content_type = (self.headers.get("Content-Type") or "")
         content_type = raw_content_type.split(";", 1)[0].strip().lower()
@@ -277,6 +284,9 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
             return error_response(415, "content-type must be application/json")
 
         origin = self.headers.get("Origin")
+        if origin is None and requires_origin:
+            logger.info("write rejected: origin missing")
+            return error_response(403, "origin not allowed")
         if origin is not None and origin not in self.allowed_origins:
             logger.info("write rejected: origin=%r", origin)
             return error_response(403, "origin not allowed")

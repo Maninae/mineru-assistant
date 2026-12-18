@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Token lifecycle for the `/secret` store flow (lib/secret_tokens.py).
+
+Covers: mint/check/redeem, check never consumes, redeem burns only on a successful write, replay, expiry,
+re-mint invalidation, the pending cap, the bad-token lockout (burns pending, refuses mint, ends with the
+window), malformed and non-string tokens, a corrupt state file, file modes, no raw token on disk, and
+concurrent redeems writing at most once.
+
+Run: /usr/bin/python3 -m pytest tests/test_secret_tokens.py -q
+"""
+
+import json
+import os
+import stat
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from lib import secret_tokens  # noqa: E402
+from lib.secret_tokens import (  # noqa: E402
+    BAD_TOKEN_LIMIT,
+    BAD_TOKEN_WINDOW_SECONDS,
+    MAX_PENDING_TOKENS,
+    TOKEN_TTL_SECONDS,
+    SecretTokenStore,
+)
+
+
+class FakeClock:
+    def __init__(self, start: float = 1_000_000.0) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class TokenStoreTestBase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tempdir.name) / "cache" / "secret-command"
+        self.clock = FakeClock()
+        self.store = SecretTokenStore(self.state_dir, clock=self.clock)
+        self.writes = []
+
+    def tearDown(self) -> None:
+        self.tempdir.cleanup()
+
+    def record_write(self, pending) -> bool:
+        self.writes.append(pending.name)
+        return True
+
+
+class LifecycleTest(TokenStoreTestBase):
+    def test_token_is_256_bits_urlsafe(self):
+        token = self.store.mint("passport-number", False)
+        self.assertRegex(token, r"^[A-Za-z0-9_-]{43}$")
+
+    def test_check_returns_grant_and_never_consumes(self):
+        token = self.store.mint("passport-number", True)
+        for _ in range(3):
+            token_check = self.store.check(token)
+            self.assertEqual(token_check.pending.name, "passport-number")
+            self.assertTrue(token_check.pending.replaces_existing)
+        self.assertIsNotNone(self.store.redeem(token, self.record_write).pending)
+
+    def test_redeem_burns_token_and_replay_fails(self):
+        token = self.store.mint("passport-number", False)
+        first = self.store.redeem(token, self.record_write)
+        self.assertEqual(first.pending.name, "passport-number")
+        second = self.store.redeem(token, self.record_write)
+        self.assertIsNone(second.pending)
+        self.assertFalse(second.token_valid)
+        self.assertIsNone(self.store.check(token).pending)
+        self.assertEqual(self.writes, ["passport-number"])
+
+    def test_failed_write_keeps_token(self):
+        token = self.store.mint("passport-number", False)
+        failed = self.store.redeem(token, lambda pending: False)
+        self.assertTrue(failed.token_valid)
+        self.assertIsNone(failed.pending)
+        self.assertIsNotNone(self.store.redeem(token, self.record_write).pending)
+
+    def test_expiry_is_enforced(self):
+        token = self.store.mint("passport-number", False)
+        self.clock.now += TOKEN_TTL_SECONDS - 1
+        self.assertIsNotNone(self.store.check(token).pending)
+        self.clock.now += 1
+        self.assertIsNone(self.store.check(token).pending)
+        self.assertFalse(self.store.redeem(token, self.record_write).token_valid)
+        self.assertEqual(self.writes, [])
+
+    def test_remint_same_name_invalidates_old_token(self):
+        old_token = self.store.mint("passport-number", False)
+        new_token = self.store.mint("passport-number", False)
+        self.assertIsNone(self.store.check(old_token).pending)
+        self.assertIsNotNone(self.store.check(new_token).pending)
+
+    def test_pending_tokens_are_capped_oldest_first(self):
+        tokens = [self.store.mint("name-%d" % index, False) for index in range(MAX_PENDING_TOKENS + 2)]
+        self.assertIsNone(self.store.check(tokens[0]).pending)
+        self.assertIsNone(self.store.check(tokens[1]).pending)
+        for token in tokens[2:]:
+            self.assertIsNotNone(self.store.check(token).pending)
+
+    def test_token_bound_to_its_name(self):
+        token_a = self.store.mint("alpha-name", False)
+        self.store.mint("beta-name", False)
+        self.assertEqual(self.store.redeem(token_a, self.record_write).pending.name, "alpha-name")
+        self.assertEqual(self.writes, ["alpha-name"])
+
+    def test_invalid_name_refused(self):
+        for bad_name in ("", "Upper", "-lead", "a/b", "../x", "a" * 65, "with space"):
+            with self.assertRaises(ValueError):
+                self.store.mint(bad_name, False)
+
+    def test_malformed_and_non_string_tokens_are_misses(self):
+        self.store.mint("passport-number", False)
+        for bad_token in (None, 12, ["x"], {"a": 1}, "", "short", "!" * 43, "a" * 44):
+            self.assertIsNone(self.store.check(bad_token).pending)
+
+
+class LockoutTest(TokenStoreTestBase):
+    def test_lockout_after_limit_burns_pending_and_blocks(self):
+        good_token = self.store.mint("passport-number", False)
+        results = [self.store.check("x" * 43) for _ in range(BAD_TOKEN_LIMIT)]
+        self.assertEqual([result.lockout_started for result in results], [False] * (BAD_TOKEN_LIMIT - 1) + [True])
+        self.assertIsNone(self.store.check(good_token).pending)
+        with self.assertRaises(PermissionError):
+            self.store.mint("other-name", False)
+
+    def test_lockout_ends_with_the_window(self):
+        for _ in range(BAD_TOKEN_LIMIT):
+            self.store.check("x" * 43)
+        self.clock.now += BAD_TOKEN_WINDOW_SECONDS + 1
+        token = self.store.mint("passport-number", False)
+        self.assertIsNotNone(self.store.check(token).pending)
+
+    def test_redeem_with_bad_token_counts_toward_lockout(self):
+        for _ in range(BAD_TOKEN_LIMIT - 1):
+            self.assertFalse(self.store.redeem("y" * 43, self.record_write).lockout_started)
+        self.assertTrue(self.store.redeem("y" * 43, self.record_write).lockout_started)
+        self.assertEqual(self.writes, [])
+
+    def test_good_tokens_do_not_count(self):
+        token = self.store.mint("passport-number", False)
+        for _ in range(BAD_TOKEN_LIMIT * 2):
+            self.assertIsNotNone(self.store.check(token).pending)
+
+
+class StorageTest(TokenStoreTestBase):
+    def test_modes_and_no_raw_token_on_disk(self):
+        token = self.store.mint("passport-number", False)
+        self.assertEqual(stat.S_IMODE(os.stat(self.state_dir).st_mode), 0o700)
+        for child in self.state_dir.iterdir():
+            self.assertEqual(stat.S_IMODE(os.stat(child).st_mode), 0o600, child.name)
+            self.assertNotIn(token.encode(), child.read_bytes())
+        state = json.loads((self.state_dir / "pending-tokens.json").read_text())
+        self.assertEqual(state["pending"][0]["token_sha256"], secret_tokens.hash_token(token))
+
+    def test_corrupt_state_reads_as_empty(self):
+        token = self.store.mint("passport-number", False)
+        (self.state_dir / "pending-tokens.json").write_text("{not json")
+        self.assertIsNone(self.store.check(token).pending)
+        fresh = self.store.mint("passport-number", False)
+        self.assertIsNotNone(self.store.check(fresh).pending)
+
+    def test_symlinked_state_dir_refused(self):
+        real_dir = Path(self.tempdir.name) / "elsewhere"
+        real_dir.mkdir()
+        link_dir = Path(self.tempdir.name) / "linked"
+        link_dir.symlink_to(real_dir)
+        with self.assertRaises(PermissionError):
+            SecretTokenStore(link_dir).mint("passport-number", False)
+
+    def test_existing_loose_dir_is_tightened(self):
+        self.state_dir.mkdir(parents=True)
+        os.chmod(self.state_dir, 0o755)
+        self.store.mint("passport-number", False)
+        self.assertEqual(stat.S_IMODE(os.stat(self.state_dir).st_mode), 0o700)
+
+    def test_concurrent_redeems_write_once(self):
+        store = SecretTokenStore(self.state_dir)  # real clock
+        token = store.mint("passport-number", False)
+        write_count = []
+        start = threading.Barrier(6)
+
+        def slow_write(pending) -> bool:
+            write_count.append(pending.name)
+            time.sleep(0.05)
+            return True
+
+        def worker() -> None:
+            start.wait()
+            SecretTokenStore(self.state_dir).redeem(token, slow_write)
+
+        threads = [threading.Thread(target=worker) for _ in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(write_count, ["passport-number"])
+
+
+if __name__ == "__main__":
+    unittest.main()

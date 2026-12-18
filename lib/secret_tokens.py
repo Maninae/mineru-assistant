@@ -1,0 +1,288 @@
+"""One-time tokens for the `/secret` store flow, shared by the minting CLI and the web app.
+
+The Telegram `/secret <name>` command (scripts/secret_command/) mints a token and sends the operator a
+link; the web app (app/secret_store_endpoint.py) checks it and, on a successful Keychain write, burns it.
+Both sides go through `SecretTokenStore`, the only code that reads or writes the token state.
+
+- The raw token (256 bits, `secrets.token_urlsafe(32)`) never touches disk: the state file holds its
+  SHA-256, the bound secret name, the expiry, and whether the name already had a value.
+- State lives in one 0600 JSON file inside a 0700 dir (`<home>/cache/secret-command/`); every read-modify-
+  write runs under an exclusive `flock` on a sibling lock file, so the CLI and the web app never race.
+- Checking a token (`check`) never consumes it, so link prefetchers cannot burn a link. Only `redeem` does,
+  and only when the caller's write succeeded.
+- Unknown, malformed, expired and used tokens are indistinguishable to callers (all `None`).
+- Bad tokens are counted; `BAD_TOKEN_LIMIT` misses inside `BAD_TOKEN_WINDOW_SECONDS` lock the store for the
+  rest of the window and burn every pending token.
+- A corrupt or unreadable state file reads as "no tokens" (fail closed) and is rewritten on the next write.
+
+Python 3.9-compatible (runs under /usr/bin/python3). Stdlib only.
+"""
+
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import stat
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Dict, Iterator, List, Optional
+
+SECRET_NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")  # token_urlsafe(32) is exactly 43 chars
+TOKEN_ENTROPY_BYTES = 32
+TOKEN_TTL_SECONDS = 600
+MAX_PENDING_TOKENS = 5
+BAD_TOKEN_LIMIT = 10
+BAD_TOKEN_WINDOW_SECONDS = 900
+STATE_DIR_MODE = 0o700
+STATE_FILE_MODE = 0o600
+STATE_FILE_NAME = "pending-tokens.json"
+LOCK_FILE_NAME = "pending-tokens.lock"
+STATE_FORMAT_VERSION = 1
+
+
+def is_valid_secret_name(name: object) -> bool:
+    """Same rule as scripts/store-secret.sh and scripts/serve-secret.py."""
+    return isinstance(name, str) and SECRET_NAME_PATTERN.fullmatch(name) is not None
+
+
+def default_state_dir(mineru_home: Path) -> Path:
+    """Where the CLI and the web app both look for the token state."""
+    return mineru_home / "cache" / "secret-command"
+
+
+def hash_token(raw_token: str) -> str:
+    """Hex SHA-256 of the raw token: what the state file stores instead of the token."""
+    return hashlib.sha256(raw_token.encode("ascii")).hexdigest()
+
+
+@dataclass(frozen=True)
+class PendingSecret:
+    """What a valid token grants: the right to store exactly one value under `name`."""
+
+    name: str
+    replaces_existing: bool
+    expires_at: float
+
+
+@dataclass(frozen=True)
+class TokenCheck:
+    """Outcome of `check`: `pending` when the token is live; `lockout_started` on the call that tripped the limit."""
+
+    pending: Optional[PendingSecret]
+    lockout_started: bool
+
+
+@dataclass(frozen=True)
+class RedeemResult:
+    """Outcome of `redeem`.
+
+    - `pending` is set only when the token was valid AND the write succeeded (the token is now gone).
+    - `token_valid` is True when the token matched, even if the write failed (the token survives).
+    - `lockout_started` is True on exactly the call that tripped the bad-token limit.
+    """
+
+    pending: Optional[PendingSecret]
+    token_valid: bool
+    lockout_started: bool
+
+
+class SecretTokenStore:
+    """Mint, check and redeem one-time tokens. Stateless between calls: every call re-reads the file."""
+
+    def __init__(self, state_dir: Path, clock: Callable[[], float] = time.time) -> None:
+        self.state_dir = Path(state_dir)
+        self.clock = clock
+
+    # --- Public API -------------------------------------------------------------------------------
+
+    def mint(self, name: str, replaces_existing: bool) -> str:
+        """Create a token for `name` and return it (the only time the raw token exists).
+
+        - Any earlier pending token for the same name is invalidated.
+        - Pending tokens are capped at MAX_PENDING_TOKENS; the oldest go first.
+        - Refuses while the store is locked out (raises PermissionError).
+        """
+        if not is_valid_secret_name(name):
+            raise ValueError("invalid secret name")
+        raw_token = secrets.token_urlsafe(TOKEN_ENTROPY_BYTES)
+        now = self.clock()
+        with self.locked_state() as state:
+            if self.is_locked_out(state, now):
+                raise PermissionError("secret store is locked out after repeated bad tokens")
+            pending = [entry for entry in self.live_entries(state, now) if entry["name"] != name]
+            pending.append({
+                "name": name,
+                "token_sha256": hash_token(raw_token),
+                "expires_at": now + TOKEN_TTL_SECONDS,
+                "replaces_existing": bool(replaces_existing),
+            })
+            state["pending"] = pending[-MAX_PENDING_TOKENS:]
+        return raw_token
+
+    def check(self, raw_token: object) -> "TokenCheck":
+        """Report what the token grants WITHOUT consuming it; a miss counts as a bad attempt."""
+        now = self.clock()
+        with self.locked_state() as state:
+            if self.is_locked_out(state, now):
+                return TokenCheck(pending=None, lockout_started=False)
+            entry = self.find_entry(state, raw_token, now)
+            if entry is None:
+                return TokenCheck(pending=None, lockout_started=self.record_bad_attempt(state, now))
+            return TokenCheck(pending=self.entry_to_pending(entry), lockout_started=False)
+
+    def redeem(self, raw_token: object, write_value: Callable[[PendingSecret], bool]) -> RedeemResult:
+        """Run `write_value` for the token's name and burn the token only if it returned True.
+
+        The lock is held across the write, so two concurrent redeems of one token cannot both write.
+        """
+        now = self.clock()
+        with self.locked_state() as state:
+            if self.is_locked_out(state, now):
+                return RedeemResult(pending=None, token_valid=False, lockout_started=False)
+            entry = self.find_entry(state, raw_token, now)
+            if entry is None:
+                lockout_started = self.record_bad_attempt(state, now)
+                return RedeemResult(pending=None, token_valid=False, lockout_started=lockout_started)
+            pending_secret = self.entry_to_pending(entry)
+            if not write_value(pending_secret):
+                return RedeemResult(pending=None, token_valid=True, lockout_started=False)
+            state["pending"] = [other for other in state["pending"] if other is not entry]
+            return RedeemResult(pending=pending_secret, token_valid=True, lockout_started=False)
+
+    def record_bad_token(self) -> bool:
+        """Count a bad attempt made outside check/redeem (e.g. a malformed body). Returns lockout_started."""
+        now = self.clock()
+        with self.locked_state() as state:
+            if self.is_locked_out(state, now):
+                return False
+            return self.record_bad_attempt(state, now)
+
+    # --- State helpers (callers hold the lock) ----------------------------------------------------
+
+    def live_entries(self, state: Dict, now: float) -> List[Dict]:
+        """Pending entries that are well-formed and unexpired."""
+        live = []
+        for entry in state.get("pending", []):
+            if not isinstance(entry, dict):
+                continue
+            if not is_valid_secret_name(entry.get("name")):
+                continue
+            if not isinstance(entry.get("token_sha256"), str):
+                continue
+            expires_at = entry.get("expires_at")
+            if not isinstance(expires_at, (int, float)) or expires_at <= now:
+                continue
+            live.append(entry)
+        return live
+
+    def find_entry(self, state: Dict, raw_token: object, now: float) -> Optional[Dict]:
+        """The live entry whose hash matches, compared in constant time against every entry."""
+        state["pending"] = self.live_entries(state, now)
+        if not isinstance(raw_token, str) or TOKEN_PATTERN.fullmatch(raw_token) is None:
+            return None
+        candidate_hash = hash_token(raw_token)
+        match = None
+        for entry in state["pending"]:
+            if hmac.compare_digest(entry["token_sha256"], candidate_hash):
+                match = entry
+        return match
+
+    def entry_to_pending(self, entry: Dict) -> PendingSecret:
+        return PendingSecret(
+            name=entry["name"],
+            replaces_existing=bool(entry.get("replaces_existing")),
+            expires_at=float(entry["expires_at"]),
+        )
+
+    def recent_bad_attempts(self, state: Dict, now: float) -> List[float]:
+        return [
+            stamp for stamp in state.get("bad_attempts", [])
+            if isinstance(stamp, (int, float)) and now - BAD_TOKEN_WINDOW_SECONDS < stamp <= now
+        ]
+
+    def is_locked_out(self, state: Dict, now: float) -> bool:
+        return len(self.recent_bad_attempts(state, now)) >= BAD_TOKEN_LIMIT
+
+    def record_bad_attempt(self, state: Dict, now: float) -> bool:
+        """Append one miss; on reaching the limit burn every pending token. Returns lockout_started."""
+        attempts = self.recent_bad_attempts(state, now)
+        attempts.append(now)
+        state["bad_attempts"] = attempts[-BAD_TOKEN_LIMIT:]
+        if len(attempts) >= BAD_TOKEN_LIMIT:
+            state["pending"] = []
+            return True
+        return False
+
+    # --- File handling ----------------------------------------------------------------------------
+
+    def ensure_state_dir(self) -> None:
+        """Create the dir 0700; refuse a symlink or a dir owned by someone else."""
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        dir_stat = os.lstat(str(self.state_dir))
+        if stat.S_ISLNK(dir_stat.st_mode) or not stat.S_ISDIR(dir_stat.st_mode):
+            raise PermissionError("secret token dir is not a plain directory")
+        if dir_stat.st_uid != os.getuid():
+            raise PermissionError("secret token dir is owned by another user")
+        os.chmod(str(self.state_dir), STATE_DIR_MODE)
+
+    @contextmanager
+    def locked_state(self) -> Iterator[Dict]:
+        """Yield the parsed state under an exclusive flock; write it back atomically on clean exit."""
+        self.ensure_state_dir()
+        lock_path = self.state_dir / LOCK_FILE_NAME
+        lock_fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, STATE_FILE_MODE)
+        try:
+            os.fchmod(lock_fd, STATE_FILE_MODE)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            state = self.read_state()
+            yield state
+            self.write_state(state)
+        finally:
+            os.close(lock_fd)  # closing the fd releases the flock
+
+    def read_state(self) -> Dict:
+        """Parsed state, or an empty one when the file is missing, unreadable or malformed."""
+        empty_state: Dict = {"version": STATE_FORMAT_VERSION, "pending": [], "bad_attempts": []}
+        state_path = self.state_dir / STATE_FILE_NAME
+        try:
+            state_fd = os.open(str(state_path), os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            return empty_state
+        try:
+            with os.fdopen(state_fd, "r", encoding="utf-8") as state_file:
+                parsed = json.load(state_file)
+        except (OSError, ValueError):
+            return empty_state
+        if not isinstance(parsed, dict):
+            return empty_state
+        pending = parsed.get("pending")
+        bad_attempts = parsed.get("bad_attempts")
+        return {
+            "version": STATE_FORMAT_VERSION,
+            "pending": pending if isinstance(pending, list) else [],
+            "bad_attempts": bad_attempts if isinstance(bad_attempts, list) else [],
+        }
+
+    def write_state(self, state: Dict) -> None:
+        """Atomic same-dir temp file (0600) + os.replace."""
+        state_path = self.state_dir / STATE_FILE_NAME
+        temp_path = self.state_dir / ("." + STATE_FILE_NAME + "." + secrets.token_hex(6) + ".tmp")
+        temp_fd = os.open(str(temp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, STATE_FILE_MODE)
+        try:
+            with os.fdopen(temp_fd, "w", encoding="utf-8") as temp_file:
+                json.dump(state, temp_file)
+                temp_file.flush()
+                os.fsync(temp_file.fileno())
+            os.replace(str(temp_path), str(state_path))
+        except BaseException:
+            try:
+                os.unlink(str(temp_path))
+            except OSError:
+                pass
+            raise

@@ -17,9 +17,10 @@
  * SHELL_ASSETS changes so old clients drop the stale cache on activate.
  * v9: answer composer in the reader (inbox.js + components.css).
  * v10: composer split into answer_composer.js; notes on every markdown file.
+ * v12: the /secret store form bypasses the service worker entirely.
  */
 
-const SHELL_CACHE = 'mineru-shell-v11';
+const SHELL_CACHE = 'mineru-shell-v12';
 const SHELL_ASSETS = [
   '/',
   '/static/css/tokens.css',
@@ -60,6 +61,8 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
+  // The /secret store form is served no-store; never route it (or its assets) through any cache.
+  if (url.pathname === '/secret' || url.pathname === '/secret/' || url.pathname.startsWith('/static/secret/') || url.pathname.startsWith('/api/secret/')) return;
 
   // Network-first for the API + sandboxed HTML: stale data would be worse
   // than a spinner. Fall back to cache only if network is truly gone.
