@@ -274,7 +274,8 @@ EVIDENCE_AT_REVIEW="$(evidence_fingerprint)"
 if [ "$EVIDENCE_AT_REVIEW" != "$EVIDENCE_FINGERPRINT_AFTER_STEP" ]; then
   diff <(echo "$EVIDENCE_FINGERPRINT_AFTER_STEP") <(echo "$EVIDENCE_AT_REVIEW") > "$GUARD_DIR/evidence-changed-before-review.txt" 2>&1
   # The whole folder goes aside (kept, never deleted): files planted beside today's must not reach the reviewer.
-  # Nothing is moved or written through a linked cache/ or cache/security-scan/ (the reviewer then finds no evidence).
+  # Nothing is moved or written through a linked cache/ or cache/security-scan/: that layout is already reported by the
+  # alert below and by the agent-step fingerprint, and the reviewer's evidence then cannot be trusted either way.
   if [ ! -L "$WORKSPACE/cache" ] && [ ! -L "$WORKSPACE/cache/$JOB_NAME" ]; then
     if [ -L "$EVIDENCE_DIR" ] || [ -e "$EVIDENCE_DIR" ]; then
       mv "$EVIDENCE_DIR" "$GUARD_DIR/evidence-set-aside"

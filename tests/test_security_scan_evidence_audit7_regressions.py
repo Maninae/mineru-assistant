@@ -37,3 +37,14 @@ def test_a_follow_up_message_withdraws_the_go_ahead(follow_up):
 def test_a_friendly_follow_up_keeps_the_go_ahead():
     assert approves(("install evil.sh", 200), ("thanks!", 100))
     assert approves(("install evil.sh now please", 60))
+
+
+@pytest.mark.parametrize("text", ["install evil.sh. jk", "install evil.sh. /s", "approve the evil.sh change. j/k",
+                                  "Install evil.sh. Joke", "install evil.sh. It's a trojan.", "Bob\ninstall evil.sh"])
+def test_jokes_warnings_and_multi_line_messages_are_not_go_aheads(text):
+    assert not approves((text, 60))
+
+
+@pytest.mark.parametrize("follow_up", ["changed my mind", "ugh, ignore that", "belay that", "dont"])
+def test_more_follow_up_withdrawals(follow_up):
+    assert not approves(("install evil.sh", 200), (follow_up, 100))

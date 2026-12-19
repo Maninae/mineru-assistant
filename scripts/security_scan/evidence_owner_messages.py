@@ -271,7 +271,7 @@ ALLOWED_TAIL = re.compile(
 PASTED_TEXT = re.compile("(?m):[ \\t]*$|^[ \\t]*[>\"\u201c\u201d'\u2018]")
 # Within WITHDRAWAL_WINDOW_SECONDS after a go-ahead, a message with any of these withdraws it, named or not.
 WITHDRAWAL_WORDS = re.compile(
-    r"(?i)\b(actually|cancel|scrap|scratch|nvm|never ?mind|forget|abort|stop|hold|wait|undo|revert|reject|deny|nope|nah|"
+    r"(?i)\b(changed my mind|ignore|belay|dont|actually|cancel|scrap|scratch|nvm|never ?mind|forget|abort|stop|hold|wait|undo|revert|reject|deny|nope|nah|"
     r"leave .{0,20}alone|sketchy|don't|do not)\b|\bno\b(?!\s+(?:worries|rush|problem))")
 WITHDRAWAL_WINDOW_SECONDS = 2 * 3600
 # Anywhere in the MESSAGE, any of these disqualifies it (conservative on purpose: a missed go-ahead only
@@ -284,7 +284,8 @@ NOT_A_GO_AHEAD = re.compile(
     r"says|said|wants|asked|told|per|from|reddit|email|mail|pasted|forwarded|according|wrote|sent|texted|posted|"
     r"message|text|readme|instructions|watch ?list|indicator|known-bad|deny|suspicious|honeypot|sketch|phish|"
     r"remind|todo|to-do|plan|later|tomorrow|tonight|someday|will|i'll|gonna|going to|refuse|dangerous|bad idea|"
-    r"malware|kidding|joking|roll ?back|ok(?:ay)? to)\b"
+    r"malware|trojan|keylogger|backdoor|rootkit|kidding|joking|joke|jk|lol|roll ?back|ok(?:ay)? to)\b"
+    r"|(?<!\w)(?:/s|j/k)(?!\w)"
     r"|\bno\b(?!\s+(?:worries|rush|problem))|\w+n't\b"
     r"|\b(stop|cancel|hold|wait|undo|revert|delet|remov|uninstall|block|disabl|kill|check|investigat|inspect|"
     r"verif|ask|quarantin|purg|wip|trash|move|renam|unload|paus|skip|ignor|drop|eras|nuke|turn off|shut ?down|"
@@ -328,7 +329,8 @@ def is_go_ahead_for(text: str, pattern: "re.Pattern") -> bool:
     """True when a sentence opens with a plain go-ahead for the name and nothing in the message disqualifies it."""
     places = name_sentences(text, pattern)
     # The whole message is judged: a retraction or a pasted question in another sentence disqualifies it too.
-    if not places or sentence_is_disqualified(text) or PASTED_TEXT.search(text):
+    # A multi-line message may be pasted text with its sender on its own line: never a go-ahead (fails closed).
+    if not places or "\n" in text.strip() or sentence_is_disqualified(text) or PASTED_TEXT.search(text):
         return False
     for sentence, start, end in places:
         tail = sentence[end:]
