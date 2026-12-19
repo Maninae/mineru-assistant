@@ -245,6 +245,28 @@ APPROVAL_WORDS = re.compile(
     r"(?i)\b(go ahead|go for it|(?:go )?(?:do|ship|merge|push|build|fix|install|upgrade|update|apply|activate|run) it|"
     r"approved?|i approve|activate|proceed|sounds good, do)\b")
 EXCERPT_CHARS = 160
+NEGATION_WORDS = re.compile(
+    r"(?i)\b(not|no|never|don'?t|do not|doesn'?t|didn'?t|cannot|can'?t|won'?t|stop|cancel|hold off|wait|without|undo|revert)\b")
+SENTENCE_BREAK = re.compile(r"[.!?\n]")
+
+
+def sentence_bounds(text: str, position: int) -> Tuple[int, int]:
+    """[start, end) of the sentence holding `position` (end includes its closing mark)."""
+    start = 0
+    for match in SENTENCE_BREAK.finditer(text, 0, position):
+        start = match.end()
+    following = SENTENCE_BREAK.search(text, position)
+    return start, (following.end() if following else len(text))
+
+
+def is_go_ahead_for(text: str, name_start: int) -> bool:
+    """True when the sentence naming the thing holds a go-ahead phrase, no negation before it, and no question."""
+    start, end = sentence_bounds(text, name_start)
+    sentence = text[start:end]
+    if "?" in sentence:
+        return False
+    approval = APPROVAL_WORDS.search(sentence)
+    return approval is not None and NEGATION_WORDS.search(sentence, 0, approval.start()) is None
 
 
 def excerpt_around(text: str, start: int, end: int) -> str:
@@ -298,6 +320,6 @@ def owner_word_for(messages: List[OwnerMessage], terms: List[str], change_time: 
         chosen = found or approval
         matches.append(OwnerWordMatch(message=message, specific=found is not None,
                                       excerpt=excerpt_around(message.text, chosen.start(), chosen.end()),
-                                      approves=APPROVAL_WORDS.search(message.text) is not None))
+                                      approves=found is not None and is_go_ahead_for(message.text, found.start())))
     matches.sort(key=lambda match: (not match.specific, change_time - match.message.received_at))
     return matches[:2], skipped

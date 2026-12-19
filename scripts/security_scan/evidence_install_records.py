@@ -90,9 +90,13 @@ def homebrew_receipts(kind: str, name: str) -> List[Tuple[str, Optional[int], di
     return found
 
 
-def homebrew_coverage(kind: str, name: str, window_start: float, window_end: float) -> InstallRecordCoverage:
-    """An added formula or cask is covered when a receipt for it is dated inside the window."""
+def homebrew_coverage(kind: str, name: str, window_start: float, window_end: float,
+                      finding_kind: Optional[str] = "added") -> InstallRecordCoverage:
+    """An ADDED formula or cask is covered when a receipt for it is dated inside the window."""
     result = InstallRecordCoverage(coverage="none", note_phrase="Homebrew receipt", can_explain=True)
+    if finding_kind != "added":
+        result.gaps.append("only a newly added Homebrew package can be covered by its receipt")
+        return result
     receipts = homebrew_receipts(kind, name)
     in_window = [(version, when, receipt) for version, when, receipt in receipts
                  if when is not None and window_start <= when <= window_end]

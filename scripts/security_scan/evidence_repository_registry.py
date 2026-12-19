@@ -5,9 +5,11 @@ Python 3.9 compatible (see config.py).
 A repository's own dates are no proof of age: commit and reflog times are author-written and a
 `.git` folder's creation time can be set back with `touch`. So every run of the evidence step walks
 the evidence roots (bounded, never following links, never onto a removable volume), and records
-each repository's work-tree path with the first date it was seen, in
+each repository's work-tree path, the identity of its `.git` entry (device and inode, which no
+program can choose), and the first date it was seen, in
 `cache/security-scan/evidence/known-repositories.json`. A repository is ESTABLISHED for a window
-only when it was recorded on a day before the window starts.
+only when it was recorded on a day before the window starts AND its `.git` is still the same
+entry: replacing a repository in place makes it new again.
 
 - The file lives in the evidence folder, so the trigger fingerprints it around the agent step.
 - Residual: a same-user process can edit it between runs, or plant a repository and wait a day
@@ -17,9 +19,10 @@ only when it was recorded on a day before the window starts.
 """
 
 import json
+import os
 import time
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 
 from security_scan.evidence_git_format import GitReadError, local_kind, read_regular_file, resolved_local_path
 from security_scan.evidence_git_history import Deadline
@@ -33,8 +36,20 @@ SKIPPED_WALK_NAMES = frozenset({".git", "node_modules", ".venv", "venv", "__pyca
                                 "Library", ".Trash"})
 
 
-def load_registry(path: Path) -> Dict[str, str]:
-    """{work-tree path: first-seen date}; empty (nothing established) when missing or unreadable."""
+RegistryEntry = Dict[str, str]
+
+
+def git_identity(work_tree: Path) -> Optional[str]:
+    """`<device>:<inode>` of the repository's `.git` entry (lstat; never follows a link), or None."""
+    try:
+        status = os.lstat(str(work_tree / ".git"))
+    except OSError:
+        return None
+    return "%d:%d" % (status.st_dev, status.st_ino)
+
+
+def load_registry(path: Path) -> Dict[str, RegistryEntry]:
+    """{work-tree path: {"first_seen", "git_id"}}; empty (nothing established) when missing or unreadable."""
     if local_kind(path) != "file":
         return {}
     try:
@@ -44,12 +59,15 @@ def load_registry(path: Path) -> Dict[str, str]:
     repositories = loaded.get("repositories") if isinstance(loaded, dict) else None
     if not isinstance(repositories, dict):
         return {}
-    return {str(key): str(value) for key, value in repositories.items() if isinstance(value, str) and len(value) == 10}
+    return {str(key): {"first_seen": value["first_seen"], "git_id": value["git_id"]}
+            for key, value in repositories.items()
+            if isinstance(value, dict) and isinstance(value.get("first_seen"), str) and len(value["first_seen"]) == 10
+            and isinstance(value.get("git_id"), str)}
 
 
-def discover_repositories(roots: List[Path], deadline: Deadline) -> List[str]:
-    """Resolved work-tree paths of repositories under the roots (bounded walk, links never followed)."""
-    found = []  # type: List[str]
+def discover_repositories(roots: List[Path], deadline: Deadline) -> List[Tuple[str, str]]:
+    """(resolved work-tree path, `.git` identity) of repositories under the roots (bounded, links never followed)."""
+    found = []  # type: List[Tuple[str, str]]
     visited = 0
     for root in roots:
         resolved_root = resolved_local_path(root)
@@ -62,7 +80,9 @@ def discover_repositories(roots: List[Path], deadline: Deadline) -> List[str]:
             if visited > MAX_DIRECTORIES_VISITED:
                 return found
             if ".git" in subdirectory_names or ".git" in file_names:
-                found.append(str(directory))
+                identity = git_identity(directory)
+                if identity is not None:
+                    found.append((str(directory), identity))
             if len(directory.parts) - base_depth >= MAX_WALK_DEPTH:
                 subdirectory_names[:] = []
             else:
@@ -70,24 +90,29 @@ def discover_repositories(roots: List[Path], deadline: Deadline) -> List[str]:
     return found
 
 
-def updated_registry(registry: Dict[str, str], repositories: List[str], today: str) -> Dict[str, str]:
-    """The registry with every repository seen today added (existing first-seen dates kept)."""
+def updated_registry(registry: Dict[str, RegistryEntry], repositories: List[Tuple[str, str]],
+                     today: str) -> Dict[str, RegistryEntry]:
+    """The registry with today's repositories added; a repository whose `.git` changed restarts as new today."""
     merged = dict(registry)
-    for repository in repositories:
-        merged.setdefault(repository, today)
+    for repository, identity in repositories:
+        known = merged.get(repository)
+        if known is None or known["git_id"] != identity:
+            merged[repository] = {"first_seen": today, "git_id": identity}
     return merged
 
 
-def is_established(registry: Dict[str, str], work_tree: Path, window_start: float) -> bool:
-    """True when the repository was recorded on a day before the window's start day."""
+def is_established(registry: Dict[str, RegistryEntry], work_tree: Path, window_start: float) -> bool:
+    """Recorded on a day before the window's start day, with the same `.git` entry as now."""
     resolved = resolved_local_path(work_tree)
-    first_seen = registry.get(str(resolved)) if resolved is not None else None
-    return first_seen is not None and first_seen < time.strftime("%Y-%m-%d", time.localtime(window_start))
+    known = registry.get(str(resolved)) if resolved is not None else None
+    if known is None or known["git_id"] != git_identity(resolved):
+        return False
+    return known["first_seen"] < time.strftime("%Y-%m-%d", time.localtime(window_start))
 
 
-def registry_payload(registry: Dict[str, str]) -> bytes:
+def registry_payload(registry: Dict[str, RegistryEntry]) -> bytes:
     """The bytes written for the registry file."""
-    return (json.dumps({"schema": 1, "repositories": dict(sorted(registry.items()))}, indent=1) + "\n").encode("utf-8")
+    return (json.dumps({"schema": 2, "repositories": dict(sorted(registry.items()))}, indent=1) + "\n").encode("utf-8")
 
 
 def registry_path(evidence_dir: Path) -> Path:

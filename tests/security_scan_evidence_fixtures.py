@@ -35,9 +35,14 @@ def make_repository(path: Path) -> Path:
     return path
 
 
-def registry_for(*repositories: Path) -> Dict[str, str]:
-    """A repository registry in which these repositories were recorded long ago (so they are established)."""
-    return {os.path.realpath(str(repository)): "2000-01-01" for repository in repositories}
+def registry_for(*repositories: Path) -> Dict[str, Dict[str, str]]:
+    """A repository registry in which these repositories (with their current `.git`) were recorded long ago."""
+    registry = {}  # type: Dict[str, Dict[str, str]]
+    for repository in repositories:
+        status = os.lstat(str(Path(repository) / ".git"))
+        registry[os.path.realpath(str(repository))] = {"first_seen": "2000-01-01",
+                                                       "git_id": "%d:%d" % (status.st_dev, status.st_ino)}
+    return registry
 
 
 def commit_file(repository: Path, relative: str, content: str, message: str, when: int) -> str:

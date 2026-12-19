@@ -61,9 +61,11 @@ def test_registry_records_first_sight_and_only_earlier_days_count(tmp_path):
     first = make_repository(tmp_path / "Developer" / "one")
     nested = make_repository(tmp_path / "Developer" / "group" / "two")
     found = discover_repositories([tmp_path / "Developer"], Deadline(30))
-    assert sorted(found) == sorted([os.path.realpath(str(first)), os.path.realpath(str(nested))])
-    registry = updated_registry({os.path.realpath(str(first)): "2026-01-01"}, found, "2026-12-18")
-    assert registry[os.path.realpath(str(first))] == "2026-01-01"
+    assert sorted(path for path, _identity in found) == sorted([os.path.realpath(str(first)), os.path.realpath(str(nested))])
+    earlier = registry_for(first)
+    earlier[os.path.realpath(str(first))]["first_seen"] = "2026-01-01"
+    registry = updated_registry(earlier, found, "2026-12-18")
+    assert registry[os.path.realpath(str(first))]["first_seen"] == "2026-01-01"
     window_start = time.mktime(time.strptime("2026-12-18 05:15", "%Y-%m-%d %H:%M"))
     assert is_established(registry, first, window_start)
     assert not is_established(registry, nested, window_start)  # first seen the same day the window starts

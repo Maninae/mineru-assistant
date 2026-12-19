@@ -11,7 +11,8 @@ Three grades, strongest first, each labelled in the output with how it can be fo
      launchd copy, a skill-sync manifest
 Verdict per finding, by plain rules:
   - `explained`: commit history (automatic backup commits excluded) covers the whole change in an
-    ESTABLISHED repository (evidence_repository_registry), or a Homebrew receipt covers a newly
+    ESTABLISHED repository (evidence_repository_registry), plus, for agent configuration (skills,
+    commands, agents, CLAUDE.md, hook scripts), a corroborated owner go-ahead naming it; or a Homebrew receipt covers a newly
     added package AND a CORROBORATED owner message (the daemon's ledger) names it by its full name
     with go-ahead wording;
   - `partly explained`: any evidence short of that (owner word alone is never more than this, nor
@@ -79,6 +80,9 @@ CAVEATS = {
                     "the weakest grade"),
 }
 NEVER_EXPLAINED_KINDS = ("indicator_match", "collector_error", "removed", "rule_violation")
+# Agent instructions and their scripts (skills, commands, agents, CLAUDE.md, hook scripts) live in repositories
+# that assistant sessions routinely commit with `git add -A`: a commit alone never explains them.
+COMMIT_NEEDS_OWNER_CATEGORIES = frozenset({"agent_configuration"})
 # (category, subject label) pairs where "which commit or installer wrote these bytes" is the question.
 APPLICABLE_SUBJECTS = frozenset({
     ("persistence", "script"),
@@ -164,9 +168,9 @@ def owner_terms(target: Target) -> List[str]:
 
 
 def verdict_for(commit_coverage: str, install_coverage: str, install_can_explain: bool,
-                owner_specific_corroborated: bool, owner_any: bool) -> str:
+                owner_specific_corroborated: bool, owner_any: bool, commit_needs_owner: bool = False) -> str:
     """The plain rule in the module docstring."""
-    if commit_coverage == COVERAGE_FULL:
+    if commit_coverage == COVERAGE_FULL and (owner_specific_corroborated or not commit_needs_owner):
         return VERDICT_EXPLAINED
     if install_coverage == COVERAGE_FULL and install_can_explain and owner_specific_corroborated:
         return VERDICT_EXPLAINED
@@ -178,7 +182,7 @@ class EvidenceContext:
     """Shared state for one run: roots, owner messages, per-repository history, the deadline."""
 
     def __init__(self, home: Path, mineru_home: Path, repository_roots: List[Path], messages: List[OwnerMessage],
-                 deadline: Deadline, window_end: float, registry: Optional[Dict[str, str]] = None) -> None:
+                 deadline: Deadline, window_end: float, registry: Optional[Dict[str, Dict[str, str]]] = None) -> None:
         self.home = home
         self.mineru_home = mineru_home
         self.repository_roots = repository_roots
@@ -231,7 +235,8 @@ def file_or_folder_evidence(target: Target, context: EvidenceContext, window_sta
                 "grade": GRADE_COMMIT, "coverage": coverage.coverage,
                 "lines": plain_lines(["repository %s, file %s" % (repository_name, relative)] + coverage.lines)
                 + ["window basis: %s" % history.basis]
-                + ["HEAD moved (untrusted reflog text): %s" % quoted_free_text(move, 120) for move in history.head_moves[-2:]],
+                + ["HEAD moved %s (untrusted reflog text): %s" % (when, quoted_free_text(message, 120))
+                   for when, message in history.head_moves[-2:]],
                 "commits": commit_lines(coverage.commits), "caveat": CAVEATS[GRADE_COMMIT]})
         entry["gaps"] += plain_lines(coverage.gaps)
         if coverage.coverage != COVERAGE_NONE:
@@ -291,7 +296,7 @@ def finding_evidence(finding: Dict[str, Any], context: EvidenceContext, window_s
     commit_coverage, install_coverage, install_can_explain = COVERAGE_NONE, COVERAGE_NONE, False
     change_time = change_time_of(target, window_start, context.window_end, context.deadline)
     if target.kind in ("formula", "cask"):
-        install = homebrew_coverage(target.kind, target.name, window_start, context.window_end)
+        install = homebrew_coverage(target.kind, target.name, window_start, context.window_end, finding.get("kind"))
         install_coverage, install_can_explain = install.coverage, install.can_explain
         change_time = install.change_time or change_time
         if install.lines:
@@ -318,7 +323,7 @@ def finding_evidence(finding: Dict[str, Any], context: EvidenceContext, window_s
                              "or a personal number" % skipped)
     corroborated_go_ahead = any(match.specific and match.approves and match.message.corroborated for match in matches)
     entry["verdict"] = verdict_for(commit_coverage, install_coverage, install_can_explain, corroborated_go_ahead,
-                                   bool(matches))
+                                   bool(matches), finding.get("category") in COMMIT_NEEDS_OWNER_CATEGORIES)
     if entry["verdict"] == VERDICT_EXPLAINED:
         entry["suggested_note"] = suggested_note(entry["_note_parts"], corroborated_go_ahead,
                                                  change_time if change_time is not None else context.window_end)

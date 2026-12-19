@@ -235,8 +235,6 @@ fingerprint_code_and_config() {
       echo "absent $item"
     fi
   done
-  # The evidence folder without -L: a link planted there is listed, never followed.
-  evidence_fingerprint
   # Links themselves (find without -L lists them, not their targets): a link repointed to a target with
   # identical bytes would pass the content hashes above. In a real install security/, briefs_security/,
   # scripts/* and .claude/agents/* are links.
@@ -252,19 +250,26 @@ fingerprint_code_and_config() {
 AGENT_HOME="$WORKSPACE/cache/$JOB_NAME/agent-home"
 mkdir -p "$AGENT_HOME"
 # Intent evidence changed between its step and now (nothing in this run writes it): never show it to the reviewer.
-if [ "$(evidence_fingerprint)" != "$EVIDENCE_FINGERPRINT_AFTER_STEP" ]; then
-  diff <(echo "$EVIDENCE_FINGERPRINT_AFTER_STEP") <(evidence_fingerprint) > "$GUARD_DIR/evidence-changed-before-review.txt" 2>&1
-  for tampered in "$EVIDENCE_FILE" "${EVIDENCE_FILE%.json}.md"; do
-    if [ -L "$tampered" ] || [ -e "$tampered" ]; then
-      mv "$tampered" "$GUARD_DIR/tampered-$(basename "$tampered")"
-    fi
-  done
+# The SAME fingerprint string is compared here and becomes part of the agent-step baseline below, so a change
+# after this comparison shows up as a code-and-config change after the agent step (no race between the two).
+EVIDENCE_AT_REVIEW="$(evidence_fingerprint)"
+if [ "$EVIDENCE_AT_REVIEW" != "$EVIDENCE_FINGERPRINT_AFTER_STEP" ]; then
+  diff <(echo "$EVIDENCE_FINGERPRINT_AFTER_STEP") <(echo "$EVIDENCE_AT_REVIEW") > "$GUARD_DIR/evidence-changed-before-review.txt" 2>&1
+  # The whole folder goes aside (kept, never deleted): files planted beside today's must not reach the reviewer.
+  if [ -L "$EVIDENCE_DIR" ] || [ -e "$EVIDENCE_DIR" ]; then
+    mv "$EVIDENCE_DIR" "$GUARD_DIR/evidence-set-aside"
+  fi
   ( umask 077
+    mkdir -p "$EVIDENCE_DIR"
     printf '{"schema": 1, "date": "%s", "status": "unavailable", "error_class": "TamperedBeforeReview", "findings": []}\n' \
-      "$(_today)" > "$EVIDENCE_FILE" )
+      "$(_today)" > "$EVIDENCE_FILE"
+    printf '# Intent evidence, %s\n\nStatus: intent evidence unavailable: `TamperedBeforeReview`\n' "$(_today)" \
+      > "${EVIDENCE_FILE%.json}.md" )
   cc_alert "$JOB_NAME" 1 "CRITICAL: the intent evidence changed after its step and before the review; it was set aside (see $GUARD_DIR/evidence-changed-before-review.txt)"
+  EVIDENCE_AT_REVIEW="$(evidence_fingerprint)"
 fi
-FINGERPRINT_BEFORE="$(fingerprint_code_and_config)"
+FINGERPRINT_BEFORE="$(fingerprint_code_and_config)
+$EVIDENCE_AT_REVIEW"
 PAUSE_FILE="$WORKSPACE/cache/paused-jobs/$JOB_NAME.until"
 PAUSE_EXISTED_BEFORE=0
 [ -e "$PAUSE_FILE" ] && PAUSE_EXISTED_BEFORE=1
@@ -284,7 +289,8 @@ finish_agent_step() {
   fi
   AGENT_STEP_FINISHED=1
   local after expected name
-  after="$(fingerprint_code_and_config)"
+  after="$(fingerprint_code_and_config)
+$(evidence_fingerprint)"
   if [ "$FINGERPRINT_BEFORE" != "$after" ]; then
     fingerprint_rc=1
     diff <(echo "$FINGERPRINT_BEFORE") <(echo "$after") > "$GUARD_DIR/code-and-config-changes.txt" 2>&1

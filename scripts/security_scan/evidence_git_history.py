@@ -78,7 +78,7 @@ class WindowHistory:
     head: str
     old_head: Optional[str]
     new_commits: List[Commit]
-    head_moves: List[str]
+    head_moves: List[Tuple[str, str]]
     basis: str
     truncated: bool = False
     repository_is_new: bool = False
@@ -157,7 +157,7 @@ def window_history(repository: GitRepository, window_start: float, deadline: Dea
         old_head = before[-1].new
     elif after and after[0].old != ZERO_SHA:
         old_head = after[0].old
-    head_moves = ["%s %s" % (time.strftime("%Y-%m-%d %H:%M", time.localtime(entry.time)), entry.message)
+    head_moves = [(time.strftime("%Y-%m-%d %H:%M", time.localtime(entry.time)), entry.message)
                   for entry in after][-MAX_LISTED_COMMITS:]
     excluded = ancestors_of(repository, old_head, deadline, MAX_ANCESTOR_COMMITS) if old_head else set()
     basis = "reflog" if old_head else "commit time"

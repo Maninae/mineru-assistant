@@ -156,7 +156,7 @@ def build_payload(paths: WorkspacePaths, today: str, home: Path, now: float) -> 
     try:
         write_private(registry_file, registry_payload(updated_registry(registry, discover_repositories(roots, deadline), today)))
         sources["repository registry"] = "ok: %d repositories recorded before today" % sum(
-            1 for first_seen in registry.values() if first_seen < today)
+            1 for known in registry.values() if known["first_seen"] < today)
     except (OSError, TimeoutError) as registry_error:
         sources["repository registry"] = "failed: %s" % type(registry_error).__name__
     context = EvidenceContext(home=home, mineru_home=paths.mineru_home, repository_roots=roots, messages=messages,
