@@ -35,11 +35,13 @@ NOTE_UNSAFE = re.compile(r"[^A-Za-z0-9 .,-]+")
 # `name: value` where the value is one plain word, e.g. a commit subject "/secret: store a number".
 PLAIN_WORD_VALUE = re.compile(r"[A-Za-z][A-Za-z-]{0,24}")
 PASSWORD_NAME = re.compile(r"(?i)pass|pwd")
-# SSN shape, card groups, or 9+ digits joined only by "." or "-" (a date plus a time stays allowed).
-PERSONAL_NUMBER = re.compile(r"\b\d{3}-\d{2}-\d{4}\b|\b(?:\d{4}[ -]){3}\d{4}\b|(?:\d[.-]?){9,}")
+# SSN shape, or 9+ digits joined by spaces, "." or "-" (cards, accounts, phones, spaced SSNs).
+# A commit subject holding a date and a time also matches and is withheld: the safe direction.
+PERSONAL_NUMBER = re.compile(r"\b\d{3}-\d{2}-\d{4}\b|(?:\d[ .-]?){9,}")
 CREDENTIAL_WORDS = re.compile(
-    r"(?i)\b(pass(?:word|code|phrase)?|pin|ssn|social security|account (?:number|no)|routing|security code|cvv|"
-    r"one-time code|verification code|2fa code|recovery code|seed phrase|private key)\b")
+    r"(?i)\b(pass(?:word|code|phrase|wd)?|pw|ssn|social security|account (?:number|no)|acct|routing|iban|swift|"
+    r"security code|cvv|one-time code|verification code|2fa code|recovery code|seed phrase|private key|passport)\b"
+    r"|\bpin\b\s*(?:is|:|code|number|#|\d)")
 
 
 def holds_secret(text: str) -> bool:
@@ -104,7 +106,7 @@ def suggested_note(note_parts: List[Tuple[str, str, List[str]]], owner_spoke: bo
         elif kind == "install":
             pieces.append(phrase)
     if owner_spoke:
-        pieces.append("owner message before it")
+        pieces.append("corroborated owner go-ahead before it")
     if not pieces:
         return None
     note = note_words("%s, %s" % (", ".join(pieces), time.strftime("%b %d %Y", time.localtime(change_time))))

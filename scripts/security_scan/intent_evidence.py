@@ -10,9 +10,10 @@ Three grades, strongest first, each labelled in the output with how it can be fo
   3. install or system log (evidence_install_records): Homebrew receipts, the install's rendered
      launchd copy, a skill-sync manifest
 Verdict per finding, by plain rules:
-  - `explained`: commit history covers the whole change in a repository that existed before the
-    window, or a Homebrew receipt covers it AND a CORROBORATED owner message (the daemon's ledger)
-    names the package by its full name;
+  - `explained`: commit history (automatic backup commits excluded) covers the whole change in an
+    ESTABLISHED repository (evidence_repository_registry), or a Homebrew receipt covers a newly
+    added package AND a CORROBORATED owner message (the daemon's ledger) names it by its full name
+    with go-ahead wording;
   - `partly explained`: any evidence short of that (owner word alone is never more than this, nor
     is the install's launchd copy or a skill-sync manifest);
   - `unexplained`: nothing.
@@ -51,6 +52,7 @@ from security_scan.evidence_install_records import (
     sync_manifest_coverage,
 )
 from security_scan.evidence_owner_messages import OwnerMessage, owner_word_for
+from security_scan.evidence_repository_registry import is_established
 from security_scan.intent_evidence_text import (
     commit_lines,
     owner_lines,
@@ -71,8 +73,8 @@ CAVEATS = {
     GRADE_OWNER: ("a message on record, not proof the owner sent it: transcript turns can also come from an "
                   "assistant session (uncorroborated), and any program running as this user can append to the "
                   "daemon's ledger"),
-    GRADE_COMMIT: ("commit and reflog times are written by whoever commits and can be back-dated; this shows "
-                   "today's bytes match a commit, not who made it"),
+    GRADE_COMMIT: ("a commit may be made by an assistant session, and commit and reflog times are written by whoever "
+                   "commits and can be back-dated; this shows today's bytes match a recorded commit, not who asked for it"),
     GRADE_INSTALL: ("written by an installer into files any program running as this user can edit; "
                     "the weakest grade"),
 }
@@ -176,7 +178,7 @@ class EvidenceContext:
     """Shared state for one run: roots, owner messages, per-repository history, the deadline."""
 
     def __init__(self, home: Path, mineru_home: Path, repository_roots: List[Path], messages: List[OwnerMessage],
-                 deadline: Deadline, window_end: float) -> None:
+                 deadline: Deadline, window_end: float, registry: Optional[Dict[str, str]] = None) -> None:
         self.home = home
         self.mineru_home = mineru_home
         self.repository_roots = repository_roots
@@ -184,6 +186,8 @@ class EvidenceContext:
         self.deadline = deadline
         # Today's scan time (plus a small slack): records dated after it cannot explain what the scan saw.
         self.window_end = window_end
+        # Repositories the evidence step recorded on earlier days (empty: nothing is established).
+        self.registry = registry or {}
         self.histories = {}  # type: Dict[Tuple[str, float], WindowHistory]
         self.repositories = {}  # type: Dict[str, GitRepository]
 
@@ -191,7 +195,8 @@ class EvidenceContext:
         """Window history, computed once per repository and window start."""
         key = (str(repository.work_tree), window_start)
         if key not in self.histories:
-            self.histories[key] = window_history(repository, window_start, self.deadline)
+            self.histories[key] = window_history(repository, window_start, self.deadline,
+                                                 is_established(self.registry, repository.work_tree, window_start))
         return self.histories[key]
 
 
@@ -237,7 +242,7 @@ def file_or_folder_evidence(target: Target, context: EvidenceContext, window_sta
     if target.kind == "folder":
         install = sync_manifest_coverage(resolved, window_start, context.window_end, context.deadline)
     else:
-        install = (keg_path_coverage(path, window_start, context.window_end)
+        install = (keg_path_coverage(path, window_start, context.window_end, entry["_kind"])
                    or rendered_launchd_coverage(path, context.mineru_home, window_start))
     if install is not None:
         install_coverage, install_can_explain = install.coverage, install.can_explain
@@ -276,7 +281,8 @@ def finding_evidence(finding: Dict[str, Any], context: EvidenceContext, window_s
     entry = {"id": finding.get("id"), "verdict": VERDICT_UNEXPLAINED, "evidence_applies": True, "evidence": [],
              "gaps": [], "change_time": None, "suggested_note": None,
              "window_start": time.strftime("%Y-%m-%d %H:%M", time.localtime(window_start)),
-             "_note_parts": [], "_facts_today": (finding.get("evidence") or {}).get("facts_today")}
+             "_note_parts": [], "_facts_today": (finding.get("evidence") or {}).get("facts_today"),
+             "_kind": finding.get("kind")}
     target = target_of(finding, context.home)
     if target is None:
         entry["evidence_applies"] = False
@@ -310,10 +316,11 @@ def finding_evidence(finding: Dict[str, Any], context: EvidenceContext, window_s
     if skipped:
         entry["gaps"].append("%d owner message(s) near the change were skipped: they looked like they held a secret "
                              "or a personal number" % skipped)
-    entry["verdict"] = verdict_for(commit_coverage, install_coverage, install_can_explain,
-                                   any(match.specific and match.message.corroborated for match in matches), bool(matches))
-    if entry["verdict"] != VERDICT_UNEXPLAINED:
-        entry["suggested_note"] = suggested_note(entry["_note_parts"], bool(matches),
+    corroborated_go_ahead = any(match.specific and match.approves and match.message.corroborated for match in matches)
+    entry["verdict"] = verdict_for(commit_coverage, install_coverage, install_can_explain, corroborated_go_ahead,
+                                   bool(matches))
+    if entry["verdict"] == VERDICT_EXPLAINED:
+        entry["suggested_note"] = suggested_note(entry["_note_parts"], corroborated_go_ahead,
                                                  change_time if change_time is not None else context.window_end)
     return entry
 

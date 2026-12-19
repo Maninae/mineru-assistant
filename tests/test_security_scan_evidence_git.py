@@ -82,7 +82,7 @@ def test_full_coverage_when_bytes_commit_and_before_state_all_match(tmp_path):
     git(repository, "commit", "-q", "--allow-empty", "-m", "marker", when=T0 + 50)
     commit_file(repository, "app/server.py", "new\n", "feature", T0 + 200)
     reader = GitRepository.at(repository)
-    history = window_history(reader, window_start, Deadline(30))
+    history = window_history(reader, window_start, Deadline(30), True)
     coverage = file_coverage(reader, history, "app/server.py", repository / "app" / "server.py",
                              sha256_text("old\n"), Deadline(30))
     assert coverage.coverage == COVERAGE_FULL
@@ -95,7 +95,7 @@ def test_uncommitted_edit_is_partial_and_says_so(tmp_path):
     commit_file(repository, "s.sh", "new\n", "change", T0 + 200)
     (repository / "s.sh").write_text("new plus a planted line\n")
     reader = GitRepository.at(repository)
-    coverage = file_coverage(reader, window_history(reader, T0 + 100, Deadline(30)), "s.sh", repository / "s.sh",
+    coverage = file_coverage(reader, window_history(reader, T0 + 100, Deadline(30), True), "s.sh", repository / "s.sh",
                              sha256_text("old\n"), Deadline(30))
     assert coverage.coverage == COVERAGE_PARTIAL
     assert any("differs from every commit" in gap for gap in coverage.gaps)
@@ -106,7 +106,7 @@ def test_no_commit_in_window_is_none(tmp_path):
     commit_file(repository, "s.sh", "only\n", "base", T0)
     (repository / "s.sh").write_text("edited by something\n")
     reader = GitRepository.at(repository)
-    coverage = file_coverage(reader, window_history(reader, T0 + 100, Deadline(30)), "s.sh", repository / "s.sh",
+    coverage = file_coverage(reader, window_history(reader, T0 + 100, Deadline(30), True), "s.sh", repository / "s.sh",
                              sha256_text("only\n"), Deadline(30))
     assert coverage.coverage == COVERAGE_NONE
 
@@ -116,7 +116,7 @@ def test_approved_bytes_not_at_window_start_is_only_partial(tmp_path):
     commit_file(repository, "s.sh", "committed-old\n", "base", T0)
     commit_file(repository, "s.sh", "new\n", "change", T0 + 200)
     reader = GitRepository.at(repository)
-    coverage = file_coverage(reader, window_history(reader, T0 + 100, Deadline(30)), "s.sh", repository / "s.sh",
+    coverage = file_coverage(reader, window_history(reader, T0 + 100, Deadline(30), True), "s.sh", repository / "s.sh",
                              sha256_text("an uncommitted approved version\n"), Deadline(30))
     assert coverage.coverage == COVERAGE_PARTIAL
 
@@ -138,7 +138,7 @@ def test_back_dated_commit_still_counts_when_the_reflog_puts_it_in_the_window(tm
     restamped = [lines[0].replace(lines[0].split("\t")[0].split(" ")[-2], str(T0 + 10)),
                  lines[1].replace(lines[1].split("\t")[0].split(" ")[-2], str(T0 + 500))]
     log_path.write_text("\n".join(restamped) + "\n")
-    history = window_history(GitRepository.at(repository), T0 + 100, Deadline(30))
+    history = window_history(GitRepository.at(repository), T0 + 100, Deadline(30), True)
     assert history.basis == "reflog"
     assert [commit.subject for commit in history.new_commits] == ["back-dated"]
 
@@ -148,7 +148,7 @@ def test_without_reflog_the_window_falls_back_to_commit_time(tmp_path):
     commit_file(repository, "s.sh", "old\n", "base", T0)
     commit_file(repository, "s.sh", "new\n", "late", T0 + 500)
     (repository / ".git" / "logs" / "HEAD").unlink()
-    history = window_history(GitRepository.at(repository), T0 + 100, Deadline(30))
+    history = window_history(GitRepository.at(repository), T0 + 100, Deadline(30), True)
     assert history.basis == "commit time"
     assert [commit.subject for commit in history.new_commits] == ["late"]
 
@@ -158,7 +158,7 @@ def test_window_edge_commit_exactly_at_start_counts_and_one_second_before_does_n
     commit_file(repository, "a", "1\n", "before", T0 + 99)
     commit_file(repository, "a", "2\n", "at start", T0 + 100)
     (repository / ".git" / "logs" / "HEAD").unlink()
-    history = window_history(GitRepository.at(repository), T0 + 100, Deadline(30))
+    history = window_history(GitRepository.at(repository), T0 + 100, Deadline(30), True)
     assert [commit.subject for commit in history.new_commits] == ["at start"]
 
 
@@ -194,7 +194,7 @@ def test_folder_many_files_collapse_to_counts(tmp_path):
     git(repository, "commit", "-q", "-m", "v2", when=T0 + 200)
     (skill / "f4.md").write_text("edited without a commit\n")
     reader = GitRepository.at(repository)
-    history = window_history(reader, reader_start, Deadline(30))
+    history = window_history(reader, reader_start, Deadline(30), True)
     coverage = folder_coverage(reader, history, "skills/example", skill, approved, hash_directory_tree(skill)[0],
                                window_start, time_module.time() + 5, Deadline(30))
     assert coverage.coverage == COVERAGE_PARTIAL
@@ -215,7 +215,7 @@ def test_folder_fully_covered_when_both_digests_match_commits(tmp_path):
     git(repository, "add", "-A")
     git(repository, "commit", "-q", "-m", "v2", when=T0 + 200)
     reader = GitRepository.at(repository)
-    coverage = folder_coverage(reader, window_history(reader, T0 + 100, Deadline(30)), "skills/example", skill,
+    coverage = folder_coverage(reader, window_history(reader, T0 + 100, Deadline(30), True), "skills/example", skill,
                                approved, hash_directory_tree(skill)[0], window_start, time_module.time() + 5,
                                Deadline(30))
     assert coverage.coverage == COVERAGE_FULL
@@ -241,7 +241,7 @@ def test_evidence_code_never_runs_a_process(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "Popen", refuse)
     reader = GitRepository.at(repository)
-    coverage = file_coverage(reader, window_history(reader, T0 + 100, Deadline(30)), "s.sh", repository / "s.sh",
+    coverage = file_coverage(reader, window_history(reader, T0 + 100, Deadline(30), True), "s.sh", repository / "s.sh",
                              sha256_text("old\n"), Deadline(30))
     assert coverage.coverage == COVERAGE_FULL
 

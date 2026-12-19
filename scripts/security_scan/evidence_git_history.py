@@ -12,12 +12,16 @@ Python 3.9 compatible (see config.py). Plain rules, no model judgment.
   changed files are counted: N changed by commits, K changed with no commit.
 - Commit and reflog times are written by whoever makes the commit, so a back-dated commit is
   possible; the output says so next to the grade (intent_evidence.CAVEATS).
-- A repository created inside the window (its root commit, its first reflog line, or its `.git`
-  folder's creation time) never gives FULL coverage: anyone can `git init` around a planted file.
+- A repository that is not ESTABLISHED (evidence_repository_registry: recorded by the evidence step
+  on an earlier day), or whose root commit or first reflog line falls inside the window, never gives
+  FULL coverage: anyone can `git init` around a planted file and back-date its dates.
+- Commits made by the workspace's automatic backup job (subject AUTOMATIC_COMMIT_SUBJECT) never
+  count: it commits whatever is on disk, planted files included.
 """
 
 import hashlib
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +34,7 @@ from security_scan.evidence_git_objects import (
     Commit,
     GitReadError,
     GitRepository,
+    ReflogEntry,
     git_blob_id,
     local_kind,
     read_regular_file,
@@ -37,6 +42,8 @@ from security_scan.evidence_git_objects import (
 )
 from security_scan.local_walk import walk_without_following
 
+# scripts/git-backup-workspace.sh commits everything daily with this subject.
+AUTOMATIC_COMMIT_SUBJECT = re.compile(r"\ADaily backup: \d{4}-\d{2}-\d{2}\Z")
 MAX_WINDOW_COMMITS = 400
 MAX_ANCESTOR_COMMITS = 2000
 # Without a reflog anchor, walking stops at commits this much older than the window start.
@@ -108,18 +115,12 @@ def find_repository(path: Path, allowed_roots: List[Path]) -> Optional[Tuple[Git
     return None
 
 
-def repository_created_in_window(repository: GitRepository, history_commits: List[Commit], reflog_first: Optional[object],
+def repository_created_in_window(history_commits: List[Commit], reflog_first: Optional[ReflogEntry],
                                  window_start: float) -> bool:
-    """True when the repository itself appeared inside the window (see module docstring)."""
+    """True when the repository's own history starts inside the window (root commit or first reflog line)."""
     if any(not commit.parents for commit in history_commits):
         return True
-    if reflog_first is not None and reflog_first.old == ZERO_SHA and reflog_first.time >= window_start:
-        return True
-    try:
-        born = getattr(os.lstat(str(repository.common_dir)), "st_birthtime", None)
-    except OSError:
-        return False
-    return born is not None and born >= window_start
+    return reflog_first is not None and reflog_first.old == ZERO_SHA and reflog_first.time >= window_start
 
 
 def ancestors_of(repository: GitRepository, start: str, deadline: Deadline, limit: int) -> Set[str]:
@@ -139,8 +140,12 @@ def ancestors_of(repository: GitRepository, start: str, deadline: Deadline, limi
     return seen
 
 
-def window_history(repository: GitRepository, window_start: float, deadline: Deadline) -> WindowHistory:
-    """Commits that arrived on HEAD since the window start (see module docstring)."""
+def window_history(repository: GitRepository, window_start: float, deadline: Deadline,
+                   established: bool = False) -> WindowHistory:
+    """Commits that arrived on HEAD since the window start (see module docstring).
+
+    established: the registry recorded this repository before the window (otherwise it counts as new).
+    """
     head = repository.resolve_ref("HEAD")
     if not head:
         raise GitReadError("HEAD does not point at a commit")
@@ -184,8 +189,8 @@ def window_history(repository: GitRepository, window_start: float, deadline: Dea
     commits.sort(key=lambda commit: commit.committer_time, reverse=True)
     return WindowHistory(head=head, old_head=old_head, new_commits=commits, head_moves=head_moves, basis=basis,
                          truncated=truncated,
-                         repository_is_new=repository_created_in_window(repository, commits, reflog[0] if reflog else None,
-                                                                        window_start))
+                         repository_is_new=(not established or repository_created_in_window(
+                             commits, reflog[0] if reflog else None, window_start)))
 
 
 def entry_id(repository: GitRepository, commit_sha: Optional[str], relative_path: str) -> Optional[str]:
@@ -208,6 +213,11 @@ def tree_entry_id(repository: GitRepository, tree_sha: Optional[str], relative_p
     except GitReadError:
         return None
     return entry.sha if entry is not None else None
+
+
+def is_automatic(commit: Commit) -> bool:
+    """A commit made by the workspace's backup job (never counted as evidence)."""
+    return bool(AUTOMATIC_COMMIT_SUBJECT.match(commit.subject))
 
 
 def commits_changing(repository: GitRepository, history: WindowHistory, relative_path: str) -> List[Commit]:
@@ -249,7 +259,8 @@ def pushed_hint(repository: GitRepository, commit_sha: str, deadline: Deadline) 
 def file_coverage(repository: GitRepository, history: WindowHistory, relative_path: str, disk_path: Path,
                   approved_sha256: Optional[str], deadline: Deadline) -> CommitCoverage:
     """Commit coverage for one file (see module docstring for FULL vs PARTIAL)."""
-    changing = commits_changing(repository, history, relative_path)
+    every_change = commits_changing(repository, history, relative_path)
+    changing = [commit for commit in every_change if not is_automatic(commit)]
     disk_bytes = read_disk_bytes(disk_path)
     head_id = entry_id(repository, history.head, relative_path)
     matches_head = disk_bytes is not None and head_id is not None and git_blob_id(disk_bytes) == head_id
@@ -270,12 +281,15 @@ def file_coverage(repository: GitRepository, history: WindowHistory, relative_pa
             "matches" if before_matches else "does NOT match"))
     if not matches_head:
         result.gaps.append("today's file differs from every commit checked (uncommitted edit or untracked)")
+    if len(every_change) > len(changing):
+        result.gaps.append("%d automatic backup commit(s) changed this file; those never count" % (
+            len(every_change) - len(changing)))
     if not changing:
         result.gaps.append("no commit in the window changed this file")
     if approved_sha256 is not None and not before_matches:
         result.gaps.append("the approved version was not found at the start of the window")
     if history.repository_is_new:
-        result.gaps.append("the repository itself was created inside the window")
+        result.gaps.append("the repository is new: not recorded before the window, or its history starts in it")
     if matches_head and changing and before_matches and not history.repository_is_new:
         result.coverage = COVERAGE_FULL
     elif changing:
@@ -374,7 +388,8 @@ def folder_coverage(repository: GitRepository, history: WindowHistory, relative_
                     approved_digest: Optional[str], today_digest: Optional[str], window_start: float,
                     window_end: float, deadline: Deadline) -> CommitCoverage:
     """Commit coverage for a folder: exact digest match at both ends, else per-file counts."""
-    changing = commits_changing(repository, history, relative_folder)
+    every_change = commits_changing(repository, history, relative_folder)
+    changing = [commit for commit in every_change if not is_automatic(commit)]
     head_tree = entry_id(repository, history.head, relative_folder)
     before_tree = entry_id(repository, before_commit(history, changing), relative_folder)
     head_digest = scanner_digest_from_tree(repository, head_tree, deadline) if head_tree else None
@@ -408,7 +423,9 @@ def folder_coverage(repository: GitRepository, history: WindowHistory, relative_
     if not exact_before:
         result.gaps.append("the approved folder could not be matched exactly to a commit")
     if history.repository_is_new:
-        result.gaps.append("the repository itself was created inside the window")
+        result.gaps.append("the repository is new: not recorded before the window, or its history starts in it")
+    if len(every_change) > len(changing):
+        result.gaps.append("automatic backup commits changed this folder; those never count")
     if changing and exact_today and exact_before and not changed_after and not history.repository_is_new:
         result.coverage = COVERAGE_FULL
     elif changing or by_commit:

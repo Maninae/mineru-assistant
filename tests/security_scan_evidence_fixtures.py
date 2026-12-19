@@ -28,21 +28,16 @@ def git(repository: Path, *arguments: str, when: Optional[int] = None) -> str:
                           text=True).stdout.strip()
 
 
-# Far before any test window: an "established" repository.
-ESTABLISHED_REPOSITORY_EPOCH = 946684800
-
-
-def make_repository(path: Path, established: bool = True) -> Path:
-    """An empty repository with a working tree at `path`.
-
-    established: back-date the `.git` folder's creation time (on macOS, setting an mtime earlier than
-    the birth time lowers the birth time too), so the repository does not count as created in the window.
-    """
+def make_repository(path: Path) -> Path:
+    """An empty repository with a working tree at `path`."""
     path.mkdir(parents=True, exist_ok=True)
     git(path, "init", "-q")
-    if established:
-        os.utime(str(path / ".git"), (ESTABLISHED_REPOSITORY_EPOCH, ESTABLISHED_REPOSITORY_EPOCH))
     return path
+
+
+def registry_for(*repositories: Path) -> Dict[str, str]:
+    """A repository registry in which these repositories were recorded long ago (so they are established)."""
+    return {os.path.realpath(str(repository)): "2000-01-01" for repository in repositories}
 
 
 def commit_file(repository: Path, relative: str, content: str, message: str, when: int) -> str:

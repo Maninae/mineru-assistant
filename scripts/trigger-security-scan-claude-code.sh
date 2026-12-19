@@ -120,8 +120,16 @@ trap 'exit 143' TERM INT HUP
 EVIDENCE_TIMEOUT_SECONDS="${SECURITY_SCAN_EVIDENCE_TIMEOUT_SECONDS:-150}"
 EVIDENCE_DIR="$WORKSPACE/cache/$JOB_NAME/evidence"
 EVIDENCE_FILE="$EVIDENCE_DIR/intent-evidence__date=$(_today).json"
+# Never follow a link here (`-L` is tested first): one could point onto a removable volume.
+evidence_fingerprint() {
+  [ ! -L "$EVIDENCE_DIR" ] && [ -d "$EVIDENCE_DIR" ] || { echo "absent evidence"; return 0; }
+  /usr/bin/find "$EVIDENCE_DIR" -type f -print0 2>/dev/null | sort -z | xargs -0 /usr/bin/shasum -a 256 2>/dev/null \
+    | sed "s#$WORKSPACE/##"
+  /usr/bin/find "$EVIDENCE_DIR" -type l -print0 2>/dev/null | sort -z \
+    | while IFS= read -r -d '' link_path; do printf 'link %s -> %s\n' "${link_path#"$WORKSPACE"/}" "$(readlink "$link_path")"; done
+}
 for earlier_evidence in "$EVIDENCE_FILE" "${EVIDENCE_FILE%.json}.md"; do
-  if [ -e "$earlier_evidence" ] || [ -L "$earlier_evidence" ]; then
+  if [ -L "$earlier_evidence" ] || [ -e "$earlier_evidence" ]; then
     mv "$earlier_evidence" "$GUARD_DIR/previous-$(basename "$earlier_evidence")"
   fi
 done
@@ -141,6 +149,8 @@ if [ ! -s "$EVIDENCE_FILE" ]; then
       "$(_today)" "$evidence_error" > "$EVIDENCE_FILE" )
 fi
 echo "[$(_timestamp)] intent evidence exit code: $evidence_rc" >>"$MECHANICAL_LOG"
+# Held in memory: re-checked just before the review agent starts, so a rewrite during research is caught.
+EVIDENCE_FINGERPRINT_AFTER_STEP="$(evidence_fingerprint)"
 
 # --- threat research: a separate search-only call (WebSearch, no WebFetch) BEFORE the review. Fixed prompt (only a date filled
 # in, no scan data), no settings sources, no file or shell tools, empty working folder. Its stdout
@@ -217,7 +227,7 @@ fingerprint_code_and_config() {
   for item in scripts/security_scan scripts/health_watchdog scripts/security-scan-tool.sh \
               scripts/trigger-security-scan-claude-code.sh scripts/cc-job-lib.sh recurring/security-scan.md \
               .claude/agents .claude/settings.json .claude/settings.local.json config/security-scan.json \
-              cache/security-scan/agent-home cache/security-scan/first-seen.json cache/security-scan/evidence; do
+              cache/security-scan/agent-home cache/security-scan/first-seen.json; do
     if [ -e "$WORKSPACE/$item" ]; then
       /usr/bin/find -L "$WORKSPACE/$item" -type f ! -name '*.pyc' ! -path '*/__pycache__/*' -print0 2>/dev/null \
         | sort -z | xargs -0 /usr/bin/shasum -a 256 2>/dev/null | sed "s#$WORKSPACE/##"
@@ -225,6 +235,8 @@ fingerprint_code_and_config() {
       echo "absent $item"
     fi
   done
+  # The evidence folder without -L: a link planted there is listed, never followed.
+  evidence_fingerprint
   # Links themselves (find without -L lists them, not their targets): a link repointed to a target with
   # identical bytes would pass the content hashes above. In a real install security/, briefs_security/,
   # scripts/* and .claude/agents/* are links.
@@ -239,6 +251,19 @@ fingerprint_code_and_config() {
 # The agent's empty working folder exists before the first fingerprint, so its creation is not a change.
 AGENT_HOME="$WORKSPACE/cache/$JOB_NAME/agent-home"
 mkdir -p "$AGENT_HOME"
+# Intent evidence changed between its step and now (nothing in this run writes it): never show it to the reviewer.
+if [ "$(evidence_fingerprint)" != "$EVIDENCE_FINGERPRINT_AFTER_STEP" ]; then
+  diff <(echo "$EVIDENCE_FINGERPRINT_AFTER_STEP") <(evidence_fingerprint) > "$GUARD_DIR/evidence-changed-before-review.txt" 2>&1
+  for tampered in "$EVIDENCE_FILE" "${EVIDENCE_FILE%.json}.md"; do
+    if [ -L "$tampered" ] || [ -e "$tampered" ]; then
+      mv "$tampered" "$GUARD_DIR/tampered-$(basename "$tampered")"
+    fi
+  done
+  ( umask 077
+    printf '{"schema": 1, "date": "%s", "status": "unavailable", "error_class": "TamperedBeforeReview", "findings": []}\n' \
+      "$(_today)" > "$EVIDENCE_FILE" )
+  cc_alert "$JOB_NAME" 1 "CRITICAL: the intent evidence changed after its step and before the review; it was set aside (see $GUARD_DIR/evidence-changed-before-review.txt)"
+fi
 FINGERPRINT_BEFORE="$(fingerprint_code_and_config)"
 PAUSE_FILE="$WORKSPACE/cache/paused-jobs/$JOB_NAME.until"
 PAUSE_EXISTED_BEFORE=0

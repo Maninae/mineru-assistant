@@ -123,13 +123,21 @@ def keg_of(path: Path) -> Optional[Tuple[str, str]]:
     return None
 
 
-def keg_path_coverage(path: Path, window_start: float, window_end: float) -> Optional[InstallRecordCoverage]:
-    """Receipt coverage for a file inside a keg (None when the path is not in a keg)."""
+def keg_path_coverage(path: Path, window_start: float, window_end: float,
+                      finding_kind: Optional[str]) -> Optional[InstallRecordCoverage]:
+    """Receipt coverage for a NEW file inside a keg (None when the path is not in a keg).
+
+    Homebrew never rewrites an installed file in place (an upgrade is a new version folder), so a
+    changed file inside an existing keg gets no coverage whatever its receipt says.
+    """
     keg = keg_of(path)
     if keg is None:
         return None
     formula, version = keg
     result = InstallRecordCoverage(coverage="none", note_phrase="inside a Homebrew keg with its receipt", can_explain=True)
+    if finding_kind != "added":
+        result.gaps.append("a file changed inside an existing Homebrew keg version; Homebrew does not rewrite installed files")
+        return result
     for receipt_version, when, _receipt in homebrew_receipts("formula", formula):
         if receipt_version != version or when is None:
             continue

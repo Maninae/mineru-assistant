@@ -122,12 +122,13 @@ def owner_text_from_entry(entry: dict) -> Optional[Tuple[str, str]]:
     return channel, text[:MAX_MESSAGE_CHARS]
 
 
-def transcript_files(projects_dir: Path, since: float) -> List[Path]:
+def transcript_files(projects_dir: Path, since: float, deadline: Deadline) -> List[Path]:
     """Top-level session files modified since `since`, newest first, bounded in count and bytes."""
     if local_kind(projects_dir) != "dir":
         return []
     candidates = []  # type: List[Tuple[float, int, Path]]
     for project in projects_dir.iterdir():
+        deadline.check()
         if local_kind(project) != "dir":
             continue
         for path in project.iterdir():
@@ -169,7 +170,7 @@ def load_ledger_messages(ledger_dir: Path, since: float, until: float, deadline:
         for line in lines:
             try:
                 record = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if not isinstance(record, dict) or not isinstance(record.get("text"), str):
                 continue
@@ -196,7 +197,7 @@ def load_owner_messages(projects_dir: Path, since: float, until: float, deadline
     if use_ledger:
         messages += load_ledger_messages(ledger_dir, since, until, deadline)
         notes.append("%d message(s) from the daemon's owner-message ledger" % len(messages))
-    files = transcript_files(projects_dir, since)
+    files = transcript_files(projects_dir, since, deadline)
     for path in files:
         deadline.check()
         try:
@@ -213,7 +214,7 @@ def load_owner_messages(projects_dir: Path, since: float, until: float, deadline
                 deadline.check()
                 try:
                     entry = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
                 if not isinstance(entry, dict):
                     continue
@@ -265,6 +266,7 @@ class OwnerWordMatch:
     message: OwnerMessage
     specific: bool
     excerpt: str
+    approves: bool = False
 
 
 def owner_word_for(messages: List[OwnerMessage], terms: List[str], change_time: float, lookback_seconds: float,
@@ -295,6 +297,7 @@ def owner_word_for(messages: List[OwnerMessage], terms: List[str], change_time: 
             continue
         chosen = found or approval
         matches.append(OwnerWordMatch(message=message, specific=found is not None,
-                                      excerpt=excerpt_around(message.text, chosen.start(), chosen.end())))
+                                      excerpt=excerpt_around(message.text, chosen.start(), chosen.end()),
+                                      approves=APPROVAL_WORDS.search(message.text) is not None))
     matches.sort(key=lambda match: (not match.specific, change_time - match.message.received_at))
     return matches[:2], skipped
