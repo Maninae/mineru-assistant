@@ -154,6 +154,7 @@ def transcript_files(projects_dir: Path, since: float, deadline: Deadline) -> Li
 def load_ledger_messages(ledger_dir: Path, since: float, until: float, deadline: Deadline) -> List[OwnerMessage]:
     """Corroborated owner messages from the daemon's ledger in [since, until] (malformed lines skipped)."""
     messages = []  # type: List[OwnerMessage]
+    last_message_id = {}  # type: dict
     since_date = datetime.fromtimestamp(since - 24 * 3600).strftime("%Y-%m-%d")
     names = sorted(name for name in os.listdir(str(ledger_dir))
                    if name.startswith(LEDGER_NAME_PREFIX) and name.endswith(".jsonl")
@@ -179,6 +180,11 @@ def load_ledger_messages(ledger_dir: Path, since: float, until: float, deadline:
             received_at = parse_utc_timestamp(record.get("received_at"))
             if received_at is None or not since <= received_at <= until:
                 continue
+            # Telegram message ids only grow within a chat: a repeated or lower id is not a daemon record.
+            chat, message_id = record["chat_id"], record["message_id"]
+            if message_id <= last_message_id.get(chat, -1):
+                continue
+            last_message_id[chat] = message_id
             messages.append(OwnerMessage(received_at=received_at, channel=CHANNEL_LEDGER,
                                          text=record["text"][:MAX_MESSAGE_CHARS], corroborated=True))
     return messages
@@ -237,7 +243,7 @@ def load_owner_messages(projects_dir: Path, since: float, until: float, deadline
 
 def word_pattern(term: str) -> "re.Pattern":
     """Case-insensitive whole-word match for a term (letters, digits, and . _ @ + - inside)."""
-    return re.compile(r"(?i)(?<![\w@.+-])" + re.escape(term) + r"(?![\w@+-])")
+    return re.compile(r"(?i)(?<![\w@.+-])" + re.escape(term) + r"(?![\w@+-]|\.\w)")
 
 
 # Explicit go-ahead phrases only; a bare "ok" or "yes" is too common to count.
@@ -245,15 +251,26 @@ APPROVAL_WORDS = re.compile(
     r"(?i)\b(go ahead|go for it|(?:go )?(?:do|ship|merge|push|build|fix|install|upgrade|update|apply|activate|run) it|"
     r"approved?|i approve|activate|proceed|sounds good, do)\b")
 EXCERPT_CHARS = 160
-# Anywhere in the sentence, any of these means it is not a plain go-ahead for the named thing.
+# A go-ahead is recognized by a POSITIVE template right next to the full name, never by the absence of
+# bad words: "go ahead and install evil.sh", "go ahead with evil.sh", "I approve the evil.sh change",
+# "evil.sh: approved". Anything else (looking at it, testing it, a condition) is not a go-ahead.
+GO_AHEAD_BEFORE_NAME = re.compile(
+    r"(?i)\b(install|add|set ?up|apply|ship|merge|update|upgrade|deploy|activate|enable|approve|go ahead with|"
+    r"proceed with)(?:\s+(?:the|this|that|new|updated))*\s+\Z")
+GO_AHEAD_AFTER_NAME = re.compile(r"(?i)\A\s*(?::|is|are)?\s*(approved|good to go|ok to (?:install|ship|merge))\b")
+# Anywhere in the sentence, any of these disqualifies it (conservative on purpose: a missed go-ahead only
+# leaves a finding "partly explained").
 NOT_A_GO_AHEAD = re.compile(
-    r"(?i)\b(not|no|never|don't|do not|doesn't|didn't|cannot|can't|won't|shouldn't|without|except|but|besides|"
-    r"other than|instead|look into|roll ?back)\b"
+    r"(?i)\b(not|never|nah|nope|without|except|excluding|but|besides|aside from|other than|instead|if|unless|once|"
+    r"only|until|after|provided|assuming|when|whether|should|could|would|can|shall|might|maybe|wondering|"
+    r"says|said|wants|asked|told|suggests|recommends|bad idea|malware|kidding|joking|roll ?back|ok(?:ay)? to)\b"
+    r"|\bno\b(?!\s+(?:worries|rush|problem))|\w+n't\b"
     r"|\b(stop|cancel|hold|wait|undo|revert|delet|remov|uninstall|block|disabl|kill|check|investigat|inspect|"
-    r"verif|ask|quarantin|purg|wip)\w*")
-QUESTION_OPENING = re.compile(
-    r"(?i)\A\W*(should|shall|can|could|would|will|do|does|did|is|are|was|were|have|has|may|might|must|what|why|"
-    r"how|when|where|who|which|whether)\b")
+    r"verif|ask|quarantin|purg|wip|trash|move|renam|unload|paus|skip|ignor|drop|eras|nuke|turn off|shut ?down|"
+    r"sandbox|review|audit|look|examin|debug|test|diagnos|troubleshoot)\w*")
+QUESTION_MARKS = re.compile("[?\uff1f\u061f\u203d\u2753\u2754\u2049\U0001F914]")
+# Text outside Latin letters and common punctuation (another script, emoji) is not judged: not a go-ahead.
+OUTSIDE_PLAIN_TEXT = re.compile("[^\u0000-\u024f\u2010-\u2027]")
 # A sentence ends at . ! ? (or full-width forms) followed by whitespace or the end, or at a line break;
 # a dot inside a name such as `evil.sh` does not end it.
 SENTENCE_END = re.compile(r"[.!?\u3002\uff01\uff1f](?=\s|\Z)|\n")
@@ -269,16 +286,33 @@ def sentence_bounds(text: str, position: int) -> Tuple[int, int]:
     return start, (following.end() if following else len(text))
 
 
-def is_go_ahead_for(text: str, name_start: int, name_end: int) -> bool:
-    """True only for a plain go-ahead about the named thing (rules above; conservative on purpose)."""
+def sentence_is_disqualified(sentence: str) -> bool:
+    """A question, a condition, someone else's words, a negation, a removal or inspection, or unjudged script."""
+    return bool(QUESTION_MARKS.search(sentence) or NOT_A_GO_AHEAD.search(sentence) or OUTSIDE_PLAIN_TEXT.search(sentence))
+
+
+def name_sentences(text: str, pattern: "re.Pattern") -> List[Tuple[str, int, int]]:
+    """(sentence, name start, name end) for every place the name appears, positions relative to the sentence."""
     normalized = text.translate(APOSTROPHES)
-    start, end = sentence_bounds(normalized, name_start)
-    sentence = normalized[start:end]
-    if "?" in sentence or "\uff1f" in sentence or QUESTION_OPENING.match(sentence) or NOT_A_GO_AHEAD.search(sentence):
+    found = []  # type: List[Tuple[str, int, int]]
+    for match in pattern.finditer(normalized):
+        start, end = sentence_bounds(normalized, match.start())
+        found.append((normalized[start:end], match.start() - start, match.end() - start))
+    return found
+
+
+def is_go_ahead_for(text: str, pattern: "re.Pattern") -> bool:
+    """True when some sentence gives a plain go-ahead for the name and no sentence naming it is disqualified."""
+    places = name_sentences(text, pattern)
+    if not places or any(sentence_is_disqualified(sentence) for sentence, _start, _end in places):
         return False
-    name_span = (name_start - start, name_end - start)
-    return any(not (approval.start() < name_span[1] and name_span[0] < approval.end())
-               for approval in APPROVAL_WORDS.finditer(sentence))
+    return any(GO_AHEAD_BEFORE_NAME.search(sentence[:start]) or GO_AHEAD_AFTER_NAME.match(sentence[end:])
+               for sentence, start, end in places)
+
+
+def retracts(text: str, pattern: "re.Pattern") -> bool:
+    """True when the message names the thing in a disqualified sentence (a later "cancel evil.sh" undoes a go-ahead)."""
+    return any(sentence_is_disqualified(sentence) for sentence, _start, _end in name_sentences(text, pattern))
 
 
 def excerpt_around(text: str, start: int, end: int) -> str:
@@ -332,6 +366,14 @@ def owner_word_for(messages: List[OwnerMessage], terms: List[str], change_time: 
         chosen = found or approval
         matches.append(OwnerWordMatch(message=message, specific=found is not None,
                                       excerpt=excerpt_around(message.text, chosen.start(), chosen.end()),
-                                      approves=found is not None and is_go_ahead_for(message.text, found.start(), found.end())))
+                                      approves=found is not None and any(
+                                          is_go_ahead_for(message.text, pattern) for pattern in patterns)))
+    # A later message naming the thing in a disqualified sentence ("wait, cancel evil.sh") withdraws earlier go-aheads.
+    retracted_at = max([message.received_at for message in messages
+                        if message.received_at <= change_time + skew_seconds
+                        and any(retracts(message.text, pattern) for pattern in patterns)] or [float("-inf")])
+    for match in matches:
+        if match.approves and match.message.received_at <= retracted_at:
+            match.approves = False
     matches.sort(key=lambda match: (not match.specific, change_time - match.message.received_at))
     return matches[:2], skipped

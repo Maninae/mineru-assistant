@@ -122,6 +122,10 @@ EVIDENCE_DIR="$WORKSPACE/cache/$JOB_NAME/evidence"
 EVIDENCE_FILE="$EVIDENCE_DIR/intent-evidence__date=$(_today).json"
 # Never follow a link here (`-L` is tested first): one could point onto a removable volume.
 evidence_fingerprint() {
+  local parent
+  for parent in "$WORKSPACE/cache" "$WORKSPACE/cache/$JOB_NAME"; do
+    [ -L "$parent" ] && printf 'link %s -> %s\n' "${parent#"$WORKSPACE"/}" "$(readlink "$parent")"
+  done
   if [ -L "$EVIDENCE_DIR" ]; then
     printf 'link evidence -> %s\n' "$(readlink "$EVIDENCE_DIR")"
     return 0
@@ -148,7 +152,8 @@ trap 'exit 143' TERM INT HUP
 if [ -L "$EVIDENCE_FILE" ]; then
   mv "$EVIDENCE_FILE" "$GUARD_DIR/evidence-symlink-set-aside"
 fi
-if [ ! -s "$EVIDENCE_FILE" ]; then
+# The fallback never writes through a linked cache/ or cache/security-scan/ (the step itself refuses those too).
+if [ ! -s "$EVIDENCE_FILE" ] && [ ! -L "$WORKSPACE/cache" ] && [ ! -L "$WORKSPACE/cache/$JOB_NAME" ]; then
   evidence_error="Exit$evidence_rc"
   [ "${RUN_WITH_TIMEOUT_FIRED:-0}" -ne 0 ] && evidence_error="Timeout"
   mkdir -p "$EVIDENCE_DIR"
