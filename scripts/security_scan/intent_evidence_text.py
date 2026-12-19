@@ -35,10 +35,10 @@ NOTE_UNSAFE = re.compile(r"[^A-Za-z0-9 .,-]+")
 # `name: value` where the value is one plain word, e.g. a commit subject "/secret: store a number".
 PLAIN_WORD_VALUE = re.compile(r"[A-Za-z][A-Za-z-]{0,24}")
 PASSWORD_NAME = re.compile(r"(?i)pass|pwd")
-# 9+ digits with at most two non-alphanumeric characters between any two (cards, accounts, phones
+# 9+ digits with at most three non-alphanumeric characters between any two (cards, accounts, phones
 # such as "(510) 402-7694", SSNs with dashes, en-dashes, slashes, or no-break spaces). A commit
 # subject holding a date and a time also matches and is withheld: the safe direction.
-PERSONAL_NUMBER = re.compile(r"(?:\d[^0-9A-Za-z\n]{0,2}){8}\d")
+PERSONAL_NUMBER = re.compile(r"(?:\d[^0-9A-Za-z\n]{0,3}){8}\d")
 CREDENTIAL_WORDS = re.compile(
     r"(?i)\b(pass(?:word|code|phrase|wd)?|pw|ssn|social security|account (?:number|no)|acct|routing|iban|swift|"
     r"security code|cvv|one-time code|verification code|2fa code|recovery code|seed phrase|private key|passport)\b"

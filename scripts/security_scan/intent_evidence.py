@@ -9,14 +9,13 @@ Three grades, strongest first, each labelled in the output with how it can be fo
   2. commit history (evidence_git_history): commits in the window that produced today's bytes
   3. install or system log (evidence_install_records): Homebrew receipts, the install's rendered
      launchd copy, a skill-sync manifest
-Verdict per finding, by plain rules:
-  - `explained`: commit history (automatic backup commits excluded) covers the whole change in an
-    ESTABLISHED repository (evidence_repository_registry), plus, for agent configuration (skills,
-    commands, agents, CLAUDE.md, hook scripts), a corroborated owner go-ahead naming it; or a Homebrew receipt covers a newly
-    added package AND a CORROBORATED owner message (the daemon's ledger) names it by its full name
-    with go-ahead wording;
-  - `partly explained`: any evidence short of that (owner word alone is never more than this, nor
-    is the install's launchd copy or a skill-sync manifest);
+Verdict per finding, by plain rules. A commit shows WHAT happened, never that the owner asked:
+assistant sessions and jobs commit these repositories routinely (`git add -A` included). So:
+  - `explained`: a CORROBORATED owner go-ahead (the daemon's ledger) naming the item by its full name,
+    AND a record covering the whole change: commit history (automatic backup commits excluded) in an
+    ESTABLISHED repository (evidence_repository_registry), or a Homebrew receipt for a newly added package;
+  - `partly explained`: any evidence short of that, full commit coverage included (owner word alone,
+    the install's launchd copy, and a skill-sync manifest never give more than this);
   - `unexplained`: nothing.
 Evidence is gathered only for file-provenance findings (APPLICABLE_SUBJECTS: launchd and hook
 scripts, LaunchAgent plists, skills, commands, agent definitions, the user CLAUDE.md, `.pth` hooks,
@@ -80,9 +79,6 @@ CAVEATS = {
                     "the weakest grade"),
 }
 NEVER_EXPLAINED_KINDS = ("indicator_match", "collector_error", "removed", "rule_violation")
-# Agent instructions and their scripts (skills, commands, agents, CLAUDE.md, hook scripts) live in repositories
-# that assistant sessions routinely commit with `git add -A`: a commit alone never explains them.
-COMMIT_NEEDS_OWNER_CATEGORIES = frozenset({"agent_configuration"})
 # (category, subject label) pairs where "which commit or installer wrote these bytes" is the question.
 APPLICABLE_SUBJECTS = frozenset({
     ("persistence", "script"),
@@ -101,8 +97,15 @@ OWNER_LOOKBACK_SECONDS = 12 * 3600
 # A go-ahead that does not name the thing counts only this close before a known change time.
 GENERAL_GO_AHEAD_LOOKBACK_SECONDS = 3 * 3600
 OWNER_SKEW_SECONDS = 120
-COMMON_TERMS = frozenset({"main", "test", "tests", "file", "files", "data", "config", "index", "init", "script",
-                          "scripts", "skill", "skills", "readme", "settings", "plist", "json"})
+# Names that are everyday words never count as naming the thing: "go ahead and update the calendar"
+# must not read as approving a planted formula called `update`.
+COMMON_TERMS = frozenset("""
+main test tests file files data config index init script scripts skill skills readme settings plist json
+update upgrade install uninstall approve approved proceed activate apply build deploy release commit push pull merge
+sync backup restore resume start stop restart run open close check fix help search find list show view edit write
+read docs doc notes note tasks task todo plan review clean reset setup tool tools agent agents command commands
+server client app home work daily brief report reports news mail email calendar photos music video
+""".split())
 SAFE_SUBJECT_NAME = re.compile(r"[A-Za-z0-9@._+ -]{1,120}")
 
 
@@ -168,15 +171,15 @@ def owner_terms(target: Target) -> List[str]:
 
 
 def verdict_for(commit_coverage: str, install_coverage: str, install_can_explain: bool,
-                owner_specific_corroborated: bool, owner_any: bool, commit_needs_owner: bool = False) -> str:
+                owner_go_ahead_corroborated: bool, owner_any: bool) -> str:
     """The plain rule in the module docstring."""
-    if commit_coverage == COVERAGE_FULL and (owner_specific_corroborated or not commit_needs_owner):
-        return VERDICT_EXPLAINED
-    if install_coverage == COVERAGE_FULL and install_can_explain and owner_specific_corroborated:
+    covered = commit_coverage == COVERAGE_FULL or (install_coverage == COVERAGE_FULL and install_can_explain)
+    if covered and owner_go_ahead_corroborated:
         return VERDICT_EXPLAINED
     if commit_coverage != COVERAGE_NONE or install_coverage != COVERAGE_NONE or owner_any:
         return VERDICT_PARTLY
     return VERDICT_UNEXPLAINED
+
 
 class EvidenceContext:
     """Shared state for one run: roots, owner messages, per-repository history, the deadline."""
@@ -223,7 +226,7 @@ def file_or_folder_evidence(target: Target, context: EvidenceContext, window_sta
                                            ((entry.get("_facts_today") or {}).get("tree_sha256")), window_start,
                                            context.window_end, context.deadline)
             else:
-                coverage = file_coverage(repository, history, relative, path, target.approved, context.deadline)
+                coverage = file_coverage(repository, history, relative, resolved, target.approved, context.deadline)
     except GitReadError as git_error:
         found = None
         entry["gaps"].append("git repository could not be read: %s" % type(git_error).__name__)
@@ -252,7 +255,7 @@ def file_or_folder_evidence(target: Target, context: EvidenceContext, window_sta
     if install is not None:
         install_coverage, install_can_explain = install.coverage, install.can_explain
         entry["evidence"].append({"grade": GRADE_INSTALL, "coverage": install.coverage,
-                                  "lines": [quoted_free_text(line, 200) for line in install.lines],
+                                  "lines": plain_lines(install.lines),
                                   "commits": [], "caveat": CAVEATS[GRADE_INSTALL]})
         entry["gaps"] += plain_lines(install.gaps)
         if install.coverage != COVERAGE_NONE:
@@ -301,7 +304,7 @@ def finding_evidence(finding: Dict[str, Any], context: EvidenceContext, window_s
         change_time = install.change_time or change_time
         if install.lines:
             entry["evidence"].append({"grade": GRADE_INSTALL, "coverage": install.coverage,
-                                      "lines": [quoted_free_text(line, 200) for line in install.lines],
+                                      "lines": plain_lines(install.lines),
                                       "commits": [], "caveat": CAVEATS[GRADE_INSTALL]})
             if install.coverage != COVERAGE_NONE:
                 entry["_note_parts"].append(("install", install.note_phrase, []))
@@ -323,7 +326,7 @@ def finding_evidence(finding: Dict[str, Any], context: EvidenceContext, window_s
                              "or a personal number" % skipped)
     corroborated_go_ahead = any(match.specific and match.approves and match.message.corroborated for match in matches)
     entry["verdict"] = verdict_for(commit_coverage, install_coverage, install_can_explain, corroborated_go_ahead,
-                                   bool(matches), finding.get("category") in COMMIT_NEEDS_OWNER_CATEGORIES)
+                                   bool(matches))
     if entry["verdict"] == VERDICT_EXPLAINED:
         entry["suggested_note"] = suggested_note(entry["_note_parts"], corroborated_go_ahead,
                                                  change_time if change_time is not None else context.window_end)

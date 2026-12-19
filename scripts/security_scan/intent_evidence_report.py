@@ -50,7 +50,7 @@ from security_scan.intent_evidence import (
     window_start_for,
 )
 from security_scan.untrusted_text import inline_code
-from security_scan.workspace_files import WorkspacePaths, ensure_directory, json_bytes, prune_dated_files, read_json
+from security_scan.workspace_files import WorkspacePaths, json_bytes, prune_dated_files, read_json
 
 EVIDENCE_DIR_RELATIVE = Path("cache") / "security-scan" / "evidence"
 EVIDENCE_NAME_PREFIX = "intent-evidence__date="
@@ -154,6 +154,7 @@ def build_payload(paths: WorkspacePaths, today: str, home: Path, now: float) -> 
     registry_file = registry_path(paths.mineru_home / EVIDENCE_DIR_RELATIVE)
     registry = load_registry(registry_file)
     try:
+        prepare_evidence_folder(paths)
         write_private(registry_file, registry_payload(updated_registry(registry, discover_repositories(roots, deadline), today)))
         sources["repository registry"] = "ok: %d repositories recorded before today" % sum(
             1 for known in registry.values() if known["first_seen"] < today)
@@ -204,9 +205,27 @@ def markdown_view(payload: Dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def ensure_real_directory(path: Path) -> None:
+    """Make `path` a real directory (0700 when created); refuse a link, a file, or a removable volume anywhere on the way.
+
+    Only the levels below the workspace are checked or created: the workspace itself is trusted.
+    """
+    kind = local_kind(path)
+    if kind == "dir":
+        return
+    if kind != "missing":
+        raise OSError("evidence folder (or a parent) is a link, a file, or on a removable volume: %s" % path.name)
+    ensure_real_directory(path.parent)
+    os.mkdir(str(path), 0o700)
+
+
 def write_private(path: Path, data: bytes) -> None:
-    """Atomic write at mode 0600: a fresh, randomly named temp file (O_EXCL), fsynced, renamed over the target."""
-    ensure_directory(path.parent)
+    """Atomic write at mode 0600: a fresh, randomly named temp file (O_EXCL), fsynced, renamed over the target.
+
+    The folder must be a real directory (never written through a link).
+    """
+    if local_kind(path.parent) != "dir":
+        raise OSError("refusing to write through a link or into a missing folder: %s" % path.parent.name)
     descriptor, temporary = tempfile.mkstemp(dir=str(path.parent), prefix="." + path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(descriptor, "wb") as handle:
@@ -221,8 +240,19 @@ def write_private(path: Path, data: bytes) -> None:
         raise
 
 
+def prepare_evidence_folder(paths: WorkspacePaths) -> Path:
+    """The evidence folder as a real directory under real `cache/` and `cache/security-scan/` (raises otherwise)."""
+    for relative in (Path("cache"), Path("cache") / "security-scan", EVIDENCE_DIR_RELATIVE):
+        if local_kind(paths.mineru_home / relative) not in ("dir", "missing"):
+            raise OSError("%s is a link, a file, or on a removable volume" % relative)
+    folder = paths.mineru_home / EVIDENCE_DIR_RELATIVE
+    ensure_real_directory(folder)
+    return folder
+
+
 def write_evidence(paths: WorkspacePaths, payload: Dict[str, Any]) -> List[str]:
     """Write today's JSON and Markdown, then trash dates beyond retention; returns retention errors."""
+    prepare_evidence_folder(paths)
     write_private(evidence_path(paths.mineru_home, payload["date"], "json"), json_bytes(payload))
     write_private(evidence_path(paths.mineru_home, payload["date"], "md"), markdown_view(payload).encode("utf-8"))
     return prune_dated_files(paths.mineru_home / EVIDENCE_DIR_RELATIVE, EVIDENCE_NAME_PREFIX, RETAINED_EVIDENCE_DATES)

@@ -5,8 +5,9 @@ Python 3.9 compatible (see config.py).
 A repository's own dates are no proof of age: commit and reflog times are author-written and a
 `.git` folder's creation time can be set back with `touch`. So every run of the evidence step walks
 the evidence roots (bounded, never following links, never onto a removable volume), and records
-each repository's work-tree path, the identity of its `.git` entry (device and inode, which no
-program can choose), and the first date it was seen, in
+each repository's work-tree path, the identity of its git storage (device and inode of the `.git`
+entry, of the folder holding the objects, and of `objects/`, which no program can choose, plus that
+folder's resolved path), and the first date it was seen, in
 `cache/security-scan/evidence/known-repositories.json`. A repository is ESTABLISHED for a window
 only when it was recorded on a day before the window starts AND its `.git` is still the same
 entry: replacing a repository in place makes it new again.
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from security_scan.evidence_git_format import GitReadError, local_kind, read_regular_file, resolved_local_path
+from security_scan.evidence_git_objects import GitRepository
 from security_scan.evidence_git_history import Deadline
 from security_scan.local_walk import walk_without_following
 
@@ -40,12 +42,16 @@ RegistryEntry = Dict[str, str]
 
 
 def git_identity(work_tree: Path) -> Optional[str]:
-    """`<device>:<inode>` of the repository's `.git` entry (lstat; never follows a link), or None."""
+    """Device and inode of the `.git` entry, of the git folder that holds the objects, and of `objects/`, plus that
+    folder's resolved path (lstat only; None when unreadable). Emptying `.git` and copying another repository in,
+    or repointing a worktree's `gitdir:`, changes it."""
     try:
-        status = os.lstat(str(work_tree / ".git"))
-    except OSError:
+        repository = GitRepository.at(work_tree)
+        parts = [os.lstat(str(work_tree / ".git")), os.lstat(str(repository.common_dir)),
+                 os.lstat(str(repository.common_dir / "objects"))]
+    except (GitReadError, OSError):
         return None
-    return "%d:%d" % (status.st_dev, status.st_ino)
+    return "|".join(["%d:%d" % (status.st_dev, status.st_ino) for status in parts] + [str(repository.common_dir)])
 
 
 def load_registry(path: Path) -> Dict[str, RegistryEntry]:

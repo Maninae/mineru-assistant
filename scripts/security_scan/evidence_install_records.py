@@ -27,6 +27,7 @@ from typing import Dict, List, Optional, Tuple
 from security_scan.config import HOMEBREW_PREFIXES
 from security_scan.evidence_git_history import Deadline, changed_files
 from security_scan.evidence_git_objects import GitReadError, local_kind, read_regular_file
+from security_scan.intent_evidence_text import quoted_free_text
 
 SAFE_PACKAGE_NAME = re.compile(r"[A-Za-z0-9@._+-]{1,100}")
 MAX_RECEIPT_BYTES = 1024 * 1024
@@ -103,7 +104,7 @@ def homebrew_coverage(kind: str, name: str, window_start: float, window_end: flo
     for version, when, receipt in in_window[:3]:
         how = "as a dependency" if not receipt.get("installed_on_request") else "on request"
         result.lines.append("Homebrew receipt: %s %s installed %s at %s" % (
-            name, version or "(cask)", how, local_time_text(when)))
+            name, quoted_free_text(version, 40) if version else "(cask)", how, local_time_text(when)))
     if in_window:
         result.coverage = "full"
         result.change_time = max(when for _version, when, _receipt in in_window)
@@ -148,10 +149,11 @@ def keg_path_coverage(path: Path, window_start: float, window_end: float,
         result.change_time = when
         if window_start <= when <= window_end:
             result.coverage = "full"
-            result.lines.append("inside Homebrew keg %s %s, installed at %s" % (formula, version, local_time_text(when)))
+            result.lines.append("inside Homebrew keg %s %s, installed at %s" % (
+                formula, quoted_free_text(version, 40), local_time_text(when)))
         else:
             result.lines.append("inside Homebrew keg %s %s, installed at %s (outside the window)" % (
-                formula, version, local_time_text(when)))
+                formula, quoted_free_text(version, 40), local_time_text(when)))
             result.gaps.append("the keg's receipt is dated outside the window")
     if not result.lines:
         result.gaps.append("no receipt for the keg holding this file")
@@ -232,7 +234,7 @@ def sync_manifest_coverage(folder: Path, window_start: float, window_end: float,
         local_time_text(synced_at), len(changed)))
     for skill_name, count in sorted(by_skill.items(), key=lambda pair: -pair[1])[:5]:
         result.lines.append("%d file(s) under %s, a skill the manifest lists (updated upstream %s)" % (
-            count, skill_name, listed[skill_name] or "date not given"))
+            count, quoted_free_text(skill_name, 60), quoted_free_text(listed[skill_name], 12) or "date not given"))
     if unlisted:
         result.gaps.append("%d changed file(s) are under folders the manifest does not list" % unlisted)
     if changed_after:

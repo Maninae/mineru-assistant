@@ -37,12 +37,9 @@ def make_repository(path: Path) -> Path:
 
 def registry_for(*repositories: Path) -> Dict[str, Dict[str, str]]:
     """A repository registry in which these repositories (with their current `.git`) were recorded long ago."""
-    registry = {}  # type: Dict[str, Dict[str, str]]
-    for repository in repositories:
-        status = os.lstat(str(Path(repository) / ".git"))
-        registry[os.path.realpath(str(repository))] = {"first_seen": "2000-01-01",
-                                                       "git_id": "%d:%d" % (status.st_dev, status.st_ino)}
-    return registry
+    from security_scan.evidence_repository_registry import git_identity  # after sys.path is set above
+    return {os.path.realpath(str(repository)): {"first_seen": "2000-01-01", "git_id": git_identity(Path(repository))}
+            for repository in repositories}
 
 
 def commit_file(repository: Path, relative: str, content: str, message: str, when: int) -> str:

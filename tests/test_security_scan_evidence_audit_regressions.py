@@ -327,6 +327,6 @@ def test_a_hostile_repository_only_affects_its_own_finding(tmp_path, hostility):
     entries, _errors = build_findings_evidence(report, context_for(tmp_path, [developer], established=[good, evil]),
                                                {time.strftime("%Y-%m-%d", time.localtime(NOW - 86400)): NOW - 3600},
                                                time.strftime("%Y-%m-%d"))
-    verdicts = {entry["id"]: entry["verdict"] for entry in entries}
-    assert verdicts["c-bbbbbbbbbbbb"] == VERDICT_EXPLAINED
-    assert verdicts["a-aaaaaaaaaaaa"] == VERDICT_UNEXPLAINED
+    by_id = {entry["id"]: entry for entry in entries}
+    assert any(item["coverage"] == "full" for item in by_id["c-bbbbbbbbbbbb"]["evidence"])
+    assert by_id["a-aaaaaaaaaaaa"]["verdict"] == VERDICT_UNEXPLAINED

@@ -122,12 +122,20 @@ EVIDENCE_DIR="$WORKSPACE/cache/$JOB_NAME/evidence"
 EVIDENCE_FILE="$EVIDENCE_DIR/intent-evidence__date=$(_today).json"
 # Never follow a link here (`-L` is tested first): one could point onto a removable volume.
 evidence_fingerprint() {
-  [ ! -L "$EVIDENCE_DIR" ] && [ -d "$EVIDENCE_DIR" ] || { echo "absent evidence"; return 0; }
+  if [ -L "$EVIDENCE_DIR" ]; then
+    printf 'link evidence -> %s\n' "$(readlink "$EVIDENCE_DIR")"
+    return 0
+  fi
+  [ -d "$EVIDENCE_DIR" ] || { echo "absent evidence"; return 0; }
   /usr/bin/find "$EVIDENCE_DIR" -type f -print0 2>/dev/null | sort -z | xargs -0 /usr/bin/shasum -a 256 2>/dev/null \
     | sed "s#$WORKSPACE/##"
   /usr/bin/find "$EVIDENCE_DIR" -type l -print0 2>/dev/null | sort -z \
     | while IFS= read -r -d '' link_path; do printf 'link %s -> %s\n' "${link_path#"$WORKSPACE"/}" "$(readlink "$link_path")"; done
 }
+# A linked evidence folder would be written through and could hide a rewrite: set it aside (kept), start real.
+if [ -L "$EVIDENCE_DIR" ]; then
+  mv "$EVIDENCE_DIR" "$GUARD_DIR/evidence-folder-link-set-aside"
+fi
 for earlier_evidence in "$EVIDENCE_FILE" "${EVIDENCE_FILE%.json}.md"; do
   if [ -L "$earlier_evidence" ] || [ -e "$earlier_evidence" ]; then
     mv "$earlier_evidence" "$GUARD_DIR/previous-$(basename "$earlier_evidence")"

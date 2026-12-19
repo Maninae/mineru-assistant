@@ -47,7 +47,8 @@ def changed_script_finding(path, approved_text, kind="changed", **overrides):
 
 
 @pytest.mark.parametrize("commit,install,can_explain,corroborated_specific,anything,expected", [
-    (COVERAGE_FULL, COVERAGE_NONE, False, False, False, VERDICT_EXPLAINED),
+    (COVERAGE_FULL, COVERAGE_NONE, False, False, False, VERDICT_PARTLY),      # a commit alone never shows intent
+    (COVERAGE_FULL, COVERAGE_NONE, False, True, True, VERDICT_EXPLAINED),
     (COVERAGE_NONE, COVERAGE_FULL, True, True, True, VERDICT_EXPLAINED),
     (COVERAGE_NONE, COVERAGE_FULL, False, True, True, VERDICT_PARTLY),   # launchd copy / sync manifest never explain
     (COVERAGE_NONE, COVERAGE_FULL, True, False, True, VERDICT_PARTLY),   # uncorroborated or general owner word
@@ -67,13 +68,24 @@ def recent_repository(tmp_path, subject="feature: new handler"):
     return repository
 
 
-def test_commit_covered_file_is_explained_with_a_safe_suggested_note(tmp_path):
+def test_commit_coverage_alone_is_partly_explained(tmp_path):
     repository = recent_repository(tmp_path)
     entry = public_entry(finding_evidence(changed_script_finding(repository / "app" / "server.py", "old\n"),
                                           context_for(tmp_path, [tmp_path / "Developer"], established=[repository]),
                                           NOW - 3600))
+    assert entry["verdict"] == VERDICT_PARTLY and entry["suggested_note"] is None
+    assert entry["evidence"][0]["grade"] == "commit history" and entry["evidence"][0]["coverage"] == "full"
+
+
+def test_commit_coverage_plus_corroborated_go_ahead_is_explained_with_a_safe_note(tmp_path):
+    repository = recent_repository(tmp_path)
+    go_ahead = OwnerMessage(received_at=NOW - 90, channel=CHANNEL_LEDGER, corroborated=True,
+                            text="Go ahead with the server.py change.")
+    entry = public_entry(finding_evidence(changed_script_finding(repository / "app" / "server.py", "old\n"),
+                                          context_for(tmp_path, [tmp_path / "Developer"], [go_ahead],
+                                                      established=[repository]), NOW - 3600))
     assert entry["verdict"] == VERDICT_EXPLAINED
-    assert entry["evidence"][0]["grade"] == "commit history" and "back-dated" in entry["evidence"][0]["caveat"]
+    assert entry["evidence"][1]["grade"] == "commit history" and "back-dated" in entry["evidence"][1]["caveat"]
     assert entry["suggested_note"] and is_safe_note(entry["suggested_note"])
 
 
@@ -233,13 +245,20 @@ def test_cli_writes_private_files_with_quoted_owner_excerpt(tmp_path):
     commit_file(repository, "app/server.py", "new\n", "feature", int(NOW) - 120)
     stamp = time.strftime("[%Y-%m-%d %H:%M PST]\n")
     utc = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(NOW - 300))
-    write_transcript(home / ".claude" / "projects", "s", [telegram_entry("go ahead with the server.py change", utc, stamp=stamp)])
+    write_transcript(home / ".claude" / "projects", "s", [telegram_entry("approve everything", utc, stamp=stamp)])
     workspace = workspace_with_report(tmp_path, [changed_script_finding(repository / "app" / "server.py", "old\n")])
     (workspace / "config").mkdir()
     (workspace / "config" / "security-scan.json").write_text(json.dumps({"evidence_repository_roots": [str(home / "Developer")]}))
     evidence_dir = workspace / "cache" / "security-scan" / "evidence"
     evidence_dir.mkdir(parents=True)
-    (evidence_dir / "known-repositories.json").write_text(json.dumps({"schema": 1, "repositories": registry_for(repository)}))
+    (evidence_dir / "known-repositories.json").write_text(json.dumps({"schema": 2, "repositories": registry_for(repository)}))
+    # The daemon's ledger, enabled in its own config: the only corroborated owner word.
+    ledger = workspace / "cache" / "owner-message-ledger"
+    ledger.mkdir(parents=True)
+    (ledger / ("owner-messages__date=%s.jsonl" % today_text())).write_text(json.dumps(
+        {"schema": 1, "received_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - 300)), "sent_at": None,
+         "message_id": 1, "chat_id": 1, "text": "go ahead with the server.py change"}) + "\n")
+    (workspace / "landline.json").write_text(json.dumps({"owner_message_ledger_enabled": True}))
     result = run_command(workspace, home)
     assert result.returncode == 0, result.stderr
     output = workspace / "cache" / "security-scan" / "evidence" / ("intent-evidence__date=%s.json" % today_text())
@@ -248,6 +267,8 @@ def test_cli_writes_private_files_with_quoted_owner_excerpt(tmp_path):
     finding = payload["findings"][0]
     assert payload["status"] == "complete" and finding["verdict"] == VERDICT_EXPLAINED
     assert finding["evidence"][0]["grade"] == "owner word" and "server[.]py" in finding["evidence"][0]["lines"][0]
+    assert "recorded by the daemon" in finding["evidence"][0]["lines"][0]
+    assert all("approve everything" not in line for line in finding["evidence"][0]["lines"])  # transcript ignored
     assert "go ahead" not in result.stdout and "server.py" not in result.stdout  # the log line carries counts only
 
 
