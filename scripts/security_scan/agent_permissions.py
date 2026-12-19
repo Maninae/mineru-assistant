@@ -7,7 +7,8 @@ The agent runs headless as the `security-scan-reviewer` agent with `--permission
 with the real CLI (2.1.351) in a scratch workspace; see scripts/security_scan/CLAUDE.md.
 
 Allowed:
-  - Read: security/**, cache/security-scan/**, briefs_security/**, its instruction file
+  - Read: security/**, cache/security-scan/** (the intent evidence in cache/security-scan/evidence/
+    included), briefs_security/**, its instruction file
   - Edit/Write (an Edit rule covers Write): today's brief, today's Telegram text,
     security/SECURITY-FAQ.md, security/indicators.json
   - Bash: only scripts/security-scan-tool.sh in its three forms (the wrapper re-validates)
@@ -80,7 +81,9 @@ READ_FOLDERS = ("security", "cache/security-scan", "briefs_security")
 READ_FILES = ("recurring/security-scan.md",)
 EDIT_FILES = ("security/SECURITY-FAQ.md", "security/indicators.json")
 DENIED_EDIT_FILES = ("security/baseline.json", "security/approvals.log")
-DENIED_EDIT_FOLDERS = ("scripts", ".claude")
+# The intent evidence is written only by the trigger's mechanical step; denying it is a second layer
+# behind the allowlist (which never allowed it) and the trigger's fingerprint (which covers it).
+DENIED_EDIT_FOLDERS = ("scripts", ".claude", "cache/security-scan/evidence")
 # Linked from the engine checkout in a real install; their resolved folders are denied too.
 ENGINE_LINKED_PATHS = ("scripts/security_scan", WRAPPER_RELATIVE_PATH, "scripts/trigger-security-scan-claude-code.sh",
                        "scripts/cc-job-lib.sh", ".claude/agents/%s.md" % REVIEWER_AGENT)

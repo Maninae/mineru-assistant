@@ -12,6 +12,8 @@ Python 3.9 compatible (see config.py).
                                after the agent step: restore any trust file it broke; non-zero if so
   check-indicators [--only-new-since YYYY-MM-DD]
                                evaluate watch-list entries against the machine now
+  intent-evidence              trigger only: gather commit, owner-message, and install records for today's
+                               findings into cache/security-scan/evidence/ (read-only on the machine)
   approve --all|--id ID... --note "why"
                                fold pending findings into the baseline (the only writer of
                                approved entries); `--all` skips indicator matches
@@ -26,6 +28,7 @@ import json
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 from typing import List
 
@@ -52,6 +55,13 @@ from security_scan.research_step import (
 )
 from security_scan.baseline_integrity import append_approvals_log
 from security_scan.collector_runner import run_with_thread_deadline
+from security_scan.intent_evidence_report import (
+    STEP_DEADLINE_SECONDS,
+    build_payload,
+    summary_line,
+    unavailable_payload,
+    write_evidence,
+)
 from security_scan.investigation import FindingNotFound, inspect_finding, load_finding
 from security_scan.live_indicator_check import check_indicators_now, is_iso_date
 from security_scan.scan_pipeline import build_context, run_init, run_scan
@@ -281,6 +291,27 @@ def command_research_capture(paths: WorkspacePaths, raw: str, exit_code: int) ->
 
 
 NOTHING_TO_SEND_EXIT = 3
+# The evidence step's own work stops at STEP_DEADLINE_SECONDS; this outer limit abandons a stuck read.
+INTENT_EVIDENCE_OUTER_DEADLINE_SECONDS = STEP_DEADLINE_SECONDS + 15
+
+
+def error_class_of(error: str) -> str:
+    """The exception class name from run_with_thread_deadline's error text ("Timeout" when abandoned)."""
+    head = error.split(":", 1)[0].strip()
+    return head if head.isidentifier() else "Timeout"
+
+
+def command_intent_evidence(paths: WorkspacePaths) -> int:
+    """Write today's intent evidence (exit 1 when only an `unavailable` record could be written)."""
+    today = today_text()
+    payload, error, _seconds = run_with_thread_deadline(
+        lambda: build_payload(paths, today, Path.home(), time.time()), INTENT_EVIDENCE_OUTER_DEADLINE_SECONDS)
+    if error:
+        payload = unavailable_payload(today, error_class_of(error))
+    for retention_error in write_evidence(paths, payload):
+        logger.warning("%s", clean_untrusted(retention_error))
+    print(summary_line(payload))
+    return 1 if payload["status"] == "unavailable" else 0
 
 
 def todays_raw_report(paths: WorkspacePaths, today: str):
@@ -339,6 +370,7 @@ def build_parser() -> argparse.ArgumentParser:
     attention = commands.add_parser("attention-line",
                                     help="trigger only: the mechanical verdict on today's report (exit 3 = nothing to send)")
     attention.add_argument("--out", required=True)
+    commands.add_parser("intent-evidence", help="trigger only: records that might explain today's findings")
     check = commands.add_parser("check-indicators", help="evaluate the watch list against the machine now")
     check.add_argument("--only-new-since", default="", help="only entries added on or after YYYY-MM-DD")
     return parser
@@ -369,6 +401,8 @@ def main(argv: List[str]) -> int:
             return command_research_capture(paths, arguments.raw, arguments.exit_code)
         if arguments.command == "attention-line":
             return command_attention_line(paths, arguments.out)
+        if arguments.command == "intent-evidence":
+            return command_intent_evidence(paths)
         if arguments.command == "check-indicators":
             return command_check_indicators(paths, arguments.only_new_since)
         if arguments.command == "pending":

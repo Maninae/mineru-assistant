@@ -5,6 +5,10 @@
 # 1. Mechanical scan (scripts/security_scan, plain Python, read-only on the machine):
 #    snapshot + diff against the approved baseline -> cache/security-scan/raw/.
 #    Capped at SECURITY_SCAN_STEP_TIMEOUT_SECONDS; output goes to logs/security-scan/mechanical-<date>.log.
+# 1b. Intent evidence (security_scan intent-evidence, plain Python, read-only, no model): for each
+#    finding, the commits, owner messages, and install records that might account for it ->
+#    cache/security-scan/evidence/. Never blocks the scan: on any failure the file says
+#    "unavailable: <error class>" and the run carries on. The agent may read it, never write it.
 # 2. Guard setup: the trust files are copied to cache/security-scan/guard/run-<timestamp>/ with
 #    their sha256, and baseline.json + approvals.log are made read-only (0444).
 #    Then threat research: a separate search-only `claude` call (fixed prompt, no scan data, no file or
@@ -110,6 +114,34 @@ on_trigger_exit() {
 trap on_trigger_exit EXIT
 trap 'exit 143' TERM INT HUP
 
+# --- intent evidence: records that might explain each finding (plain code, read-only, bounded). A failure or
+# timeout never blocks or weakens the scan: the file then says "unavailable: <error class>" and the run goes on.
+# Today's earlier output is set aside (kept) first, so a failed re-run cannot leave the earlier run's evidence. ---
+EVIDENCE_TIMEOUT_SECONDS="${SECURITY_SCAN_EVIDENCE_TIMEOUT_SECONDS:-150}"
+EVIDENCE_DIR="$WORKSPACE/cache/$JOB_NAME/evidence"
+EVIDENCE_FILE="$EVIDENCE_DIR/intent-evidence__date=$(_today).json"
+for earlier_evidence in "$EVIDENCE_FILE" "${EVIDENCE_FILE%.json}.md"; do
+  if [ -e "$earlier_evidence" ] || [ -L "$earlier_evidence" ]; then
+    mv "$earlier_evidence" "$GUARD_DIR/previous-$(basename "$earlier_evidence")"
+  fi
+done
+evidence_rc=0
+run_with_timeout "$EVIDENCE_TIMEOUT_SECONDS" "$JOB_NAME-evidence" -- scan_python intent-evidence \
+  >>"$MECHANICAL_LOG" 2>&1 || evidence_rc=$?
+trap 'exit 143' TERM INT HUP
+if [ -L "$EVIDENCE_FILE" ]; then
+  mv "$EVIDENCE_FILE" "$GUARD_DIR/evidence-symlink-set-aside"
+fi
+if [ ! -s "$EVIDENCE_FILE" ]; then
+  evidence_error="Exit$evidence_rc"
+  [ "${RUN_WITH_TIMEOUT_FIRED:-0}" -ne 0 ] && evidence_error="Timeout"
+  mkdir -p "$EVIDENCE_DIR"
+  ( umask 077
+    printf '{"schema": 1, "date": "%s", "status": "unavailable", "error_class": "%s", "findings": []}\n' \
+      "$(_today)" "$evidence_error" > "$EVIDENCE_FILE" )
+fi
+echo "[$(_timestamp)] intent evidence exit code: $evidence_rc" >>"$MECHANICAL_LOG"
+
 # --- threat research: a separate search-only call (WebSearch, no WebFetch) BEFORE the review. Fixed prompt (only a date filled
 # in, no scan data), no settings sources, no file or shell tools, empty working folder. Its stdout
 # is sanitized into cache/security-scan/research/<date>.md; a failure writes a note, never blocks. ---
@@ -185,7 +217,7 @@ fingerprint_code_and_config() {
   for item in scripts/security_scan scripts/health_watchdog scripts/security-scan-tool.sh \
               scripts/trigger-security-scan-claude-code.sh scripts/cc-job-lib.sh recurring/security-scan.md \
               .claude/agents .claude/settings.json .claude/settings.local.json config/security-scan.json \
-              cache/security-scan/agent-home cache/security-scan/first-seen.json; do
+              cache/security-scan/agent-home cache/security-scan/first-seen.json cache/security-scan/evidence; do
     if [ -e "$WORKSPACE/$item" ]; then
       /usr/bin/find -L "$WORKSPACE/$item" -type f ! -name '*.pyc' ! -path '*/__pycache__/*' -print0 2>/dev/null \
         | sort -z | xargs -0 /usr/bin/shasum -a 256 2>/dev/null | sed "s#$WORKSPACE/##"
