@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from security_scan.removable_volumes import is_on_removable_volume
+from security_scan.removable_volumes import is_on_removable_volume, resolved_real_path
 
 SHA1_HEX = re.compile(r"[0-9a-f]{40}")
 SAFE_REF_NAME = re.compile(r"refs/[A-Za-z0-9._/-]{1,200}")
@@ -70,6 +70,36 @@ class TreeEntry:
     mode: str
     name: str
     sha: str
+
+
+KIND_VOLUME = "removable-volume"
+KIND_MISSING = "missing"
+
+
+def local_kind(path: Path) -> str:
+    """"dir", "file", "link", "other", "missing", or "removable-volume", from lstat only.
+
+    Every path the evidence step classifies goes through here: Path.is_dir/is_file/exists follow
+    symlinks, and a link onto a removable volume must never be stat'ed (a background job touching
+    one can raise a consent dialog nobody answers).
+    """
+    if is_on_removable_volume(path):
+        return KIND_VOLUME
+    try:
+        mode = os.lstat(str(path)).st_mode
+    except OSError:
+        return KIND_MISSING
+    if stat.S_ISLNK(mode):
+        return "link"
+    if stat.S_ISDIR(mode):
+        return "dir"
+    return "file" if stat.S_ISREG(mode) else "other"
+
+
+def resolved_local_path(path: Path) -> Optional[Path]:
+    """The fully resolved path, or None when it is (or may be) on a removable volume; never touches a volume."""
+    resolved = resolved_real_path(path)
+    return Path(resolved) if resolved is not None else None
 
 
 def read_regular_file(path: Path, max_bytes: int, offset: int = 0, length: Optional[int] = None) -> bytes:

@@ -10,7 +10,9 @@ Python 3.9 compatible (see config.py). Plain rules, read-only, nothing executed.
 - A skill-sync manifest (`manifest.json` with `lastUpdated` and a `skills` list, written by
   Claude Code's account skill sync into the synced folder itself): the skills it lists and when.
 Every one of these records is written into files any program running as this user can edit,
-and the sync manifest sits inside the very folder it describes.
+and the sync manifest sits inside the very folder it describes. Only a Homebrew receipt may ever
+help a finding reach `explained` (with a corroborated owner message naming the package); the
+launchd copy and the sync manifest are context only (`can_explain` False).
 """
 
 import hashlib
@@ -24,7 +26,7 @@ from typing import Dict, List, Optional, Tuple
 
 from security_scan.config import HOMEBREW_PREFIXES
 from security_scan.evidence_git_history import Deadline, changed_files
-from security_scan.evidence_git_objects import GitReadError, read_regular_file
+from security_scan.evidence_git_objects import GitReadError, local_kind, read_regular_file
 
 SAFE_PACKAGE_NAME = re.compile(r"[A-Za-z0-9@._+-]{1,100}")
 MAX_RECEIPT_BYTES = 1024 * 1024
@@ -40,6 +42,7 @@ class InstallRecordCoverage:
 
     coverage: str
     note_phrase: str
+    can_explain: bool = False
     lines: List[str] = field(default_factory=list)
     gaps: List[str] = field(default_factory=list)
     change_time: Optional[float] = None
@@ -73,8 +76,10 @@ def homebrew_receipts(kind: str, name: str) -> List[Tuple[str, Optional[int], di
     for prefix in (Path(text) for text in HOMEBREW_PREFIXES):
         if kind == "formula":
             package_dir = prefix / "Cellar" / name
-            if package_dir.is_dir() and not package_dir.is_symlink():
+            if local_kind(package_dir) == "dir":
                 for version_dir in sorted(package_dir.iterdir()):
+                    if local_kind(version_dir) != "dir":
+                        continue
                     receipt = read_json_file(version_dir / "INSTALL_RECEIPT.json", MAX_RECEIPT_BYTES)
                     if receipt is not None:
                         found.append((version_dir.name, receipt_time(receipt), receipt))
@@ -87,7 +92,7 @@ def homebrew_receipts(kind: str, name: str) -> List[Tuple[str, Optional[int], di
 
 def homebrew_coverage(kind: str, name: str, window_start: float, window_end: float) -> InstallRecordCoverage:
     """An added formula or cask is covered when a receipt for it is dated inside the window."""
-    result = InstallRecordCoverage(coverage="none", note_phrase="Homebrew receipt")
+    result = InstallRecordCoverage(coverage="none", note_phrase="Homebrew receipt", can_explain=True)
     receipts = homebrew_receipts(kind, name)
     in_window = [(version, when, receipt) for version, when, receipt in receipts
                  if when is not None and window_start <= when <= window_end]
@@ -124,7 +129,7 @@ def keg_path_coverage(path: Path, window_start: float, window_end: float) -> Opt
     if keg is None:
         return None
     formula, version = keg
-    result = InstallRecordCoverage(coverage="none", note_phrase="inside Homebrew keg %s with its receipt" % formula)
+    result = InstallRecordCoverage(coverage="none", note_phrase="inside a Homebrew keg with its receipt", can_explain=True)
     for receipt_version, when, _receipt in homebrew_receipts("formula", formula):
         if receipt_version != version or when is None:
             continue
@@ -144,7 +149,7 @@ def keg_path_coverage(path: Path, window_start: float, window_end: float) -> Opt
 def rendered_launchd_coverage(plist_path: Path, mineru_home: Path, window_start: float) -> Optional[InstallRecordCoverage]:
     """A LaunchAgents plist identical to the install's rendered copy (None when there is no such copy)."""
     rendered = mineru_home / "launchd" / plist_path.name
-    if plist_path.parent.name != "LaunchAgents" or not rendered.is_file() or rendered.is_symlink():
+    if plist_path.parent.name != "LaunchAgents" or local_kind(rendered) != "file":
         return None
     try:
         identical = (hashlib.sha256(read_regular_file(plist_path, MAX_PLIST_BYTES)).digest()
@@ -166,10 +171,11 @@ def rendered_launchd_coverage(plist_path: Path, mineru_home: Path, window_start:
 
 def find_sync_manifest(folder: Path) -> Optional[Path]:
     """`manifest.json` at the folder's top or one level down, when it has the skill-sync shape."""
+    if local_kind(folder) != "dir":
+        return None
     candidates = [folder / MANIFEST_NAME]
     try:
-        candidates += [child / MANIFEST_NAME for child in sorted(folder.iterdir())
-                       if child.is_dir() and not child.is_symlink()]
+        candidates += [child / MANIFEST_NAME for child in sorted(folder.iterdir()) if local_kind(child) == "dir"]
     except OSError:
         return None
     for candidate in candidates:
@@ -191,17 +197,21 @@ def sync_manifest_coverage(folder: Path, window_start: float, window_end: float,
         if isinstance(skill, dict) and isinstance(skill.get("name"), str):
             listed[skill["name"]] = str(skill.get("updatedAt", ""))[:10]
     synced_at = float(manifest["lastUpdated"]) / 1000.0
-    manifest_root = manifest_path.parent
-    inside, changed_after = changed_files(manifest_root, window_start, window_end, deadline)
+    prefix = "" if manifest_path.parent == folder else manifest_path.parent.name + "/"
+    # Changes anywhere in the target folder count, not only under the manifest's own folder.
+    inside, changed_after = changed_files(folder, window_start, window_end, deadline)
     changed = sorted(inside)
-    housekeeping = [relative for relative in changed if "/" not in relative]
     by_skill = {}  # type: Dict[str, int]
     unlisted = 0
     for relative in changed:
-        if relative in housekeeping:
+        if not relative.startswith(prefix):
+            unlisted += 1
             continue
-        top = relative.split("/", 1)[0]
-        if top in listed:
+        below = relative[len(prefix):]
+        if below == MANIFEST_NAME or ("/" not in below and below.startswith(".")):
+            continue
+        top = below.split("/", 1)[0] if "/" in below else None
+        if top is not None and top in listed:
             by_skill[top] = by_skill.get(top, 0) + 1
         else:
             unlisted += 1

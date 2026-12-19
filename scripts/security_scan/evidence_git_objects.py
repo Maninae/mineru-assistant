@@ -47,11 +47,13 @@ from security_scan.evidence_git_format import (  # noqa: F401 (re-exported for c
     apply_delta,
     git_blob_id,
     load_pack_index,
+    local_kind,
     parse_commit,
     parse_tree,
     read_regular_file,
+    resolved_local_path,
 )
-from security_scan.removable_volumes import is_on_removable_volume
+from security_scan.local_walk import walk_without_following
 
 
 class GitRepository:
@@ -71,23 +73,25 @@ class GitRepository:
     def at(cls, work_tree: Path) -> "GitRepository":
         """The repository whose `.git` (folder, or `gitdir:` file of a linked worktree) is in `work_tree`."""
         dot_git = work_tree / ".git"
-        if os.path.islink(str(dot_git)):
-            raise GitReadError(".git is a symlink")
-        if dot_git.is_dir():
-            git_dir = dot_git
-        else:
+        kind = local_kind(dot_git)
+        if kind == "dir":
+            git_dir = dot_git  # type: Optional[Path]
+        elif kind == "file":
             text = read_regular_file(dot_git, MAX_SMALL_FILE_BYTES).decode("utf-8", "replace").strip()
             if not text.startswith("gitdir: "):
                 raise GitReadError(".git file without a gitdir line")
-            git_dir = (work_tree / text[len("gitdir: "):].strip()).resolve()
-        common_dir = git_dir
+            git_dir = resolved_local_path(work_tree / text[len("gitdir: "):].strip())
+        else:
+            raise GitReadError(".git is a symlink, missing, or on a removable volume")
+        if git_dir is None:
+            raise GitReadError("gitdir resolves onto a removable volume")
+        common_dir = git_dir  # type: Optional[Path]
         commondir_file = git_dir / "commondir"
-        if commondir_file.exists():
+        if local_kind(commondir_file) == "file":
             relative = read_regular_file(commondir_file, MAX_SMALL_FILE_BYTES).decode("utf-8", "replace").strip()
-            common_dir = (git_dir / relative).resolve()
-        for folder in (git_dir, common_dir):
-            if is_on_removable_volume(folder) or not folder.is_dir():
-                raise GitReadError("git folder missing or on a removable volume")
+            common_dir = resolved_local_path(git_dir / relative)
+        if common_dir is None or local_kind(git_dir) != "dir" or local_kind(common_dir) != "dir":
+            raise GitReadError("git folder missing or on a removable volume")
         return cls(work_tree, git_dir, common_dir)
 
     # --- refs and reflog ---
@@ -100,7 +104,7 @@ class GitRepository:
             raise GitReadError("unexpected ref name")
         candidates = [self.git_dir / name] if name == "HEAD" else [self.common_dir / name]
         for path in candidates:
-            if path.is_file() and not path.is_symlink():
+            if local_kind(path) == "file":
                 text = read_regular_file(path, MAX_SMALL_FILE_BYTES).decode("utf-8", "replace").strip()
                 if text.startswith("ref: "):
                     return self.resolve_ref(text[5:].strip(), hops + 1)
@@ -110,7 +114,7 @@ class GitRepository:
     def packed_refs(self) -> Dict[str, str]:
         """`packed-refs` as {ref name: commit id} (peeled `^` lines skipped)."""
         path = self.common_dir / "packed-refs"
-        if not path.is_file():
+        if local_kind(path) != "file":
             return {}
         refs = {}  # type: Dict[str, str]
         for line in read_regular_file(path, MAX_PACKED_REFS_BYTES).decode("utf-8", "replace").splitlines():
@@ -123,14 +127,14 @@ class GitRepository:
         """Commit ids of `refs/remotes/*` (loose and packed), at most max_refs."""
         tips = [sha for name, sha in self.packed_refs().items() if name.startswith("refs/remotes/")]
         remotes = self.common_dir / "refs" / "remotes"
-        if remotes.is_dir() and not remotes.is_symlink():
-            for directory, _subdirectories, file_names in os.walk(str(remotes)):
+        if local_kind(remotes) == "dir":
+            for directory, _subdirectories, file_names, _links in walk_without_following(remotes):
                 for file_name in file_names:
                     if len(tips) >= max_refs:
                         return tips
-                    relative = os.path.relpath(os.path.join(directory, file_name), str(self.common_dir))
+                    relative = os.path.relpath(str(directory / file_name), str(self.common_dir)).replace(os.sep, "/")
                     try:
-                        resolved = self.resolve_ref(relative.replace(os.sep, "/"))
+                        resolved = self.resolve_ref(relative)
                     except GitReadError:
                         continue
                     if resolved:
@@ -140,9 +144,9 @@ class GitRepository:
     def reflog(self) -> List[ReflogEntry]:
         """HEAD's reflog (oldest first), from at most the last MAX_REFLOG_TAIL_BYTES of the file."""
         path = self.git_dir / "logs" / "HEAD"
-        if not path.is_file() or path.is_symlink():
+        if local_kind(path) != "file":
             return []
-        size = path.stat().st_size
+        size = os.lstat(str(path)).st_size
         start = max(0, size - MAX_REFLOG_TAIL_BYTES)
         data = read_regular_file(path, MAX_REFLOG_TAIL_BYTES, offset=start, length=size - start)
         lines = data.decode("utf-8", "replace").split("\n")
@@ -165,7 +169,7 @@ class GitRepository:
         if self.packs is None:
             self.packs = []
             pack_dir = self.common_dir / "objects" / "pack"
-            if pack_dir.is_dir() and not pack_dir.is_symlink():
+            if local_kind(pack_dir) == "dir":
                 for index_path in sorted(pack_dir.glob("*.idx"))[:MAX_PACKS]:
                     try:
                         self.packs.append(load_pack_index(index_path))
@@ -173,20 +177,27 @@ class GitRepository:
                         continue
         return self.packs
 
-    def read_object(self, sha: str) -> Tuple[str, bytes]:
-        """(type, content) of an object, verified against its SHA-1."""
+    def read_object(self, sha: str, depth: int = 0) -> Tuple[str, bytes]:
+        """(type, content) of an object, verified against its SHA-1.
+
+        `depth` counts delta bases already being resolved (OFS and REF deltas alike), so a long or
+        cyclic chain stops at MAX_DELTA_CHAIN. Any decoding failure surfaces as GitReadError.
+        """
         if not SHA1_HEX.fullmatch(sha):
             raise GitReadError("not an object id")
         if sha in self.cache:
             return self.cache[sha]
-        found = self.read_loose(sha)
-        if found is None:
-            sha_bytes = bytes.fromhex(sha)
-            for index in self.pack_indexes():
-                offset = index.offset_of(sha_bytes)
-                if offset is not None:
-                    found = self.read_packed(index.pack_path, offset, 0)
-                    break
+        try:
+            found = self.read_loose(sha)
+            if found is None:
+                sha_bytes = bytes.fromhex(sha)
+                for index in self.pack_indexes():
+                    offset = index.offset_of(sha_bytes)
+                    if offset is not None:
+                        found = self.read_packed(index.pack_path, offset, depth)
+                        break
+        except (zlib.error, struct.error, IndexError, ValueError, OverflowError, RecursionError) as decode_error:
+            raise GitReadError("undecodable object: %s" % type(decode_error).__name__)
         if found is None:
             raise GitReadError("object not found")
         kind, content = found
@@ -202,7 +213,7 @@ class GitRepository:
     def read_loose(self, sha: str) -> Optional[Tuple[str, bytes]]:
         """A loose object, or None when it is not stored loose."""
         path = self.common_dir / "objects" / sha[:2] / sha[2:]
-        if not path.is_file():
+        if local_kind(path) != "file":
             return None
         compressed = read_regular_file(path, MAX_LOOSE_COMPRESSED_BYTES)
         inflater = zlib.decompressobj()
@@ -242,7 +253,7 @@ class GitRepository:
                 distance = ((distance + 1) << 7) | (byte & 0x7F)
             base = self.read_packed(pack_path, offset - distance, depth + 1)
         elif kind_number == REF_DELTA:
-            base = self.read_object(head[position:position + 20].hex())
+            base = self.read_object(head[position:position + 20].hex(), depth + 1)
             position += 20
         elif kind_number not in PACK_TYPE_NAMES:
             raise GitReadError("unknown packed object type")

@@ -11,12 +11,13 @@ Python 3.9 compatible (see config.py). Plain rules, no model judgment.
   trees, equals today's digest at HEAD and the approved digest at the window start. Otherwise the
   changed files are counted: N changed by commits, K changed with no commit.
 - Commit and reflog times are written by whoever makes the commit, so a back-dated commit is
-  possible; the output says so next to the grade (intent_evidence.COMMIT_CAVEAT).
+  possible; the output says so next to the grade (intent_evidence.CAVEATS).
+- A repository created inside the window (its root commit, its first reflog line, or its `.git`
+  folder's creation time) never gives FULL coverage: anyone can `git init` around a planted file.
 """
 
 import hashlib
 import os
-import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,10 +31,11 @@ from security_scan.evidence_git_objects import (
     GitReadError,
     GitRepository,
     git_blob_id,
+    local_kind,
     read_regular_file,
+    resolved_local_path,
 )
 from security_scan.local_walk import walk_without_following
-from security_scan.removable_volumes import is_on_removable_volume
 
 MAX_WINDOW_COMMITS = 400
 MAX_ANCESTOR_COMMITS = 2000
@@ -72,6 +74,7 @@ class WindowHistory:
     head_moves: List[str]
     basis: str
     truncated: bool = False
+    repository_is_new: bool = False
 
 
 @dataclass
@@ -90,19 +93,33 @@ def find_repository(path: Path, allowed_roots: List[Path]) -> Optional[Tuple[Git
     The search walks up from the path and never leaves the allowed root it started in, so a `.git`
     planted next to a file outside the configured roots is never consulted.
     """
-    resolved = Path(os.path.realpath(str(path)))
+    resolved = resolved_local_path(path)
+    if resolved is None:
+        return None
     for root in allowed_roots:
-        root_resolved = Path(os.path.realpath(str(root)))
-        if resolved != root_resolved and root_resolved not in resolved.parents:
+        root_resolved = resolved_local_path(root)
+        if root_resolved is None or (resolved != root_resolved and root_resolved not in resolved.parents):
             continue
         for candidate in [resolved.parent] + list(resolved.parent.parents):
-            if is_on_removable_volume(candidate):
-                return None
-            if os.path.lexists(str(candidate / ".git")):
+            if local_kind(candidate / ".git") not in ("missing", "removable-volume"):
                 return GitRepository.at(candidate), str(resolved.relative_to(candidate))
             if candidate == root_resolved:
                 break
     return None
+
+
+def repository_created_in_window(repository: GitRepository, history_commits: List[Commit], reflog_first: Optional[object],
+                                 window_start: float) -> bool:
+    """True when the repository itself appeared inside the window (see module docstring)."""
+    if any(not commit.parents for commit in history_commits):
+        return True
+    if reflog_first is not None and reflog_first.old == ZERO_SHA and reflog_first.time >= window_start:
+        return True
+    try:
+        born = getattr(os.lstat(str(repository.common_dir)), "st_birthtime", None)
+    except OSError:
+        return False
+    return born is not None and born >= window_start
 
 
 def ancestors_of(repository: GitRepository, start: str, deadline: Deadline, limit: int) -> Set[str]:
@@ -166,7 +183,9 @@ def window_history(repository: GitRepository, window_start: float, deadline: Dea
         stack.extend(commit.parents)
     commits.sort(key=lambda commit: commit.committer_time, reverse=True)
     return WindowHistory(head=head, old_head=old_head, new_commits=commits, head_moves=head_moves, basis=basis,
-                         truncated=truncated)
+                         truncated=truncated,
+                         repository_is_new=repository_created_in_window(repository, commits, reflog[0] if reflog else None,
+                                                                        window_start))
 
 
 def entry_id(repository: GitRepository, commit_sha: Optional[str], relative_path: str) -> Optional[str]:
@@ -255,7 +274,9 @@ def file_coverage(repository: GitRepository, history: WindowHistory, relative_pa
         result.gaps.append("no commit in the window changed this file")
     if approved_sha256 is not None and not before_matches:
         result.gaps.append("the approved version was not found at the start of the window")
-    if matches_head and changing and before_matches:
+    if history.repository_is_new:
+        result.gaps.append("the repository itself was created inside the window")
+    if matches_head and changing and before_matches and not history.repository_is_new:
         result.coverage = COVERAGE_FULL
     elif changing:
         result.coverage = COVERAGE_PARTIAL
@@ -307,6 +328,8 @@ def scanner_digest_from_tree(repository: GitRepository, tree_sha: str, deadline:
 def disk_files(folder: Path, deadline: Deadline) -> Dict[str, Path]:
     """Regular files under a folder, keyed by relative path (symlinks and skipped names left out)."""
     files = {}  # type: Dict[str, Path]
+    if local_kind(folder) != "dir":
+        return files
     for directory, subdirectory_names, file_names, _links in walk_without_following(folder):
         deadline.check()
         subdirectory_names[:] = [name for name in subdirectory_names if name not in SKIPPED_TREE_NAMES]
@@ -384,7 +407,9 @@ def folder_coverage(repository: GitRepository, history: WindowHistory, relative_
         result.gaps.append("today's folder could not be matched exactly to a commit")
     if not exact_before:
         result.gaps.append("the approved folder could not be matched exactly to a commit")
-    if changing and exact_today and exact_before and not changed_after:
+    if history.repository_is_new:
+        result.gaps.append("the repository itself was created inside the window")
+    if changing and exact_today and exact_before and not changed_after and not history.repository_is_new:
         result.coverage = COVERAGE_FULL
     elif changing or by_commit:
         result.coverage = COVERAGE_PARTIAL
@@ -392,8 +417,5 @@ def folder_coverage(repository: GitRepository, history: WindowHistory, relative_
 
 
 def is_regular_file(path: Path) -> bool:
-    """lstat says regular file (symlinks are not followed)."""
-    try:
-        return stat.S_ISREG(os.lstat(str(path)).st_mode)
-    except OSError:
-        return False
+    """lstat says regular file (symlinks are not followed; never on a removable volume)."""
+    return local_kind(path) == "file"

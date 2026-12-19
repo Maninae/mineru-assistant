@@ -1,28 +1,31 @@
-"""Owner-word evidence: messages the owner sent, read from Claude Code's session transcripts.
+"""Owner-word evidence: messages the owner sent, from the daemon's own ledger or Claude Code's transcripts.
 
 Python 3.9 compatible (see config.py). Plain rules, no model judgment.
 
-Why transcripts: Claude Code writes each prompt it receives as a `type: user` line; the model
-cannot author such a line in-band (its own text is `assistant`, tool output carries
-`toolUseResult`). Only two shapes count, and every field must match exactly (fail closed):
-  - Telegram, relayed by the daemon: `entrypoint: sdk-cli`, `promptSource: sdk`, `turnOrigin: sdk`,
-    and the content STARTS with the daemon's stamp `[YYYY-MM-DD HH:MM TZ]` (or `[message 1] [...]`).
-    The daemon puts injected reports BEFORE the owner's text and does not escape report bodies,
-    so a body can hold a fake stamp. A report-prefixed turn counts only through its LAST
-    `</injected-report>` + blank line + stamp, and only when nothing after that stamp contains a
-    report tag: a stamp forged inside a body is always followed by the daemon's real closing tag.
-    Any other prefix (session history, a turn with no stamp) is skipped whole.
+Two sources, and only one is CORROBORATED:
+  - The owner-message ledger (`<workspace>/cache/owner-message-ledger/owner-messages__date=*.jsonl`),
+    written by the Telegram daemon itself at receipt, only for allowlisted chats, with the
+    Telegram message id. Off unless the daemon's `owner_message_ledger_enabled` is set. When the
+    folder exists, transcript Telegram turns are ignored and the ledger is the Telegram source.
+  - Claude Code session transcripts (`<projects>/<project>/<session>.jsonl`, never `subagents/`),
+    always UNCORROBORATED: an assistant session can produce a turn of the same shape (a restart
+    continuation, a headless `claude -p` run, keystrokes into a terminal session).
+Only corroborated owner word may ever help a finding reach `explained`.
+
+Transcript rules (every field must match exactly; fail closed). Always required: `type: user`,
+`isSidechain: false`, not meta, no tool result, `userType: external`, string content not starting
+with `<`. Then either:
+  - Telegram relayed by the daemon: `entrypoint: sdk-cli`, `promptSource: sdk`, `turnOrigin: sdk`, and
+    the content STARTS with the daemon's stamp `[YYYY-MM-DD HH:MM TZ]` (or `[message 1] [...]`). The
+    daemon puts injected reports BEFORE the owner's text and does not escape report bodies, so a body
+    can hold a fake stamp: a report-prefixed turn counts only through its LAST `</injected-report>` +
+    blank line + stamp, and only when nothing after that stamp contains a report tag. Session-history
+    prefixes and unstamped turns are skipped whole.
   - Typed in a terminal session: `entrypoint: cli`, `turnOrigin: human`, `promptSource: typed|queued`.
-Always required: not a sidechain (subagent prompts are written by the parent model), not meta,
-no tool result, `userType: external`, string content not starting with `<` (relayed voice,
-documents, command wrappers). Only top-level `<project>/<session>.jsonl` files are read, never
-`subagents/`.
 
-Forgeability (stated in the output): any program running as this user can append to these files
-or start a session with a stamped prompt. This is evidence, never proof.
-
-Messages that look like they hold a secret (redaction.redact_text would change them) are skipped
-whole, and only a short excerpt around the matched words is ever kept.
+Forgeability (stated in the output): any program running as this user can also append to the
+ledger. This is evidence, never proof. Messages that look like they hold a secret or a personal
+number are skipped whole, and only a short excerpt around the matched words is ever kept.
 """
 
 import json
@@ -34,8 +37,8 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from security_scan.evidence_git_history import Deadline
+from security_scan.evidence_git_objects import GitReadError, local_kind, read_regular_file
 from security_scan.intent_evidence_text import holds_secret
-from security_scan.removable_volumes import is_on_removable_volume
 
 TELEGRAM_STAMP = re.compile(r"\A(?:\[message 1\] )?\[\d{4}-\d{2}-\d{2} \d{2}:\d{2} [A-Z]{2,5}\]\n")
 REPORT_PREFIX_START = "[Reports delivered to "
@@ -47,8 +50,12 @@ MAX_TRANSCRIPT_FILES = 200
 MAX_TRANSCRIPT_TOTAL_BYTES = 400 * 1024 * 1024
 MAX_TRANSCRIPT_LINE_BYTES = 256 * 1024
 MAX_MESSAGE_CHARS = 4000
-CHANNEL_TELEGRAM = "Telegram (relayed by the assistant's daemon)"
-CHANNEL_TERMINAL = "typed in a terminal session"
+CHANNEL_TELEGRAM = "Telegram, per a Claude Code transcript (uncorroborated)"
+CHANNEL_TERMINAL = "typed in a terminal session, per a Claude Code transcript (uncorroborated)"
+CHANNEL_LEDGER = "Telegram, recorded by the daemon at receipt"
+LEDGER_NAME_PREFIX = "owner-messages__date="
+MAX_LEDGER_FILE_BYTES = 16 * 1024 * 1024
+MAX_LEDGER_FILES = 40
 INJECTED_MARKERS = ("<injected-report", "[Reports delivered to")
 
 
@@ -59,6 +66,7 @@ class OwnerMessage:
     received_at: float
     channel: str
     text: str
+    corroborated: bool = False
 
 
 def parse_utc_timestamp(text: object) -> Optional[float]:
@@ -116,17 +124,17 @@ def owner_text_from_entry(entry: dict) -> Optional[Tuple[str, str]]:
 
 def transcript_files(projects_dir: Path, since: float) -> List[Path]:
     """Top-level session files modified since `since`, newest first, bounded in count and bytes."""
-    if is_on_removable_volume(projects_dir) or not projects_dir.is_dir() or projects_dir.is_symlink():
+    if local_kind(projects_dir) != "dir":
         return []
     candidates = []  # type: List[Tuple[float, int, Path]]
     for project in projects_dir.iterdir():
-        if project.is_symlink() or not project.is_dir():
+        if local_kind(project) != "dir":
             continue
         for path in project.iterdir():
-            if path.suffix != ".jsonl" or path.is_symlink():
+            if path.suffix != ".jsonl" or local_kind(path) != "file":
                 continue
             try:
-                status = path.stat()
+                status = os.lstat(str(path))
             except OSError:
                 continue
             if status.st_mtime >= since:
@@ -142,11 +150,52 @@ def transcript_files(projects_dir: Path, since: float) -> List[Path]:
     return chosen
 
 
-def load_owner_messages(projects_dir: Path, since: float, until: float, deadline: Deadline) -> Tuple[List[OwnerMessage], List[str]]:
-    """Owner messages received in [since, until], deduplicated, oldest first; plus notes on what was skipped."""
+def load_ledger_messages(ledger_dir: Path, since: float, until: float, deadline: Deadline) -> List[OwnerMessage]:
+    """Corroborated owner messages from the daemon's ledger in [since, until] (malformed lines skipped)."""
+    messages = []  # type: List[OwnerMessage]
+    since_date = datetime.fromtimestamp(since - 24 * 3600).strftime("%Y-%m-%d")
+    names = sorted(name for name in os.listdir(str(ledger_dir))
+                   if name.startswith(LEDGER_NAME_PREFIX) and name.endswith(".jsonl")
+                   and name[len(LEDGER_NAME_PREFIX):][:10] >= since_date)[-MAX_LEDGER_FILES:]
+    for name in names:
+        deadline.check()
+        path = ledger_dir / name
+        if local_kind(path) != "file":
+            continue
+        try:
+            lines = read_regular_file(path, MAX_LEDGER_FILE_BYTES).decode("utf-8", "replace").splitlines()
+        except (GitReadError, OSError):
+            continue
+        for line in lines:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(record, dict) or not isinstance(record.get("text"), str):
+                continue
+            if not isinstance(record.get("message_id"), int) or not isinstance(record.get("chat_id"), int):
+                continue
+            received_at = parse_utc_timestamp(record.get("received_at"))
+            if received_at is None or not since <= received_at <= until:
+                continue
+            messages.append(OwnerMessage(received_at=received_at, channel=CHANNEL_LEDGER,
+                                         text=record["text"][:MAX_MESSAGE_CHARS], corroborated=True))
+    return messages
+
+
+def load_owner_messages(projects_dir: Path, since: float, until: float, deadline: Deadline,
+                        ledger_dir: Optional[Path] = None) -> Tuple[List[OwnerMessage], List[str]]:
+    """Owner messages received in [since, until], deduplicated, oldest first; plus notes on what was used.
+
+    With a ledger folder present, Telegram comes only from the ledger; transcripts still give terminal turns.
+    """
     messages = []  # type: List[OwnerMessage]
     seen = set()  # type: set
     notes = []  # type: List[str]
+    use_ledger = ledger_dir is not None and local_kind(ledger_dir) == "dir"
+    if use_ledger:
+        messages += load_ledger_messages(ledger_dir, since, until, deadline)
+        notes.append("%d message(s) from the daemon's owner-message ledger" % len(messages))
     files = transcript_files(projects_dir, since)
     for path in files:
         deadline.check()
@@ -172,13 +221,16 @@ def load_owner_messages(projects_dir: Path, since: float, until: float, deadline
                 received_at = parse_utc_timestamp(entry.get("timestamp"))
                 if owner is None or received_at is None or not since <= received_at <= until:
                     continue
+                if use_ledger and owner[0] == CHANNEL_TELEGRAM:
+                    continue
                 key = (int(received_at), owner[1])
                 if key in seen:
                     continue
                 seen.add(key)
                 messages.append(OwnerMessage(received_at=received_at, channel=owner[0], text=owner[1]))
     messages.sort(key=lambda message: message.received_at)
-    notes.append("%d owner message(s) found in %d session file(s)" % (len(messages), len(files)))
+    notes.append("%d owner message(s) in total, transcripts read: %d session file(s)%s" % (
+        len(messages), len(files), "" if use_ledger else "; no owner-message ledger, so none is corroborated"))
     return messages, notes
 
 

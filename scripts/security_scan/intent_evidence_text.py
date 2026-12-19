@@ -5,13 +5,15 @@ Python 3.9 compatible (see config.py). Pure.
 Commit subjects, branch names in reflog lines, owner messages, and manifest names can say
 anything, including words addressed to the reviewer. Each one is:
   - withheld entirely when the scan's redaction would change it (a token, a `key=value` secret,
-    a URL with a query): the line becomes WITHHELD_TEXT, nothing of it is kept;
+    a URL with a query), or when it holds a personal number (SSN shape, a run of 9+ digits) or
+    names a credential ("password", "PIN", "account number", ...): the line becomes WITHHELD_TEXT;
   - cleaned by untrusted_text (single line, no control or invisible characters, no backticks,
     capped with a hash suffix);
   - stripped of link syntax and defanged (`hxxps[:]//host[.]example`), as the Telegram text is;
   - stripped of a leading heading or quote marker.
-The suggested approve note is built only from the `approve` alphabet (letters, digits, spaces,
-`.`, `,`, `-`) and checked with untrusted_text.is_safe_note; anything else drops out.
+The suggested approve note is built from fixed words, short commit ids (hex), and a date only, never
+from a scanned name, then checked with untrusted_text.is_safe_note: once approved, the note shows up
+in later reports as the owner's own words.
 """
 
 import re
@@ -33,15 +35,23 @@ NOTE_UNSAFE = re.compile(r"[^A-Za-z0-9 .,-]+")
 # `name: value` where the value is one plain word, e.g. a commit subject "/secret: store a number".
 PLAIN_WORD_VALUE = re.compile(r"[A-Za-z][A-Za-z-]{0,24}")
 PASSWORD_NAME = re.compile(r"(?i)pass|pwd")
+# SSN shape, card groups, or 9+ digits joined only by "." or "-" (a date plus a time stays allowed).
+PERSONAL_NUMBER = re.compile(r"\b\d{3}-\d{2}-\d{4}\b|\b(?:\d{4}[ -]){3}\d{4}\b|(?:\d[.-]?){9,}")
+CREDENTIAL_WORDS = re.compile(
+    r"(?i)\b(pass(?:word|code|phrase)?|pin|ssn|social security|account (?:number|no)|routing|security code|cvv|"
+    r"one-time code|verification code|2fa code|recovery code|seed phrase|private key)\b")
 
 
 def holds_secret(text: str) -> bool:
     """True when the scan's redaction would change the text.
 
-    One relaxation for prose: a `name: value` pair whose value is a single plain word and whose
-    name is not password-like is ignored (redaction treats "secret: store" as a header). Tokens,
-    URLs with credentials or a query, bearer values, `KEY=value`, flags, and quoted pairs still count.
+    Also true for a personal number or a credential word (see module docstring). One relaxation for
+    prose: a `name: value` pair whose value is a single plain word and whose name is not
+    password-like is ignored (redaction treats "secret: store" as a header). Tokens, URLs with
+    credentials or a query, bearer values, `KEY=value`, flags, and quoted pairs still count.
     """
+    if PERSONAL_NUMBER.search(text) or CREDENTIAL_WORDS.search(text):
+        return True
     relaxed = HEADER_VALUE.sub(lambda match: "" if (PLAIN_WORD_VALUE.fullmatch(match.group(4))
                                                     and not PASSWORD_NAME.search(match.group(1))) else match.group(0), text)
     return redact_text(relaxed) != relaxed
@@ -85,19 +95,18 @@ def note_words(text: str) -> str:
     return " ".join(NOTE_UNSAFE.sub(" ", text).split())
 
 
-def suggested_note(name: str, note_parts: List[Tuple[str, str, List[str]]], owner_spoke: bool,
-                   change_time: float) -> Optional[str]:
-    """A ready-to-paste approve note from the evidence (safe alphabet only), or None."""
+def suggested_note(note_parts: List[Tuple[str, str, List[str]]], owner_spoke: bool, change_time: float) -> Optional[str]:
+    """A ready-to-paste approve note: fixed words, short commit ids, and a date (no scanned names), or None."""
     pieces = []  # type: List[str]
-    for kind, label, commits in note_parts:
+    for kind, phrase, commits in note_parts:
         if kind == "commit" and commits:
-            pieces.append("matches commits %s in %s" % (" ".join(commits), note_words(label)))
+            pieces.append("matches commits %s" % " ".join(commit for commit in commits if re.fullmatch(r"[0-9a-f]{7}", commit)))
         elif kind == "install":
-            pieces.append(note_words(label))
+            pieces.append(phrase)
     if owner_spoke:
         pieces.append("owner message before it")
     if not pieces:
         return None
-    note = "%s %s, %s" % (note_words(name), ", ".join(pieces), time.strftime("%b %d %Y", time.localtime(change_time)))
-    note = note_words(note)[:NOTE_MAX_CHARS].strip(" ,.-")
+    note = note_words("%s, %s" % (", ".join(pieces), time.strftime("%b %d %Y", time.localtime(change_time))))
+    note = note[:NOTE_MAX_CHARS].strip(" ,.-")
     return note if is_safe_note(note) else None
