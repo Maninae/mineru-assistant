@@ -149,11 +149,16 @@ evidence_rc=0
 run_with_timeout "$EVIDENCE_TIMEOUT_SECONDS" "$JOB_NAME-evidence" -- scan_python intent-evidence \
   >>"$MECHANICAL_LOG" 2>&1 || evidence_rc=$?
 trap 'exit 143' TERM INT HUP
+# A link that appeared during the step (folder or file) is set aside again: never written through, never hashed blind.
+if [ -L "$EVIDENCE_DIR" ]; then
+  mv "$EVIDENCE_DIR" "$GUARD_DIR/evidence-folder-link-set-aside-after-step"
+fi
 if [ -L "$EVIDENCE_FILE" ]; then
   mv "$EVIDENCE_FILE" "$GUARD_DIR/evidence-symlink-set-aside"
 fi
 # The fallback never writes through a linked cache/ or cache/security-scan/ (the step itself refuses those too).
-if [ ! -s "$EVIDENCE_FILE" ] && [ ! -L "$WORKSPACE/cache" ] && [ ! -L "$WORKSPACE/cache/$JOB_NAME" ]; then
+if [ ! -s "$EVIDENCE_FILE" ] && [ ! -L "$WORKSPACE/cache" ] && [ ! -L "$WORKSPACE/cache/$JOB_NAME" ] \
+   && [ ! -L "$EVIDENCE_DIR" ]; then
   evidence_error="Exit$evidence_rc"
   [ "${RUN_WITH_TIMEOUT_FIRED:-0}" -ne 0 ] && evidence_error="Timeout"
   mkdir -p "$EVIDENCE_DIR"

@@ -251,23 +251,31 @@ APPROVAL_WORDS = re.compile(
     r"(?i)\b(go ahead|go for it|(?:go )?(?:do|ship|merge|push|build|fix|install|upgrade|update|apply|activate|run) it|"
     r"approved?|i approve|activate|proceed|sounds good, do)\b")
 EXCERPT_CHARS = 160
-# A go-ahead is recognized by a POSITIVE template right next to the full name, never by the absence of
-# bad words: "go ahead and install evil.sh", "go ahead with evil.sh", "I approve the evil.sh change",
-# "evil.sh: approved". Anything else (looking at it, testing it, a condition) is not a go-ahead.
-GO_AHEAD_BEFORE_NAME = re.compile(
-    r"(?i)\b(install|add|set ?up|apply|ship|merge|update|upgrade|deploy|activate|enable|approve|go ahead with|"
-    r"proceed with)(?:\s+(?:the|this|that|new|updated))*\s+\Z")
+# A go-ahead is recognized by a POSITIVE template that STARTS its sentence, never by the absence of bad
+# words: optional lead-ins ("yes", "ok", "please", "lgtm", "I", "go ahead and"), then an approving verb right
+# before the full name ("install evil.sh", "I approve the evil.sh change", "go ahead with evil.sh"), or the name
+# first followed by approval ("evil.sh: approved").
+LEAD_INS = (r"(?:(?:yes|yeah|yep|ok|okay|sure|please|great|thanks|lgtm|alright|cool|i|go ahead and|go ahead)"
+            r"[\s,.!:-]*)*")
+APPROVING_VERB = (r"(?:install|add|set ?up|apply|ship|merge|update|upgrade|deploy|activate|enable|approve|"
+                  r"go ahead with|proceed with)")
+GO_AHEAD_BEFORE_NAME = re.compile(r"(?i)\A[\s\W]*" + LEAD_INS + APPROVING_VERB + r"(?:\s+(?:the|this|that|new|updated))*\s+\Z")
+NAME_FIRST_LEAD = re.compile(r"(?i)\A[\s\W]*" + LEAD_INS + r"\Z")
 GO_AHEAD_AFTER_NAME = re.compile(r"(?i)\A\s*(?::|is|are)?\s*(approved|good to go|ok to (?:install|ship|merge))\b")
-# Anywhere in the sentence, any of these disqualifies it (conservative on purpose: a missed go-ahead only
-# leaves a finding "partly explained").
+# Anywhere in the MESSAGE, any of these disqualifies it (conservative on purpose: a missed go-ahead only
+# leaves a finding "partly explained"): questions, conditions, someone else's words, negations, retractions,
+# plans for later, removal or inspection.
 NOT_A_GO_AHEAD = re.compile(
-    r"(?i)\b(not|never|nah|nope|without|except|excluding|but|besides|aside from|other than|instead|if|unless|once|"
-    r"only|until|after|provided|assuming|when|whether|should|could|would|can|shall|might|maybe|wondering|"
-    r"says|said|wants|asked|told|suggests|recommends|bad idea|malware|kidding|joking|roll ?back|ok(?:ay)? to)\b"
+    r"(?i)\b(not|never|nah|nope|nvm|never ?mind|actually|without|except|excluding|but|besides|aside from|other than|"
+    r"instead|if|unless|once|only|until|after|provided|assuming|when|whether|should|could|would|can|shall|might|"
+    r"maybe|wondering|who|what|how|why|where|which|is it|did|do we|do i|do you|does|are we|legit|safe|"
+    r"says|said|wants|asked|told|per|from|reddit|email|mail|pasted|forwarded|according|"
+    r"remind|todo|to-do|plan|later|tomorrow|tonight|someday|will|i'll|gonna|going to|refuse|dangerous|bad idea|"
+    r"malware|kidding|joking|roll ?back|ok(?:ay)? to)\b"
     r"|\bno\b(?!\s+(?:worries|rush|problem))|\w+n't\b"
     r"|\b(stop|cancel|hold|wait|undo|revert|delet|remov|uninstall|block|disabl|kill|check|investigat|inspect|"
     r"verif|ask|quarantin|purg|wip|trash|move|renam|unload|paus|skip|ignor|drop|eras|nuke|turn off|shut ?down|"
-    r"sandbox|review|audit|look|examin|debug|test|diagnos|troubleshoot)\w*")
+    r"sandbox|review|audit|look|examin|debug|test|diagnos|troubleshoot|suggest|recommend)\w*")
 QUESTION_MARKS = re.compile("[?\uff1f\u061f\u203d\u2753\u2754\u2049\U0001F914]")
 # Text outside Latin letters and common punctuation (another script, emoji) is not judged: not a go-ahead.
 OUTSIDE_PLAIN_TEXT = re.compile("[^\u0000-\u024f\u2010-\u2027]")
@@ -287,8 +295,10 @@ def sentence_bounds(text: str, position: int) -> Tuple[int, int]:
 
 
 def sentence_is_disqualified(sentence: str) -> bool:
-    """A question, a condition, someone else's words, a negation, a removal or inspection, or unjudged script."""
-    return bool(QUESTION_MARKS.search(sentence) or NOT_A_GO_AHEAD.search(sentence) or OUTSIDE_PLAIN_TEXT.search(sentence))
+    """A question, a condition, someone else's words, a negation, a plan, a removal or inspection, or unjudged script."""
+    normalized = sentence.translate(APOSTROPHES)
+    return bool(QUESTION_MARKS.search(normalized) or NOT_A_GO_AHEAD.search(normalized)
+                or OUTSIDE_PLAIN_TEXT.search(normalized))
 
 
 def name_sentences(text: str, pattern: "re.Pattern") -> List[Tuple[str, int, int]]:
@@ -302,11 +312,13 @@ def name_sentences(text: str, pattern: "re.Pattern") -> List[Tuple[str, int, int
 
 
 def is_go_ahead_for(text: str, pattern: "re.Pattern") -> bool:
-    """True when some sentence gives a plain go-ahead for the name and no sentence naming it is disqualified."""
+    """True when a sentence opens with a plain go-ahead for the name and nothing in the message disqualifies it."""
     places = name_sentences(text, pattern)
-    if not places or any(sentence_is_disqualified(sentence) for sentence, _start, _end in places):
+    # The whole message is judged: a retraction or a pasted question in another sentence disqualifies it too.
+    if not places or sentence_is_disqualified(text):
         return False
-    return any(GO_AHEAD_BEFORE_NAME.search(sentence[:start]) or GO_AHEAD_AFTER_NAME.match(sentence[end:])
+    return any(GO_AHEAD_BEFORE_NAME.match(sentence[:start])
+               or (NAME_FIRST_LEAD.match(sentence[:start]) and GO_AHEAD_AFTER_NAME.match(sentence[end:]))
                for sentence, start, end in places)
 
 
