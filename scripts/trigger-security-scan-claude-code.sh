@@ -274,10 +274,13 @@ EVIDENCE_AT_REVIEW="$(evidence_fingerprint)"
 if [ "$EVIDENCE_AT_REVIEW" != "$EVIDENCE_FINGERPRINT_AFTER_STEP" ]; then
   diff <(echo "$EVIDENCE_FINGERPRINT_AFTER_STEP") <(echo "$EVIDENCE_AT_REVIEW") > "$GUARD_DIR/evidence-changed-before-review.txt" 2>&1
   # The whole folder goes aside (kept, never deleted): files planted beside today's must not reach the reviewer.
-  if [ -L "$EVIDENCE_DIR" ] || [ -e "$EVIDENCE_DIR" ]; then
-    mv "$EVIDENCE_DIR" "$GUARD_DIR/evidence-set-aside"
+  # Nothing is moved or written through a linked cache/ or cache/security-scan/ (the reviewer then finds no evidence).
+  if [ ! -L "$WORKSPACE/cache" ] && [ ! -L "$WORKSPACE/cache/$JOB_NAME" ]; then
+    if [ -L "$EVIDENCE_DIR" ] || [ -e "$EVIDENCE_DIR" ]; then
+      mv "$EVIDENCE_DIR" "$GUARD_DIR/evidence-set-aside"
+    fi
   fi
-  ( umask 077
+  [ ! -L "$WORKSPACE/cache" ] && [ ! -L "$WORKSPACE/cache/$JOB_NAME" ] && ( umask 077
     mkdir -p "$EVIDENCE_DIR"
     printf '{"schema": 1, "date": "%s", "status": "unavailable", "error_class": "TamperedBeforeReview", "findings": []}\n' \
       "$(_today)" > "$EVIDENCE_FILE"

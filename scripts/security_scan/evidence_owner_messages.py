@@ -262,6 +262,18 @@ APPROVING_VERB = (r"(?:install|add|set ?up|apply|ship|merge|update|upgrade|deplo
 GO_AHEAD_BEFORE_NAME = re.compile(r"(?i)\A[\s\W]*" + LEAD_INS + APPROVING_VERB + r"(?:\s+(?:the|this|that|new|updated))*\s+\Z")
 NAME_FIRST_LEAD = re.compile(r"(?i)\A[\s\W]*" + LEAD_INS + r"\Z")
 GO_AHEAD_AFTER_NAME = re.compile(r"(?i)\A\s*(?::|is|are)?\s*(approved|good to go|ok to (?:install|ship|merge))\b")
+# After the name (or after "NAME: approved") only a short, fixed tail may follow: "add evil.sh to the watch
+# list", "install evil.sh in a VM first", or "approved by Apple" are not go-aheads.
+ALLOWED_TAIL = re.compile(
+    r"(?i)\A(?:\s+(?:change|changes|update|fix|formula|cask|skill|script|package|now|please|thanks|thank you|asap))*"
+    r"\s*,?\s*(?:no (?:worries|rush|problem))?[\s,.!]*\Z")
+# Pasted or quoted text: a line ending in ":" ("Got this text:") or a line opening with a quote marker.
+PASTED_TEXT = re.compile("(?m):[ \\t]*$|^[ \\t]*[>\"\u201c\u201d'\u2018]")
+# Within WITHDRAWAL_WINDOW_SECONDS after a go-ahead, a message with any of these withdraws it, named or not.
+WITHDRAWAL_WORDS = re.compile(
+    r"(?i)\b(actually|cancel|scrap|scratch|nvm|never ?mind|forget|abort|stop|hold|wait|undo|revert|reject|deny|nope|nah|"
+    r"leave .{0,20}alone|sketchy|don't|do not)\b|\bno\b(?!\s+(?:worries|rush|problem))")
+WITHDRAWAL_WINDOW_SECONDS = 2 * 3600
 # Anywhere in the MESSAGE, any of these disqualifies it (conservative on purpose: a missed go-ahead only
 # leaves a finding "partly explained"): questions, conditions, someone else's words, negations, retractions,
 # plans for later, removal or inspection.
@@ -269,7 +281,8 @@ NOT_A_GO_AHEAD = re.compile(
     r"(?i)\b(not|never|nah|nope|nvm|never ?mind|actually|without|except|excluding|but|besides|aside from|other than|"
     r"instead|if|unless|once|only|until|after|provided|assuming|when|whether|should|could|would|can|shall|might|"
     r"maybe|wondering|who|what|how|why|where|which|is it|did|do we|do i|do you|does|are we|legit|safe|"
-    r"says|said|wants|asked|told|per|from|reddit|email|mail|pasted|forwarded|according|"
+    r"says|said|wants|asked|told|per|from|reddit|email|mail|pasted|forwarded|according|wrote|sent|texted|posted|"
+    r"message|text|readme|instructions|watch ?list|indicator|known-bad|deny|suspicious|honeypot|sketch|phish|"
     r"remind|todo|to-do|plan|later|tomorrow|tonight|someday|will|i'll|gonna|going to|refuse|dangerous|bad idea|"
     r"malware|kidding|joking|roll ?back|ok(?:ay)? to)\b"
     r"|\bno\b(?!\s+(?:worries|rush|problem))|\w+n't\b"
@@ -298,7 +311,7 @@ def sentence_is_disqualified(sentence: str) -> bool:
     """A question, a condition, someone else's words, a negation, a plan, a removal or inspection, or unjudged script."""
     normalized = sentence.translate(APOSTROPHES)
     return bool(QUESTION_MARKS.search(normalized) or NOT_A_GO_AHEAD.search(normalized)
-                or OUTSIDE_PLAIN_TEXT.search(normalized))
+                or WITHDRAWAL_WORDS.search(normalized) or OUTSIDE_PLAIN_TEXT.search(normalized))
 
 
 def name_sentences(text: str, pattern: "re.Pattern") -> List[Tuple[str, int, int]]:
@@ -315,16 +328,16 @@ def is_go_ahead_for(text: str, pattern: "re.Pattern") -> bool:
     """True when a sentence opens with a plain go-ahead for the name and nothing in the message disqualifies it."""
     places = name_sentences(text, pattern)
     # The whole message is judged: a retraction or a pasted question in another sentence disqualifies it too.
-    if not places or sentence_is_disqualified(text):
+    if not places or sentence_is_disqualified(text) or PASTED_TEXT.search(text):
         return False
-    return any(GO_AHEAD_BEFORE_NAME.match(sentence[:start])
-               or (NAME_FIRST_LEAD.match(sentence[:start]) and GO_AHEAD_AFTER_NAME.match(sentence[end:]))
-               for sentence, start, end in places)
-
-
-def retracts(text: str, pattern: "re.Pattern") -> bool:
-    """True when the message names the thing in a disqualified sentence (a later "cancel evil.sh" undoes a go-ahead)."""
-    return any(sentence_is_disqualified(sentence) for sentence, _start, _end in name_sentences(text, pattern))
+    for sentence, start, end in places:
+        tail = sentence[end:]
+        if GO_AHEAD_BEFORE_NAME.match(sentence[:start]) and ALLOWED_TAIL.match(tail):
+            return True
+        approval = GO_AHEAD_AFTER_NAME.match(tail) if NAME_FIRST_LEAD.match(sentence[:start]) else None
+        if approval and ALLOWED_TAIL.match(tail[approval.end():]):
+            return True
+    return False
 
 
 def excerpt_around(text: str, start: int, end: int) -> str:
@@ -380,12 +393,19 @@ def owner_word_for(messages: List[OwnerMessage], terms: List[str], change_time: 
                                       excerpt=excerpt_around(message.text, chosen.start(), chosen.end()),
                                       approves=found is not None and any(
                                           is_go_ahead_for(message.text, pattern) for pattern in patterns)))
-    # A later message naming the thing in a disqualified sentence ("wait, cancel evil.sh") withdraws earlier go-aheads.
-    retracted_at = max([message.received_at for message in messages
-                        if message.received_at <= change_time + skew_seconds
-                        and any(retracts(message.text, pattern) for pattern in patterns)] or [float("-inf")])
+    # A later message withdraws a go-ahead when it names the thing without approving it, or, within
+    # WITHDRAWAL_WINDOW_SECONDS, holds a withdrawal word even without the name ("wait, cancel that").
     for match in matches:
-        if match.approves and match.message.received_at <= retracted_at:
-            match.approves = False
+        if not match.approves:
+            continue
+        for later in messages:
+            if not match.message.received_at < later.received_at <= change_time + skew_seconds:
+                continue
+            names_it = any(pattern.search(later.text) for pattern in patterns)
+            if (names_it and not any(is_go_ahead_for(later.text, pattern) for pattern in patterns)) or (
+                    later.received_at - match.message.received_at <= WITHDRAWAL_WINDOW_SECONDS
+                    and WITHDRAWAL_WORDS.search(later.text.translate(APOSTROPHES))):
+                match.approves = False
+                break
     matches.sort(key=lambda match: (not match.specific, change_time - match.message.received_at))
     return matches[:2], skipped
