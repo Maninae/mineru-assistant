@@ -2,7 +2,7 @@
 
 **When:** Daily 1:30 AM PT
 
-Nightly job to keep every structured memory file's YAML frontmatter accurate — both its `description:` and its `tags:`. Good frontmatter is what makes files discoverable: `description:` powers the annotated memory tree, and `tags:` power `msearch`'s tag search, which now indexes the **entire** `memory/` tree (not just daily logs). A file with no or weak tags is nearly invisible to tag search.
+Nightly job to keep every structured memory file's YAML frontmatter accurate — both its `description:` and its `tags:`. Good frontmatter is what makes files discoverable: `description:` powers the annotated memory tree, and `tags:` give `grep` a consistent topic vocabulary to match on. A file with no or weak tags is easy to miss when searching by topic.
 
 ## Scope
 
@@ -21,9 +21,17 @@ List all in-scope `.md` files under `memory/`. `memory/` is a symlink into the p
 
 **Before assigning any tags, load the existing tag vocabulary** so new tags stay consistent — reuse existing tags instead of inventing near-synonyms:
 ```bash
-{{MINERU_HOME}}/bin/msearch tags --count --pretty
+# Every frontmatter tag (inline `[a, b]` or block `- a` lists) with its file count, most used first
+find -L {{MEMORY_ROOT}} -name '*.md' -not -path '*/daily/*' -not -path '*/monthly/*' -exec awk '
+  FNR == 1 { infm = ($0 == "---"); inlist = 0; next }
+  !infm || $0 == "---" { nextfile }
+  /^tags:[ \t]*\[/ { s = $0; sub(/^tags:[ \t]*\[/, "", s); sub(/\].*$/, "", s); n = split(s, a, ","); for (i = 1; i <= n; i++) print a[i]; next }
+  /^tags:[ \t]*$/ { inlist = 1; next }
+  inlist && /^[ \t]*- / { s = $0; sub(/^[ \t]*- /, "", s); print s; next }
+  { inlist = 0 }
+' {} + | tr -d "\"'" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | grep -v '^$' | sort | uniq -c | sort -rn
 ```
-Prefer an existing tag (`partner`, `pet`, `faith`, `home-city`) over a new synonym (`spouse`, `the-animal`, `christianity`, `hometown`). Consistency is the whole point of tag search — divergent synonyms fragment it.
+Prefer an existing tag (`partner`, `pet`, `faith`, `home-city`) over a new synonym (`spouse`, `the-animal`, `christianity`, `hometown`). Consistency is the whole point of tags — divergent synonyms fragment a topic search.
 
 ### Step 2: Check each file — description
 
@@ -54,8 +62,6 @@ After processing all files:
 ```bash
 bash {{MINERU_HOME}}/scripts/generate-memory-tree.sh {{MINERU_HOME}}
 ```
-(Tags feed `msearch`'s own index, which refreshes on its next run — no manual rebuild needed here.)
-
 ### Step 5: Report
 
 Brief bullet summary:

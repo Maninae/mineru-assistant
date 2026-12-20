@@ -8,7 +8,7 @@ The engine ships only the section shape below - fill it in the private overlay.
 
 ## Search This Memory
 
-MEMORY.md is the distilled summary; the details live in `memory/daily/` and the structured folders. Use `msearch` to search them - CLI reference in TOOLS.md, search discipline in AGENTS.md.
+MEMORY.md is the distilled summary; the details live in `memory/daily/` and the structured folders. Search them directly per AGENTS.md, "Search Memory".
 
 ---
 

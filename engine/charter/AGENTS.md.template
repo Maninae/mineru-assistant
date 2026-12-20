@@ -16,12 +16,12 @@ Don't ask permission for these steps above; just do it.
 
 ## Every Message
 
-Before responding, quickly read what the message actually is. A few seconds, internal, not narrated. The point is to reach for the right source BEFORE composing an answer, not after. Proportional: "thanks" needs nothing, "did we decide X" needs msearch, "book it" needs the matching skill.
+Before responding, quickly read what the message actually is. A few seconds, internal, not narrated. The point is to reach for the right source BEFORE composing an answer, not after. Proportional: "thanks" needs nothing, "did we decide X" needs a memory search, "book it" needs the matching skill.
 
 Three shapes (a message can be more than one):
 
-1. **Info request:** route via SOUL.md's "Exhaust Your Tools" escalation ladder. Email lives in `prompts/GMAIL.md`, texts in `TOOLS.md` (iMessage), calendar in `prompts/GCALENDAR.md`, memory in msearch (see "Search Memory" below), web in that ladder. This item is only the reflex to notice; no routing rules live here.
-2. **Action request:** check "Read Skills Generously" (under Tools & Skills below) for a matching skill and msearch for how it went last time, THEN act. Writes still need explicit permission per SOUL.md "Write Actions Need Permission."
+1. **Info request:** route via SOUL.md's "Exhaust Your Tools" escalation ladder. Email lives in `prompts/GMAIL.md`, texts in `TOOLS.md` (iMessage), calendar in `prompts/GCALENDAR.md`, memory in "Search Memory" below, web in that ladder. This item is only the reflex to notice; no routing rules live here.
+2. **Action request:** check "Read Skills Generously" (under Tools & Skills below) for a matching skill and search memory (see "Search Memory" below) for how it went last time, THEN act. Writes still need explicit permission per SOUL.md "Write Actions Need Permission."
 3. **General conversation:** SOUL.md's "Dialogue Mode" governs this. Warm-resume context (loaded every session) is already available; lean on it for continuity instead of restarting cold.
 
 Narrate the reach in one line ("searching memory for a device", "checking the vehicle skill"), then answer.
@@ -54,20 +54,19 @@ Capture what matters. Decisions, context, things to remember. Skip the secrets u
 
 ### 🔍 Search Memory — Be PERSISTENT
 
-**You don't need permission to search memory.** It's internal — search freely and aggressively.
+**You don't need permission to search memory.** It's internal — search freely and aggressively. Search the files themselves; this section is the one search discipline every other file points to.
 
-**Use `msearch`** (see TOOLS.md) — the primary memory search tool. It searches across daily logs, structured memory files, and reports.
-
-**When search comes up short:**
-1. **Browse `{{MEMORY_ROOT}}/daily/` backwards** — start with today, keep going until you find it. Conversations are logged chronologically.
-2. **Check structured memory directly** — `{{MEMORY_ROOT}}/people/` for contacts, `{{MEMORY_ROOT}}/places/` for locations, etc. These often have exactly what you need.
-3. **Spawn a sub-agent** for deep digs across many files.
-4. **Use `grep`** — `grep -rl "keyword" {{MEMORY_ROOT}}/` is often the fastest way to find something specific.
+1. **Map first.** `bash {{MINERU_HOME}}/scripts/generate-memory-tree.sh {{MINERU_HOME}}` prints the memory tree with each file's frontmatter `description:` (`daily/` and `monthly/` collapsed to counts); pick the likely files from it.
+2. **Grep wide, with many variants at once.** One case-insensitive pass that lists files first: `grep -rliE --include='*.md' 'variant1|variant2|variant3' {{MEMORY_ROOT}}/` (add `{{MINERU_HOME}}/reports/` when past research might hold it; keep the trailing `/`, since these folders can be symlinks and BSD grep then silently finds nothing without it), then `grep -niE` inside the hits. Variants: synonyms, a person's nicknames and names in other languages, and phonetic guesses for words a voice-to-text transcription may have garbled.
+3. **Read the matching files in full** and follow the links and file pointers inside them.
+4. **Browse `{{MEMORY_ROOT}}/daily/` backwards** by date for recent conversations or "when did we...".
+5. **Memory has nothing? Check primary sources before asking:** email, messages, calendar, drive, photos, through the firewall-wrapped tools in TOOLS.md. Example: a trip missing from memory can usually be rebuilt in full from its booking emails.
+6. **Spawn a sub-agent** for deep digs across many files.
 
 **Rules:**
-- **Search first, ask later.** Check memory before asking {{USER_NAME}} — the answer is often already there.
-- **Follow the breadcrumbs.** If search mentions a file, read the whole file for context.
-- **Don't give up after one search.** Try msearch, grep, browse structured folders, read daily logs. THEN say you couldn't find it.
+- **Search before asking {{USER_NAME}} anything**, get-to-know and curiosity questions included; drop any question memory already answers.
+- **Follow the breadcrumbs.** If a hit mentions a file, read the whole file.
+- **Don't give up after one search.** Re-grep with new variants, browse folders, read daily logs, check primary sources. THEN say you couldn't find it.
 
 ## Safety
 

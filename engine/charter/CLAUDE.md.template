@@ -24,7 +24,7 @@ Concretely: in conversation with {{USER_NAME}}, a warm reaction or aside **is in
 
 ## Accumulated Base Memory
 
-The file `MEMORY.md` is first-level, initial memories of previous learnings, interactions, and important takeaways. Use `msearch` to search deeper memories — CLI reference in TOOLS.md, search discipline in AGENTS.md.
+The file `MEMORY.md` is first-level, initial memories of previous learnings, interactions, and important takeaways. Deeper memories live in the memory files; search them directly per AGENTS.md, "Search Memory".
 
 @MEMORY.md
 

@@ -26,10 +26,10 @@ the distillation RULES have exactly one source of truth.
 bash {{MINERU_HOME}}/scripts/generate-memory-tree.sh {{MINERU_HOME}}
 ```
 
-That prints the annotated memory tree: one line per file with its `description:`. Read it in full. While consolidating, when a session names a person, place, or project, open that file from the tree or search for it:
+That prints the annotated memory tree: one line per file with its `description:`. Read it in full. While consolidating, when a session names a person, place, or project, open that file from the tree or grep for it, several spellings and nicknames in one pass (full discipline: AGENTS.md, "Search Memory"):
 
 ```bash
-{{MINERU_HOME}}/bin/msearch keyword "<name or topic>" --pretty
+grep -rliE --include='*.md' '<name>|<nickname>|<other spelling>' {{MEMORY_ROOT}}/
 ```
 
 Do not run `concat-memory.py` here: the full dump is ~700 KB, and the tree plus targeted lookups gives the same consolidation decisions at a fraction of the context.
@@ -227,15 +227,15 @@ Days with NO consolidated file are the only surviving record of those sessions �
 
 **Only clean up after confirming the consolidated file was written successfully.**
 
-## Step 8: Rebuild Tags Index
+## Step 8: Refresh the Legacy Tag Index
 
-The tag index (`memory/tags-index.json`) is owned by `msearch`: its `load_or_build` rebuilds and writes the file whenever the on-disk cache is missing or older than `CACHE_TTL_SECONDS` (5 min). After consolidation adds new daily files with new tags, force an immediate rebuild with `--no-cache`, which rewrites the file in place (do not trash or delete it first):
+`memory/tags-index.json` is the cache of the optional legacy `msearch` tool (see TOOLS.md); agents search memory with grep, so this step only keeps that cache current. After consolidation adds new daily files with new tags, rebuild it in place (do not trash or delete it first):
 
 ```bash
 {{MINERU_HOME}}/bin/msearch tags --no-cache > /dev/null
 ```
 
-This rescans the **full `memory/` tree** plus `reports/*.md` (msearch indexes the whole tree as of July 2026 — not just `daily/`), extracts frontmatter tags, and rewrites `memory/tags-index.json` with both forward (tag → files) and reverse (file → tags) mappings.
+This rescans the full `memory/` tree plus `reports/*.md`, extracts frontmatter tags, and rewrites `memory/tags-index.json` with forward (tag → files) and reverse (file → tags) mappings. If the command fails, note it in the report and carry on; nothing else depends on it.
 
 ## Step 9: Report
 

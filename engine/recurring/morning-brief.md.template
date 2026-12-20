@@ -10,7 +10,7 @@ Daily briefing for {{USER_NAME}}, delivered at 7 AM PT.
 - **Make connections.** If an email mentions a person {{USER_NAME}} is texting, or a calendar event relates to a message thread, connect the dots. Don't treat each section as an isolated silo.
 - **Never hallucinate.** If you haven't verified something with a tool call, don't state it as fact. It's completely fine to say "I didn't find details on this" or omit something uncertain. A shorter, accurate brief beats a longer one with fabricated entries.
 - **Accuracy over completeness.** Only report what you can confirm from actual tool results (calendar API, iMessage, Gmail). Do NOT carry forward claims from memory logs or daily notes without verifying them against current data — schedules change, plans get rescheduled, events get cancelled.
-- **When in doubt, check.** Use `msearch` for unfamiliar names or context. Read message threads fully, not just subject lines. If something seems off, investigate before reporting.
+- **When in doubt, check.** Grep memory for unfamiliar names or context (`grep -rliE --include='*.md' 'name|nickname|other spelling' {{MEMORY_ROOT}}/`, then read the hits). Read message threads fully, not just subject lines. If something seems off, investigate before reporting.
 
 ## First Step: Get Current Date/Time
 
@@ -22,7 +22,7 @@ Use this to compute all date offsets below (e.g., 7 days ago, 14 days ago). Do n
 
 ## Context
 
-USER.md and MEMORY.md are already in your workspace context — don't re-read them. Use `msearch` for topic-specific context as needed.
+USER.md and MEMORY.md are already in your workspace context — don't re-read them. For topic-specific context, grep the memory files with several variants in one pass and read the hits in full (full discipline: AGENTS.md, "Search Memory").
 
 ## Checklist
 
@@ -106,7 +106,7 @@ Events are returned under the `events` field as structured JSON. Read fields dir
 
 ### 5. 🔔 Context & Memory
 
-- `msearch` for relevant todos, deadlines, or context; optionally skim the last 2-3 `memory/daily/YYYY-MM-DD.md` files for what's been happening.
+- Grep memory for relevant todos, deadlines, or context; optionally skim the last 2-3 `memory/daily/YYYY-MM-DD.md` files for what's been happening.
 - **⚠️ Memory logs may be stale.** They're consolidated overnight and may not reflect changes that happened later in the day. Always verify schedule-related claims from memory against the actual calendar and recent messages.
 
 ### 6. 🔄 Reconciliation (MANDATORY — do this before writing output)

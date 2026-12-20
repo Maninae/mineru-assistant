@@ -10,7 +10,7 @@ Help {{USER_NAME}} maintain **financial awareness and control** over {{USER_POSS
 
 ## 1. Gather Context
 
-**Memory:** MEMORY.md is already loaded. Use `{{MINERU_HOME}}/bin/msearch keyword` for topic-specific context (recent events, people, decisions). Skim the last 3-5 `memory/daily/*.md` logs (yesterday and back — **today's Sunday log won't exist yet**; daily consolidation runs at 1 AM Monday) and prior `briefs_financial/monthly-*.md` reports if helpful.
+**Memory:** MEMORY.md is already loaded. For topic-specific context (recent events, people, decisions), grep the memory files with several variants in one pass (`grep -rliE --include='*.md' 'a|b|c' {{MEMORY_ROOT}}/`) and read the hits in full (full discipline: AGENTS.md, "Search Memory"). Skim the last 3-5 `memory/daily/*.md` logs (yesterday and back — **today's Sunday log won't exist yet**; daily consolidation runs at 1 AM Monday) and prior `briefs_financial/monthly-*.md` reports if helpful.
 
 **Calendar** (your personal calendar) — via the **MCP Calendar tool** (compute ISO bounds from the current date):
 ```

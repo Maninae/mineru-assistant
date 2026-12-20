@@ -2,44 +2,12 @@
 
 Skills define _how_ tools work. This file is the capability catalog: what each tool does, its calling convention, and the gotchas that generalize across installs. Per-install account IDs, folder names, and personal wiring live in the sibling `TOOLS.local.md` overlay imported at the end of this file.
 
-## msearch - Primary Memory Search
+## Memory search
 
-> **ALWAYS use `msearch` for ALL memory lookups. It is the primary memory search tool - fast, reliable, handles abbreviations, colloquial queries, and multi-concept searches.**
+Search the memory files directly; the full discipline (map, grep wide with variants, read in full, daily logs, primary sources) lives in AGENTS.md, "Search Memory".
 
-**Path:** `{{MINERU_HOME}}/bin/msearch`
-**Index scope:** the full `memory/` tree plus `reports/`.
-
-### Usage
-
-```bash
-# Keyword search (instant) - tags + fulltext grep. THE WORKHORSE.
-msearch keyword "finances"
-msearch keyword "travel" --pretty
-
-# Browse all tags
-msearch tags --count --pretty
-
-# Natural language -> tag suggestions via local Ollama
-msearch query "that appointment we booked last spring" --pretty
-```
-
-**Flags:** `--pretty` (human-readable), `--json` (default), `--no-cache` (rebuild index), `--top N` (limit suggestions)
-
-### Best Practice
-
-1. `msearch keyword "term"` first - instant, exact.
-2. If vague recall, use the **semantic -> keyword chain:**
-   ```bash
-   # Step 1: Get tag suggestions from natural language
-   msearch query "that thing we discussed about scheduling"
-   # -> suggested_tags: ["calendar", "logistics", "planning", ...]
-
-   # Step 2: Use suggested tags as keywords for deeper search
-   msearch keyword "calendar"
-   msearch keyword "logistics"
-   ```
-3. `msearch tags --count --pretty | grep -i "topic"` to explore what has been tagged.
-4. If still not found, browse `memory/daily/` backwards or `grep -rl "keyword" memory/`.
+- **Annotated tree:** `bash {{MINERU_HOME}}/scripts/generate-memory-tree.sh {{MINERU_HOME}}` prints the memory tree with each file's frontmatter `description:` (`daily/` and `monthly/` collapsed to counts).
+- **Legacy:** `msearch` (`{{MINERU_HOME}}/bin/msearch`) is still installed as an optional legacy keyword/tag search; it is not the primary way to search.
 
 ---
 

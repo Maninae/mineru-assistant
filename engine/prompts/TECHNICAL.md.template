@@ -10,7 +10,7 @@ Engine-level scaffolding: patterns, protocols, and the wiring shape common acros
 
 - **How to find them:** scan the available-skills list for the **`{{PERSONA_NAME_LOWER}}__`** prefix. Those are {{USER_NAME}}'s life/workspace tasks (finances, package tracking, journaling, video extraction, listings, recruiter mgmt, medical reference, etc.). **When a task matches a `{{PERSONA_NAME_LOWER}}__` skill's trigger, read the full skill file** - same discipline as any other skill.
 - **They auto-trigger** in every CC session, including headless cron/daemon runs.
-- **Assumptions:** these skills freely assume `{{MINERU_HOME}}` exists and use workspace tools (`bin/msearch`, `bin/gog-firewall`, `bin/imsg-firewall`, etc.) - that is expected.
+- **Assumptions:** these skills freely assume `{{MINERU_HOME}}` exists and use workspace tools (`bin/gog-firewall`, `bin/imsg-firewall`, `bin/browser`, etc.) - that is expected.
 - **Add/update a skill:** edit under `{{USER_DEV_ROOT}}/claude-toolkit/skills/{{PERSONA_NAME_LOWER}}__<name>/` (or via the `{{USER_CLAUDE_HOME}}/skills/` symlink) and run `/sync-claude-toolkit` to commit + push so all machines stay in sync.
 - **Per-install skills:** a skill about the owner alone (their voice, accounts, devices) lives in `{{MINERU_HOME}}/.claude/skills/`, which Claude Code loads only for sessions started in this workspace, not in every Claude session on the Mac. This install's list and source folder: `prompts/TECHNICAL.local.md`.
 - **Earlier-migrated skills:** a few personal skills predate the double-underscore prefix and use bare names. That inventory is per-install and lives in `prompts/TECHNICAL.local.md`. The `{{PERSONA_NAME_LOWER}}__` prefix marks skills migrated as part of the daily-life-skills batch.
@@ -153,7 +153,7 @@ tags: [category, subcategory]
 
 `scripts/generate-memory-tree.sh` produces an annotated directory tree with inline descriptions. Files without descriptions show no comment. The `daily/` and `monthly/` dirs are collapsed to summary lines (count only).
 
-**Maintenance:** A nightly launchd job loops through all memory files (excluding `daily/` and `monthly/`) and keeps their frontmatter accurate - adds/updates both `description:` (for the annotated tree) and `tags:` (for `msearch` tag search, which indexes the whole `memory/` tree), reusing the existing tag vocabulary for consistency. Instructions live in `recurring/memory-description-maintenance.md`.
+**Maintenance:** A nightly launchd job loops through all memory files (excluding `daily/` and `monthly/`) and keeps their frontmatter accurate - adds/updates both `description:` (for the annotated tree) and `tags:` (a consistent topic vocabulary that `grep` matches on), reusing the existing tag vocabulary for consistency. Instructions live in `recurring/memory-description-maintenance.md`.
 
 **Why:** The memory tree gives filenames but no signal about content. Descriptions let the agent decide whether to read a file without opening it - saves tokens and avoids blind spots.
 
@@ -194,7 +194,7 @@ High-level layout (run `ls {{MINERU_HOME}}/` for the full snapshot):
 - Telegram daemon - lives in its own repo (see `TOOLS.md` -> Telegram); the workspace keeps only `landline.json`, the `launchd/` plists (rendered from `engine/launchd/`), and `bin/restart-daemon.sh`.
 - `browser/` - Playwright browser automation server (port {{BROWSER_PORT}}).
 - `scripts/` - Trigger scripts, delivery helper, firewall, memory tooling.
-- `bin/` - CLI tools symlinked to `{{USER_HOME}}/.local/bin` (msearch, gog-firewall, imsg-firewall, browser, and friends); also `restart-daemon.sh` and `imsg-named` (present but FORBIDDEN for reads - use `imsg-firewall`).
+- `bin/` - CLI tools symlinked to `{{USER_HOME}}/.local/bin` (gog-firewall, imsg-firewall, browser, and friends); also `restart-daemon.sh` and `imsg-named` (present but FORBIDDEN for reads - use `imsg-firewall`).
 - `lib/` - Shared Python modules.
 - `logs/` - Per-job rotating logs.
 - `reports/` - Ad-hoc research artifacts.
