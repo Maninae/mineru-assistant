@@ -37,7 +37,7 @@ The nightly consolidation job commits the workspace, so no git step here. Today'
 
 Scan for something **referenced but unexplained** — a person with no profile, a hobby with no depth, a tradition with no backstory, a preference with no explanation, a place with no entry.
 
-**Before committing, verify the gap is real. Think hard here and do NOT skip these checks. A wrongly-flagged "gap" asks {{USER_NAME}} about something he's already told us, which wastes his attention.**
+**Before committing, verify the gap is real. Think hard here and do NOT skip these checks. A wrongly-flagged "gap" asks {{USER_NAME}} about something they have already told us, which wastes their attention.**
 
 1. **Search memory before asking; drop any candidate question memory already answers.** Grep `{{MEMORY_ROOT}}/` for the topic with many variants in one pass (`grep -rliE --include='*.md' 'a|b|c'`: phrasings, synonyms, nicknames) and read the hits in full — if substantial coverage already exists, pick something else. Information often lives inside larger files (e.g., parents profiled in `family.md`, not standalone files). A topic is not a gap just because it lacks its own file.
 2. **Read the exact `target_file` you would write the answer into, end to end — this is the decisive gate.** The answer often already lives there. (Failure mode to avoid: a "what's your regular game night like?" question goes out even though a file like `memory/hobbies/poker.md` already documents the stakes, the regular players, and the venue — because the job anchored on a peripheral file (e.g. `memory/friends/circle.md`) and never opened the hobby file it was cross-linked to.) If the target file already covers the topic, it is NOT a gap — repick.
