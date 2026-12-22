@@ -1,9 +1,10 @@
 /*
  * Chat outbox: POSTs that must eventually land, keyed by client_msg_id.
  *
- * - send() retries with backoff on network errors, 5xx and 429 until it gets
- *   a 200; the server dedupes on client_msg_id, so a retry after a lost
- *   response is safe (it answers `duplicate: true` with the same seq).
+ * - send() retries with backoff on network errors, 5xx (incl. 503 "chat busy" with
+ *   Retry-After) and 429 until it gets a 200. Only that 200 settles an entry: the
+ *   user_msg echo does not (the log append can succeed while the spool write fails).
+ *   The server dedupes on client_msg_id, so a retry after a lost response is safe.
  * - A 4xx other than 401/404/429 is a permanent rejection: no auto-retry.
  * - After MAX_AUTO_ATTEMPTS the entry is marked failed and waits for a manual
  *   retry (the bubble's "Retry"); coming back online retries failed entries too.
@@ -64,7 +65,6 @@
       entry.timer = null;
       entry.attempts += 1;
       const result = await postJson(entry.path, entry.body);
-      if (!entries.has(entry.id)) return; // resolved by the echo meanwhile
       if (result.status === 200) {
         entries.delete(entry.id);
         entry.result = result.data;
@@ -107,21 +107,13 @@
       attempt(entry);
     }
 
-    // The user_msg echo proves the server has it: stop retrying.
-    function resolve(id) {
-      const entry = entries.get(id);
-      if (!entry) return;
-      window.clearTimeout(entry.timer);
-      entries.delete(id);
-    }
-
     function retryAllFailed() {
       entries.forEach(function (entry) { if (entry.state === 'failed') retry(entry.id); });
     }
 
     window.addEventListener('online', retryAllFailed);
 
-    return { send, retry, resolve, has: function (id) { return entries.has(id); } };
+    return { send, retry, has: function (id) { return entries.has(id); } };
   }
 
   window.MineruChatOutbox = { create, newClientMsgId, postJson };

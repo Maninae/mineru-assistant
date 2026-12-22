@@ -302,27 +302,44 @@
   //   top-level (e.g. /sandbox/*). Workspace paths are linkified separately below.
   // - No id / name / class / style: rendered content must not clobber or imitate
   //   app chrome (getElementById lookups, notice styling).
-  // - No form controls, image maps, or embedded documents.
+  // - No form controls, image maps, embedded documents, media, or dialogs/popovers.
   const MARKDOWN_ALLOWED_URI_RE = /^(?:https?:|mailto:|#)/i;
   const MARKDOWN_FORBID_TAGS = [
     'style', 'script', 'meta', 'link', 'base',
     'form', 'input', 'button', 'textarea', 'select', 'option',
     'iframe', 'frame', 'object', 'embed', 'area', 'map',
+    'dialog', 'video', 'audio', 'source', 'picture', 'track',
   ];
   const MARKDOWN_FORBID_ATTR = [
     'id', 'name', 'class', 'style', 'formaction', 'srcdoc', 'srcset', 'usemap', 'target',
+    'is', 'inert', 'autoplay', 'popover', 'popovertarget', 'popovertargetaction',
     'onload', 'onerror', 'onclick', 'onfocus', 'onblur', 'onmouseover', 'onmouseout', 'onkeyup', 'onkeydown',
   ];
 
   function renderMarkdownSafe(text) {
     const rendered = marked.parse(text || '', { breaks: true, gfm: true });
-    return DOMPurify.sanitize(rendered, {
+    const clean = DOMPurify.sanitize(rendered, {
       USE_PROFILES: { html: true },
       ALLOW_DATA_ATTR: false,
       ALLOWED_URI_REGEXP: MARKDOWN_ALLOWED_URI_RE,
       FORBID_TAGS: MARKDOWN_FORBID_TAGS,
       FORBID_ATTR: MARKDOWN_FORBID_ATTR,
     });
+    // DOMPurify empties a forbidden `is` instead of removing it, and an element keeps its
+    // creation-time `is` value even after removeAttribute (serialization writes it back).
+    // So rebuild those elements fresh, inside an inert template.
+    if (clean.indexOf(' is=') === -1) return clean;
+    const inert = document.createElement('template');
+    inert.innerHTML = clean;
+    inert.content.querySelectorAll('[is]').forEach(function (node) {
+      const fresh = document.createElement(node.localName);
+      Array.from(node.attributes).forEach(function (attr) {
+        if (attr.name !== 'is') fresh.setAttribute(attr.name, attr.value);
+      });
+      while (node.firstChild) fresh.appendChild(node.firstChild);
+      node.replaceWith(fresh);
+    });
+    return inert.innerHTML;
   }
 
   // After sanitization: external links open in a new tab without an opener;

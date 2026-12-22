@@ -1,76 +1,50 @@
 /*
- * Service worker: app shell cache + Web Push receiver.
+ * Service worker: Web Push receiver + a minimal, non-executable cache.
  *
- *   1. Cache the shell (index HTML + the static assets below) so the UI comes up
- *      offline with the DOMPurify sanitizer available.
- *   2. Receive Web Push notifications (scripts/push_send.py), show them, and on
+ *   1. Receive Web Push notifications (scripts/push_send.py), show them, and on
  *      tap route an open window (or a new one) to the deep-link hash.
+ *   2. Keep the app usable-or-honest offline WITHOUT ever serving code from a cache.
  *
- * Cache rules (security contract, phase-2 CONTRACTS.md section 14):
- * - Navigation HTML is cached ONLY when the response says `X-App-Page: shell`
- *   (the lock screen says `lock`), and only for `/`. Navigations are
- *   network-first; the cached shell is an offline fallback only.
- * - Otherwise only the exact same-origin paths in STATIC_ASSETS are cached
- *   (no query strings). Never /api/*, /raw/*, /sandbox/*, /secret*, /lock.
- * - Everything is network-first: a cache entry is served only when the network
- *   fails, so an entry written by any other same-origin script is overwritten
- *   on the next online load instead of being served.
- * - install starts from an EMPTY cache (a same-origin script could have
- *   pre-created the next cache name) and activate deletes every other cache,
- *   so a poisoned older cache cannot survive an upgrade.
+ * Cache rules (security, phase-2 CONTRACTS.md sections 13-14 and audit rounds 1-2):
+ * - Scripts, styles and HTML are NEVER served from a cache: a same-origin script
+ *   can write any cache, so cached code is code an attacker could have planted.
+ *   They are not intercepted at all (plain network).
+ * - An offline navigation to `/` gets OFFLINE_HTML, built here: no script,
+ *   its own strict CSP. Nothing else is synthesized.
+ * - Only the inert files in INERT_ASSETS (icons, manifest) are cached, exact
+ *   path, no query, network-first (cache used only when the network fails).
+ * - install starts from an EMPTY cache (the next cache name could have been
+ *   pre-created) and activate deletes every other cache, so an older or planted
+ *   cache cannot survive an upgrade.
  *
- * Bump SHELL_CACHE whenever STATIC_ASSETS or these rules change.
- * v13: web chat. v14: chat_messages.css + chat_presence.js.
+ * Bump SHELL_CACHE whenever INERT_ASSETS or these rules change.
  * v15: shell-only navigation caching, static allowlist, wipe-all on upgrade.
+ * v16: no cached scripts/styles/HTML at all; static offline page.
  */
 
-const SHELL_CACHE = 'mineru-shell-v15';
+const SHELL_CACHE = 'mineru-shell-v16';
 const SHELL_PATH = '/';
-const PAGE_HEADER = 'X-App-Page';
-const STATIC_ASSETS = [
-  '/static/css/tokens.css',
-  '/static/css/layout.css',
-  '/static/css/components.css',
-  '/static/css/chat.css',
-  '/static/css/chat_messages.css',
-  '/static/js/api.js',
-  '/static/js/router.js',
-  '/static/js/theme.js',
-  '/static/js/search.js',
-  '/static/js/answer_composer.js',
-  '/static/js/inbox.js',
-  '/static/js/library.js',
-  '/static/js/pulse.js',
-  '/static/js/push.js',
-  '/static/js/chat_render.js',
-  '/static/js/chat_stream.js',
-  '/static/js/chat_outbox.js',
-  '/static/js/chat_composer.js',
-  '/static/js/chat_viewport.js',
-  '/static/js/chat_banner.js',
-  '/static/js/chat_presence.js',
-  '/static/js/chat.js',
-  '/static/js/app.js',
-  '/static/vendor/marked.min.js',
-  '/static/vendor/purify.min.js',
+const INERT_ASSETS = [
   '/static/icons/favicon.svg',
+  '/static/icons/apple-touch-icon-180.png',
   '/manifest.webmanifest',
 ];
+const INERT_ASSET_SET = new Set(INERT_ASSETS);
 
-const STATIC_ASSET_SET = new Set(STATIC_ASSETS);
+const OFFLINE_HTML = '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+  + '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
+  + '<title>Offline</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;'
+  + 'justify-content:center;font:16px -apple-system,BlinkMacSystemFont,sans-serif;color:#57575c;'
+  + 'background:#fff;text-align:center;padding:24px}</style></head>'
+  + '<body><p>You are offline.<br>Reconnect, then reopen the app.</p></body></html>';
+const OFFLINE_HEADERS = {
+  'Content-Type': 'text/html; charset=utf-8',
+  'Cache-Control': 'no-store',
+  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+};
 
 function isCacheableResponse(response) {
   return !!response && response.ok && response.type === 'basic' && !response.redirected;
-}
-
-function isShellResponse(response) {
-  return isCacheableResponse(response) && response.headers.get(PAGE_HEADER) === 'shell';
-}
-
-async function cacheShellIfGenuine(response) {
-  if (!isShellResponse(response)) return;
-  const cache = await caches.open(SHELL_CACHE);
-  await cache.put(SHELL_PATH, response.clone());
 }
 
 // ---- Lifecycle ---------------------------------------------------------------
@@ -79,9 +53,7 @@ self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     await caches.delete(SHELL_CACHE);
     const cache = await caches.open(SHELL_CACHE);
-    await cache.addAll(STATIC_ASSETS);
-    const shell = await fetch(SHELL_PATH, { cache: 'no-store' });
-    await cacheShellIfGenuine(shell);
+    await cache.addAll(INERT_ASSETS);
   })().catch(() => {}));
   self.skipWaiting();
 });
@@ -102,25 +74,13 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   if (request.mode === 'navigate') {
-    // Only the app shell at `/` is ever served from cache, and only when offline.
     if (url.pathname !== SHELL_PATH) return;
-    event.respondWith((async () => {
-      try {
-        const response = await fetch(request);
-        await cacheShellIfGenuine(response);
-        return response;
-      } catch (offline) {
-        const cached = await caches.match(SHELL_PATH, { cacheName: SHELL_CACHE });
-        if (cached) return cached;
-        throw offline;
-      }
-    })());
+    event.respondWith(fetch(request).catch(() => new Response(OFFLINE_HTML, { status: 503, headers: OFFLINE_HEADERS })));
     return;
   }
 
-  // Static assets: exact allowlisted path, no query; network-first, so a cache entry is
-  // only ever served offline and every online load overwrites it. Everything else: network.
-  if (url.search || !STATIC_ASSET_SET.has(url.pathname)) return;
+  // Inert assets only (icons, manifest). Scripts, styles and everything else: plain network.
+  if (url.search || !INERT_ASSET_SET.has(url.pathname)) return;
   event.respondWith((async () => {
     const cache = await caches.open(SHELL_CACHE);
     try {
