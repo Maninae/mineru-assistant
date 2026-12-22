@@ -180,12 +180,18 @@
 }
 .chat-status-repeat { flex-shrink: 0; }
 
+/* System lines (lock state, context meter): a muted centered card, unlike a reply bubble. */
 .chat-notice {
+  width: fit-content;
+  max-width: min(90%, 520px);
   text-align: center;
-  margin: 12px 24px 2px;
+  margin: 12px auto 2px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  background: var(--surface-muted);
   font-size: 13px;
   line-height: 1.45;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   white-space: pre-wrap;
 }
 .chat-notice.warning { color: var(--tag-alert-text); }
@@ -212,20 +218,24 @@
 }
 @keyframes chat-fade-in { to { opacity: 1; } }
 
+/* Floating jump-to-latest chevron, bottom right above the composer. */
 .chat-jump {
   position: absolute;
-  left: 50%;
+  right: calc(14px + env(safe-area-inset-right, 0px));
   bottom: 12px;
-  transform: translateX(-50%);
-  padding: 6px 14px;
+  width: 40px;
+  height: 40px;
   border-radius: 999px;
   background: var(--bg);
   border: 1px solid var(--divider-strong);
   box-shadow: var(--shadow-soft);
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--accent);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
+.chat-jump[hidden] { display: none; }
+.chat-jump svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 
 @media (prefers-reduced-motion: reduce) {
   .chat-typing-dot { animation: none; opacity: 0.6; }

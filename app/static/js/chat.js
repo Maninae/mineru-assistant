@@ -25,6 +25,7 @@
   // A turn with no event for this long is treated as over (guards a lost turn_end).
   const STALE_TURN_SECONDS = 15 * 60;
   const UNLOCK_HINT_TIMEOUT_MS = 20000;
+  const JUMP_BUTTON_SLACK_PX = 240;
 
   const state = {
     initialized: false, active: false, fatal: null,
@@ -303,7 +304,10 @@
         setLocked(lock === 'locked');
         // Nothing published yet (lock null): treated as locked, like the server; say why.
         if (firstReport && info && info.unknown) {
+          const wasNearBottom = state.viewport.isNearBottom();
           state.composer.showHint('The assistant has not reported its lock state yet. Unlock to continue.');
+          // The hint grows the composer; keep the newest message in view.
+          if (wasNearBottom) state.viewport.pinToBottom();
         }
       },
     });
@@ -311,8 +315,9 @@
       $('chat-jump').hidden = true;
       $('chat-scroll').scrollTo({ top: $('chat-scroll').scrollHeight, behavior: 'smooth' });
     });
+    // The jump-to-latest chevron shows whenever the reader is well above the newest message.
     $('chat-scroll').addEventListener('scroll', function () {
-      if (state.viewport.isNearBottom()) $('chat-jump').hidden = true;
+      $('chat-jump').hidden = state.viewport.isNearBottom(JUMP_BUTTON_SLACK_PX);
     }, { passive: true });
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', function () { if (state.active) stopPresence(); });

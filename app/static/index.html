@@ -48,6 +48,10 @@
       <!-- Bottom-pinned: nav to non-Inbox tabs + the coordinator heartbeat -->
       <div class="sidebar-footer">
         <div class="sidebar-footer-nav" role="tablist">
+          <button class="sidebar-nav-btn" data-tab="chat" type="button" role="tab">
+            <span class="sidebar-nav-emoji" aria-hidden="true">💬</span>
+            <span class="sidebar-nav-label">Chat</span>
+          </button>
           <button class="sidebar-nav-btn" data-tab="library" type="button" role="tab">
             <span class="sidebar-nav-emoji" aria-hidden="true">📚</span>
             <span class="sidebar-nav-label">Library</span>
@@ -55,10 +59,6 @@
           <button class="sidebar-nav-btn" data-tab="pulse" type="button" role="tab">
             <span class="sidebar-nav-emoji" aria-hidden="true">⚙️</span>
             <span class="sidebar-nav-label">Pulse</span>
-          </button>
-          <button class="sidebar-nav-btn" data-tab="chat" type="button" role="tab">
-            <span class="sidebar-nav-emoji" aria-hidden="true">💬</span>
-            <span class="sidebar-nav-label">Chat</span>
           </button>
         </div>
         <div class="coordinator-heartbeat" id="coordinator-heartbeat" aria-live="polite">
@@ -96,7 +96,8 @@
     <!-- Chat view (chat.js). Replaces the list + reader columns while the chat tab is active. -->
     <section class="chat-view" id="chat-view" aria-label="Chat" hidden>
       <header class="chat-header">
-        <span class="chat-header-title">Chat</span>
+        <img class="chat-header-avatar" src="/static/icons/icon-192.png" alt="" width="30" height="30" />
+        <span class="chat-header-title">Mineru</span>
         <span class="chat-conn" id="chat-conn" role="status" hidden></span>
       </header>
       <div class="chat-banner" id="chat-banner" hidden></div>
@@ -113,7 +114,9 @@
           <div class="chat-typing-slot" id="chat-typing-slot"></div>
         </div>
       </div>
-      <button class="chat-jump" id="chat-jump" type="button" hidden>New messages ↓</button>
+      <button class="chat-jump" id="chat-jump" type="button" aria-label="Jump to latest" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9.5 12 15.5 18 9.5" /></svg>
+      </button>
       </div>
       <form class="chat-composer" id="chat-composer" autocomplete="off">
         <div class="chat-hint" id="chat-hint" role="status" hidden></div>
@@ -133,6 +136,10 @@
 
   <!-- Mobile bottom tabbar (kept for section switching on phones) -->
   <nav class="mobile-tabbar" aria-label="Bottom">
+    <button class="tab-button" data-tab="chat" type="button">
+      <span class="tab-emoji" aria-hidden="true">💬</span>
+      <span class="tab-label">Chat</span>
+    </button>
     <button class="tab-button" data-tab="inbox" type="button">
       <span class="tab-emoji" aria-hidden="true">📥</span>
       <span class="tab-label">Inbox</span>
@@ -144,10 +151,6 @@
     <button class="tab-button" data-tab="pulse" type="button">
       <span class="tab-emoji" aria-hidden="true">⚙️</span>
       <span class="tab-label">Pulse</span>
-    </button>
-    <button class="tab-button" data-tab="chat" type="button">
-      <span class="tab-emoji" aria-hidden="true">💬</span>
-      <span class="tab-label">Chat</span>
     </button>
   </nav>
 

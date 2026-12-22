@@ -32,9 +32,9 @@
   };
 
   const state = {
-    tab: 'inbox',
+    tab: null,              // set by the first switchTab (router init lands on chat)
     activeFeedId: null,
-    activeSection: 'inbox', // one of: inbox, library, pulse, chat — controls sidebar hilight
+    activeSection: 'chat', // one of: inbox, library, pulse, chat — controls sidebar hilight
     stackLevel: null,       // 0 | 1 | 2 on mobile (null = derive on demand)
     lastCoordinatorTs: null,
   };
@@ -499,7 +499,7 @@
     if (window.MineruRouter && window.MineruRouter.init) {
       window.MineruRouter.init();
     } else {
-      switchTab('inbox');
+      switchTab('chat');
     }
   });
 })();

@@ -12,7 +12,8 @@
  *   #library/<src>[/<rel>] → LIST: source's tree.                      READER: file (if a file), else empty.
  *   #search/<q>            → LIST: search results.                     READER: empty.
  *   #pulse                 → LIST+READER: pulse fills the reader column, sidebar stays.
- *   #chat                  → LIST+READER: chat placeholder in reader column.
+ *   #chat                  → LIST+READER: the chat view. THE LANDING VIEW: an empty
+ *                            hash (fresh load, home-screen launch) opens here.
  *
  * Mobile drill-down levels (setStackLevel(N)):
  *   0 = sidebar (folders), 1 = list column, 2 = reader column.
@@ -34,8 +35,11 @@
     history.scrollRestoration = 'manual';
   }
 
+  // The landing view for an empty hash and the base of every seeded back stack.
+  const LANDING_STATE = { view: 'chat' };
+
   function stateToHash(state) {
-    if (!state) return 'inbox';
+    if (!state) return 'chat';
     switch (state.view) {
       case 'inbox':  return 'inbox';
       case 'pulse':  return 'pulse';
@@ -57,7 +61,8 @@
 
   function hashToState(hashStr) {
     const raw = String(hashStr || '').replace(/^#/, '');
-    if (!raw || raw === 'inbox' || raw === '/') return { view: 'inbox' };
+    if (!raw || raw === '/') return { view: 'chat' };
+    if (raw === 'inbox') return { view: 'inbox' };
     const parts = raw.split('/');
     const kind = parts[0];
     if (kind === 'inbox') return { view: 'inbox' };
@@ -119,7 +124,7 @@
   }
 
   function applyState(state) {
-    if (!state) state = { view: 'inbox' };
+    if (!state) state = LANDING_STATE;
     const shell = window.MineruShell;
     if (!shell) return;
     // Set mobile stack level up front; individual renderers may re-set it
@@ -220,12 +225,12 @@
   function init() {
     const parsed = hashToState(location.hash);
     if (!parsed) {
-      history.replaceState({ view: 'inbox' }, '', '#inbox');
-      applyState({ view: 'inbox' });
+      history.replaceState(LANDING_STATE, '', '#chat');
+      applyState(LANDING_STATE);
       return;
     }
-    if (parsed.view === 'inbox') {
-      history.replaceState(parsed, '', '#inbox');
+    if (parsed.view === 'inbox' || parsed.view === 'chat') {
+      history.replaceState(parsed, '', '#' + stateToHash(parsed));
     } else if (parsed.view === 'brief') {
       // Deep-link to a brief: seed [inbox, feed, brief] so back-out-of-brief
       // lands on the feed list, and back-out-of-that lands on inbox.
@@ -234,8 +239,8 @@
       history.pushState(feedState, '', '#' + stateToHash(feedState));
       history.pushState(parsed, '', '#' + stateToHash(parsed));
     } else {
-      // Other deep links: seed [inbox, target] so OS back returns to landing.
-      history.replaceState({ view: 'inbox' }, '', '#inbox');
+      // Other deep links: seed [chat, target] so OS back returns to landing.
+      history.replaceState(LANDING_STATE, '', '#chat');
       history.pushState(parsed, '', '#' + stateToHash(parsed));
     }
     applyState(parsed);
@@ -246,8 +251,8 @@
     if (!state) {
       state = hashToState(location.hash);
       if (!state) {
-        history.replaceState({ view: 'inbox' }, '', '#inbox');
-        state = { view: 'inbox' };
+        history.replaceState(LANDING_STATE, '', '#chat');
+        state = LANDING_STATE;
       }
     }
     applyState(state);

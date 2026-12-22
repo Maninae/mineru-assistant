@@ -78,6 +78,8 @@ Message rows are `.message-row` elements: `.row-glyph` (unread envelope / seen r
 
 Desktop shows all three columns at once. Mobile collapses to a drill-down stack — `.app-shell` gets a `.stack-level-{0,1,2}` class and only that one column is visible; the on-screen back buttons (`#list-back`, `#reader-back`) both ultimately resolve through `window.history.back()` so they agree with iOS swipe-back.
 
+**Landing view is Chat.** An empty hash (fresh load, home-screen launch, a notification without a deep link) opens `#chat` (`LANDING_STATE` in `router.js`), and Chat is the first tab in both the mobile tab bar and the sidebar nav. Explicit hashes (`#inbox`, `#brief/...`, `#pulse`) still land where they point; non-brief deep links seed `[chat, target]` so OS back returns to Chat.
+
 ## Back-button model
 
 Reader-back must land on the SAME feed list the brief was opened from, regardless of entry point (a row in that feed's own list, a Today card, a search result, a linkified path). `router.js`'s `seedFeedThenPushBrief(feedId, filename)` is the primitive: it rewrites the current history entry to `{view:'feed', feedId}` (or reuses it if already there) and pushes `{view:'brief', feedId, filename}` on top, so `history.back()` from the reader deterministically resolves to that feed's list no matter which surface opened the brief. `MineruInbox.openBrief` / `openBriefFromExternal` both route through it. On mobile, the on-screen back buttons are wired to `history.back()` (list-back is an exception — it just drops to stack level 0 without a history push, since the sidebar is a peer view, not a parent).
