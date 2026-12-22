@@ -11,8 +11,14 @@
  * - any SSE error: close it ourselves, catch up over plain GET (which surfaces
  *   401/404 as real statuses, which EventSource cannot), then reopen with backoff.
  * - dedupe:   anything with seq <= lastSeq is dropped.
+ * - cursor:   lastSeq advances only from events actually received; the server's
+ *             last_seq is used only for an empty tail (contract §13 B).
+ * - backoff:  a stream that errors before `hello` or dies within HEALTHY_STREAM_MS
+ *             (503 when every slot is taken, 4xx/5xx) counts as a failure;
+ *             exponential, capped at 30 s; only a healthy stream resets it.
  *
- * Callbacks: onEvents(events, {initial}), onConnection(state), onFatal(kind)
+ * Callbacks: onEvents(events, {initial}), onConnection(state), onFatal(kind),
+ * onLock('locked' | 'unlocked') from the `lock` field of events responses and hello.
  * where state is 'connecting' | 'live' | 'offline' and kind is 'locked' | 'unavailable'.
  */
 (function () {
@@ -23,7 +29,7 @@
   const RESUME_DELAY_MS = 750;
   const SILENCE_LIMIT_MS = 35000;
   const WATCHDOG_TICK_MS = 5000;
-  const BACKOFF_STEPS_MS = [1000, 2000, 4000, 8000, 15000, 30000];
+  const BACKOFF_STEPS_MS = [1000, 2000, 4000, 8000, 16000, 30000];
   // A stream that stayed up this long resets the backoff (the 5-minute server cap is routine).
   const HEALTHY_STREAM_MS = 10000;
 
@@ -64,13 +70,16 @@
       if (fresh.length || (options && options.initial)) callbacks.onEvents(fresh, options || {});
     }
 
+    function reportLock(data) {
+      if (data && (data.lock === 'locked' || data.lock === 'unlocked')) callbacks.onLock(data.lock);
+    }
+
     async function loadTail() {
       const data = await getJson('/api/chat/events?tail=' + TAIL_COUNT);
       deliver(data.events, { initial: true });
-      if (typeof data.last_seq === 'number' && (lastSeq === null || data.last_seq > lastSeq)) {
-        lastSeq = data.last_seq;
-      }
-      if (lastSeq === null) lastSeq = 0;
+      // Empty tail: start from the server's cursor (0 for an empty log), never past a real event.
+      if (lastSeq === null) lastSeq = typeof data.last_seq === 'number' ? data.last_seq : 0;
+      reportLock(data);
     }
 
     async function catchUp() {
@@ -78,6 +87,7 @@
       while (hasMore && running) {
         const data = await getJson('/api/chat/events?after=' + lastSeq + '&limit=' + CATCHUP_PAGE);
         deliver(data.events, {});
+        reportLock(data);
         hasMore = !!data.has_more && (data.events || []).length > 0;
       }
     }
@@ -93,12 +103,15 @@
       closeSource();
       if (!running || document.visibilityState === 'hidden') return;
       const stream = new EventSource('/api/chat/stream?after=' + lastSeq);
+      let helloSeen = false;
       source = stream;
       sourceOpenedAt = Date.now();
       lastActivity = Date.now();
-      stream.addEventListener('hello', function () {
+      stream.addEventListener('hello', function (message) {
+        helloSeen = true;
         lastActivity = Date.now();
         callbacks.onConnection('live');
+        try { reportLock(JSON.parse(message.data)); } catch (_) { /* hello without JSON */ }
       });
       stream.addEventListener('hb', function () { lastActivity = Date.now(); });
       stream.addEventListener('chat', function (message) {
@@ -109,9 +122,9 @@
       });
       stream.onerror = function () {
         if (source !== stream) return;
-        const wasHealthy = Date.now() - sourceOpenedAt > HEALTHY_STREAM_MS;
+        const wasHealthy = helloSeen && Date.now() - sourceOpenedAt >= HEALTHY_STREAM_MS;
         closeSource();
-        if (wasHealthy) failures = 0;
+        failures = wasHealthy ? 0 : failures + 1;
         scheduleReconnect();
       };
     }

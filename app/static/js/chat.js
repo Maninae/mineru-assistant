@@ -7,6 +7,7 @@
  *   chat_composer.js  text / passphrase field and the Send-or-Stop button
  *   chat_viewport.js  iOS keyboard sync and bottom anchoring
  *   chat_banner.js    the notifications banner
+ *   chat_presence.js  the visible-heartbeat POSTs
  *
  * State lives here: the live turns (typing indicator + Stop), the lock mode
  * (latest event carrying meta.lock), the optimistic rows, row grouping.
@@ -22,7 +23,6 @@
   const GROUP_WINDOW_SECONDS = 120;
   // A turn with no event for this long is treated as over (guards a lost turn_end).
   const STALE_TURN_SECONDS = 15 * 60;
-  const PRESENCE_INTERVAL_MS = 10000;
   const UNLOCK_HINT_TIMEOUT_MS = 20000;
 
   const state = {
@@ -32,7 +32,7 @@
     pendingRows: new Map(),    // client_msg_id -> row element
     locked: false,
     last: { dayKey: null, side: null, ts: 0, row: null },
-    presenceTimer: null, presenceClientId: null, typingRow: null, unlockTimer: null,
+    presence: null, typingRow: null, unlockTimer: null, lastAppended: null,
   };
 
   function $(id) { return document.getElementById(id); }
@@ -51,6 +51,7 @@
       prev.row.classList.add('grouped');
     }
     log.appendChild(row);
+    state.lastAppended = row;
     state.last = { dayKey: dayKey, side: side, ts: ts, row: side ? row : null };
   }
 
@@ -85,15 +86,18 @@
       case 'bubble_final':
         appendRow(R().buildAssistantRow(event.body || '', ts), ts, 'assistant');
         if (event.turn_id) turnFor(event.turn_id, ts);
-        if (meta.lock === 'unlocked') setLocked(false);
+        if (meta.lock === 'unlocked') setLocked(false, { verdict: true });
         return true;
       case 'delivery':
         if (event.body) appendRow(R().buildAssistantRow(event.body, ts), ts, 'assistant');
         return !!event.body;
-      case 'notice':
-        appendRow(R().buildNoticeRow(event.body || '', meta.level), ts, null);
-        if (meta.lock === 'locked') setLocked(true);
-        return true;
+      case 'notice': {
+        // A lock-state notice may carry no body: it changes the mode and draws nothing.
+        const text = typeof event.body === 'string' ? event.body.trim() : '';
+        if (text) appendRow(R().buildNoticeRow(event.body, meta.level), ts, null);
+        if (meta.lock === 'locked' || meta.lock === 'unlocked') setLocked(meta.lock === 'locked', { verdict: true });
+        return !!text;
+      }
       case 'media':
         appendRow(R().buildNoticeRow('An attachment arrived (open Telegram to see it).', 'info'), ts, null);
         return true;
@@ -104,12 +108,17 @@
         turnFor(event.turn_id, ts);
         return false;
       case 'status': {
+        // Only TOOL lines are steps (notices arrive as notice events); no tool line, no row.
+        const toolLines = R().toolLinesOnly(meta.lines);
+        if (!toolLines.length) return false;
         const turn = turnFor(event.turn_id, ts);
-        if (!turn.statusEl) {
+        // Outside a turn (null turn_id) a group is reused only while it is still the newest row.
+        const reusable = event.turn_id ? turn.statusEl : (turn.statusEl === state.lastAppended ? turn.statusEl : null);
+        if (!reusable) {
           turn.statusEl = R().buildStatusGroup();
           appendRow(turn.statusEl, ts, null);
         }
-        R().appendStatusLines(turn.statusEl, meta.lines);
+        R().appendStatusLines(turn.statusEl, toolLines);
         return false;
       }
       case 'turn_end':
@@ -165,11 +174,14 @@
 
   // ---- lock, fatal, connection ---------------------------------------------
 
-  function setLocked(locked) {
+  // options.verdict: a lock event from the log (ends a pending "Checking…").
+  // Lock reports from hello / events responses only move the mode when it changed.
+  function setLocked(locked, options) {
+    const verdict = !!(options && options.verdict);
+    if (state.locked === locked && !verdict) return;
     state.locked = locked;
     window.clearTimeout(state.unlockTimer);
     state.composer.setLocked(locked);
-    // Any lock verdict ends a pending "Checking…"; the server's notice says the rest.
     state.composer.showHint('');
   }
 
@@ -178,7 +190,7 @@
     state.fatal = kind;
     if (kind === 'locked') {
       // Same place the gate sends any navigation: the lock screen.
-      window.location.assign('/lock');
+      window.location.assign('/lock#chat');
       return;
     }
     state.stream.stop();
@@ -209,9 +221,19 @@
     state.outbox.send('/api/chat/send', { client_msg_id: id, text: text });
   }
 
-  function onOutboxState(id, sendState) {
+  function onOutboxState(id, sendState, entry) {
     const row = state.pendingRows.get(id);
     if (!row) return;
+    if (sendState === 'locked') {
+      // 423: the session is locked. The text goes back to the composer as a draft (never resent,
+      // never into the passphrase field); the composer switches to lock mode.
+      state.pendingRows.delete(id);
+      row.remove();
+      state.composer.restoreDraft(entry.body.text);
+      setLocked(true);
+      state.composer.showHint('Locked. Your message is kept as a draft until you unlock.');
+      return;
+    }
     R().setOwnerRowState(row, sendState === 'sent' ? '' : sendState, function () { state.outbox.retry(id); });
   }
 
@@ -237,31 +259,8 @@
     if (result.status !== 200) state.composer.stopFailed();
   }
 
-  // ---- presence (contract §11: every 10 s while visible, false on hide) ----
-
-  function postPresence(visible) {
-    fetch('/api/chat/presence', {
-      method: 'POST', credentials: 'same-origin', cache: 'no-store', keepalive: !visible,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ client_id: state.presenceClientId, visible: visible }),
-    }).catch(function () { /* best effort */ });
-  }
-
-  function presenceTick() {
-    if (state.active && !state.fatal && document.visibilityState === 'visible') postPresence(true);
-  }
-
-  function startPresence() {
-    window.clearInterval(state.presenceTimer);
-    presenceTick();
-    state.presenceTimer = window.setInterval(presenceTick, PRESENCE_INTERVAL_MS);
-  }
-
-  function stopPresence() {
-    window.clearInterval(state.presenceTimer);
-    state.presenceTimer = null;
-    postPresence(false);
-  }
+  function startPresence() { state.presence.start(); }
+  function stopPresence() { state.presence.stop(); }
 
   function onVisibility() {
     if (!state.active || state.fatal) return;
@@ -277,7 +276,8 @@
 
   function init() {
     state.initialized = true;
-    state.presenceClientId = window.MineruChatOutbox.newClientMsgId();
+    state.presence = window.MineruChatPresence.create(window.MineruChatOutbox.newClientMsgId(),
+      function () { return state.active && !state.fatal; });
     state.composer = window.MineruChatComposer.attach({
       form: $('chat-composer'), input: $('chat-input'), pass: $('chat-pass'),
       button: $('chat-send'), hint: $('chat-hint'),
@@ -286,6 +286,7 @@
     state.outbox = window.MineruChatOutbox.create({ onState: onOutboxState, onFatal: onFatal });
     state.stream = window.MineruChatStream.create({
       onEvents: onStreamEvents, onConnection: onConnection, onFatal: onFatal,
+      onLock: function (lock) { setLocked(lock === 'locked'); },
     });
     $('chat-jump').addEventListener('click', function () {
       $('chat-jump').hidden = true;

@@ -150,6 +150,12 @@
     return String(line.kind || '').toLowerCase() === 'tool';
   }
 
+  function toolLinesOnly(lines) {
+    return (Array.isArray(lines) ? lines : []).filter(function (line) {
+      return line && typeof line === 'object' && isToolLine(line);
+    });
+  }
+
   function appendStatusLines(group, lines) {
     const list = group.querySelector('.chat-status-list');
     (lines || []).forEach(function (line) {
@@ -174,7 +180,6 @@
       const label = String(line.label || '').trim();
       if (label && labels.indexOf(label) === -1) labels.push(label);
     });
-    if (!steps) return String((lines[lines.length - 1] || {}).label || 'Working');
     const shown = labels.slice(0, 3).join(', ') + (labels.length > 3 ? ', …' : '');
     return steps + (steps === 1 ? ' step' : ' steps') + (shown ? ': ' + shown : '');
   }
@@ -190,7 +195,7 @@
 
   window.MineruChatRender = {
     el, dayKey, buildDaySeparator, buildOwnerRow, setOwnerRowState,
-    buildAssistantRow, buildNoticeRow, buildStatusGroup, appendStatusLines,
+    buildAssistantRow, buildNoticeRow, buildStatusGroup, appendStatusLines, toolLinesOnly,
     buildTypingRow, copyText,
   };
 })();

@@ -101,6 +101,7 @@
       pass.value = '';
       form.classList.toggle('locked', locked);
       showHint('');
+      if (!locked) autoGrow(); // a draft kept through the lock needs its height back
       refreshButton();
       if (hadFocus) (locked ? pass : input).focus();
     }
@@ -115,9 +116,16 @@
       form.hidden = !enabled;
     }
 
+    // A send refused because the session is locked comes back as a draft, ahead of anything typed since.
+    function restoreDraft(text) {
+      input.value = input.value ? text + '\n' + input.value : text;
+      if (!locked) autoGrow();
+      refreshButton();
+    }
+
     refreshButton();
     return {
-      setLocked, setTurnActive, setEnabled, showHint,
+      setLocked, setTurnActive, setEnabled, showHint, restoreDraft,
       stopFailed: function () { stopping = false; refreshButton(); },
       focusIfDesktop: function () { if (fineKeyboard()) (locked ? pass : input).focus(); },
       fields: [input, pass],

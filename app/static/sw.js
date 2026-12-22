@@ -19,15 +19,17 @@
  * v10: composer split into answer_composer.js; notes on every markdown file.
  * v12: the /secret store form bypasses the service worker entirely.
  * v13: web chat (chat_*.js, chat.css); /api/chat/* bypasses the worker.
+ * v14: chat_messages.css + chat_presence.js split out.
  */
 
-const SHELL_CACHE = 'mineru-shell-v13';
+const SHELL_CACHE = 'mineru-shell-v14';
 const SHELL_ASSETS = [
   '/',
   '/static/css/tokens.css',
   '/static/css/layout.css',
   '/static/css/components.css',
   '/static/css/chat.css',
+  '/static/css/chat_messages.css',
   '/static/js/api.js',
   '/static/js/theme.js',
   '/static/js/search.js',
@@ -42,6 +44,7 @@ const SHELL_ASSETS = [
   '/static/js/chat_composer.js',
   '/static/js/chat_viewport.js',
   '/static/js/chat_banner.js',
+  '/static/js/chat_presence.js',
   '/static/js/chat.js',
   '/static/js/app.js',
   '/static/vendor/marked.min.js',

@@ -8,8 +8,10 @@
  * - After MAX_AUTO_ATTEMPTS the entry is marked failed and waits for a manual
  *   retry (the bubble's "Retry"); coming back online retries failed entries too.
  * - 401 / 404 are reported to onFatal and stop the entry (no retry storm).
+ * - 423 (session locked) drops the entry and reports 'locked': the caller turns
+ *   the text back into a draft. It is never resent automatically.
  *
- * Callbacks: onState(clientMsgId, 'pending' | 'sent' | 'failed'), onFatal(kind).
+ * Callbacks: onState(clientMsgId, 'pending' | 'sent' | 'failed' | 'locked', entry), onFatal(kind).
  */
 (function () {
   'use strict';
@@ -67,6 +69,11 @@
         entries.delete(entry.id);
         entry.result = result.data;
         setState(entry, 'sent');
+        return;
+      }
+      if (result.status === 423) {
+        entries.delete(entry.id);
+        setState(entry, 'locked');
         return;
       }
       if (result.status === 401 || result.status === 404) {
