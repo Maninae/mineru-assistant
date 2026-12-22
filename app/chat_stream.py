@@ -14,6 +14,8 @@ Wire format, in order:
   MAX_STREAM_SECONDS (the client reconnects with after=<last seq>).
 - At most MAX_CONCURRENT_STREAMS at once; the next gets 503. Socket writes time out
   (the dispatcher sets STREAM_WRITE_TIMEOUT_SECONDS), so a stalled client frees its slot.
+- Every poll tick asks whether the client closed its side, so a closed stream frees
+  its slot within one tick (not at the next failed write).
 - Never logs event bodies; a disconnect ends the stream quietly.
 
 Python 3.9, stdlib only.
@@ -101,6 +103,7 @@ def resolve_start_seq(query: Dict, headers, current_end: int) -> Optional[int]:
 
 
 def run_event_stream(write: Callable[[bytes], None], start_seq: int, request_headers, hello: Dict,
+                     client_gone: Callable[[], bool] = lambda: False,
                      clock: Callable[[], float] = time.monotonic) -> None:
     """Write the SSE stream until the cap, a revoked cookie, or a disconnect (OSError from write)."""
     chat_dir = chat_endpoints.CHAT_DIR
@@ -111,7 +114,7 @@ def run_event_stream(write: Callable[[bytes], None], start_seq: int, request_hea
     next_heartbeat_at = started_at + HEARTBEAT_SECONDS
     while True:
         now = clock()
-        if now - started_at >= MAX_STREAM_SECONDS:
+        if now - started_at >= MAX_STREAM_SECONDS or client_gone():
             return
         events = follower.poll(FOLLOWER_BATCH_EVENTS)
         for event in events:
@@ -146,9 +149,9 @@ def handle_chat_stream(_match, query: Dict, headers=None, **_kwargs):
     if not STREAM_SLOTS.try_acquire():
         return chat_endpoints.chat_error(503, "too many streams")
 
-    def produce(write: Callable[[bytes], None]) -> None:
+    def produce(write: Callable[[bytes], None], client_gone: Callable[[], bool]) -> None:
         try:
-            run_event_stream(write, start_seq, headers, hello)
+            run_event_stream(write, start_seq, headers, hello, client_gone)
         except OSError:
             raise   # client gone or write timeout: the dispatcher ends quietly
         except Exception as stream_error:   # never let a stream crash log a traceback with event data

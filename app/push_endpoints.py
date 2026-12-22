@@ -90,7 +90,7 @@ def handle_push_subscribe(
         return error_response(413, "body too large")
     try:
         payload = json.loads(body.decode(DEFAULT_TEXT_ENCODING) or "{}")
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         return error_response(400, "bad json")
     if not push_subscriptions.is_valid_subscription_shape(payload):
         return error_response(400, "bad subscription shape")
@@ -117,7 +117,7 @@ def handle_push_unsubscribe(
         return error_response(413, "body too large")
     try:
         payload = json.loads(body.decode(DEFAULT_TEXT_ENCODING) or "{}")
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         return error_response(400, "bad json")
     if not isinstance(payload, dict):
         return error_response(400, "expected object body")

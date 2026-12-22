@@ -30,7 +30,7 @@ from chat_idempotency import ChatIdempotencyLedger
 from chat_presence import PRESENCE
 from chat_rate_limit import SlidingWindowRateLimiter
 from config import CHAT_DIR
-from http_helpers import DEFAULT_TEXT_ENCODING, apply_security_headers, error_response
+from http_helpers import DEFAULT_TEXT_ENCODING, apply_security_headers, error_response, is_utf8_encodable
 from lib import chat_event_log
 
 logger = logging.getLogger(__name__)
@@ -88,14 +88,16 @@ def is_cross_site_fetch(headers) -> bool:
 def parse_json_object(raw_body: bytes) -> Optional[Dict]:
     try:
         payload = json.loads(raw_body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):   # RecursionError: deeply nested arrays
         return None
     return payload if isinstance(payload, dict) else None
 
 
 # --- Idempotency ledger (chat_idempotency.py) + log head (chat_log_head.py) -------
 
-LEDGER = ChatIdempotencyLedger()
+LEDGER = ChatIdempotencyLedger()   # send only; seeded from the log
+# pause and unlock dedupe in their own ledgers, so reusing an id across routes never drops a message.
+SPOOL_ONLY_LEDGERS = {"pause": ChatIdempotencyLedger(), "unlock": ChatIdempotencyLedger()}
 # Serializes ledger checks with the append + spool they guard.
 SPOOL_LOCK = threading.Lock()
 
@@ -141,7 +143,8 @@ def handle_chat_send(_match, _query, raw_body: bytes, **_kwargs) -> Response:
     if payload is None or not chat_spool.is_valid_client_id(payload.get("client_msg_id")):
         return chat_error(400, "bad request")
     text = payload.get("text")
-    if not isinstance(text, str) or not text.strip() or len(text) > MAX_SEND_TEXT_CHARS or "\x00" in text:
+    if (not isinstance(text, str) or not text.strip() or len(text) > MAX_SEND_TEXT_CHARS or "\x00" in text
+            or not is_utf8_encodable(text)):
         return chat_error(400, "bad text")
     if CHAT_DIR is None:
         return chat_error(503, "chat unavailable")
@@ -152,8 +155,9 @@ def handle_chat_send(_match, _query, raw_body: bytes, **_kwargs) -> Response:
         if entry is not None and entry["spooled"]:
             return chat_json_response({"ok": True, "seq": entry["seq"], "client_msg_id": client_msg_id, "duplicate": True})
         try:
-            if current_lock_state() == "locked":
-                logger.info("chat send refused: session locked")
+            # Fail closed: only a published "unlocked" lets text through (null = unknown = locked).
+            if current_lock_state() != "unlocked":
+                logger.info("chat send refused: session locked or lock state unknown")
                 return chat_error(423, "session_locked")
             if entry is None:
                 event = chat_event_log.append_event(
@@ -175,15 +179,15 @@ def spool_without_event(kind: str, client_msg_id: str, text: Optional[str] = Non
     if CHAT_DIR is None:
         return chat_error(503, "chat unavailable")
     with SPOOL_LOCK:
-        ensure_ledger_seeded()
-        if LEDGER.get(client_msg_id) is not None:
+        ledger = SPOOL_ONLY_LEDGERS[kind]
+        if ledger.get(client_msg_id) is not None:
             return chat_json_response({"ok": True, "duplicate": True})
         try:
             chat_spool.write_spool_item(CHAT_DIR, kind, client_msg_id, text=text)
         except (OSError, chat_spool.ChatSpoolError) as write_error:
             logger.error("chat %s failed (%s)", kind, type(write_error).__name__)
             return chat_error(500, "chat unavailable")
-        LEDGER.put(client_msg_id, None, spooled=True)
+        ledger.put(client_msg_id, None, spooled=True)
     logger.info("chat %s: spooled", kind)
     return chat_json_response({"ok": True, "duplicate": False})
 
@@ -212,7 +216,8 @@ def handle_chat_unlock(_match, _query, raw_body: bytes, **_kwargs) -> Response:
     if payload is None or not chat_spool.is_valid_client_id(payload.get("client_msg_id")):
         return chat_error(400, "bad request")
     passphrase = payload.get("passphrase")
-    if not isinstance(passphrase, str) or not passphrase or len(passphrase) > MAX_PASSPHRASE_CHARS:
+    if (not isinstance(passphrase, str) or not passphrase or len(passphrase) > MAX_PASSPHRASE_CHARS
+            or not is_utf8_encodable(passphrase)):
         return chat_error(400, "bad passphrase")
     return spool_without_event("unlock", payload["client_msg_id"], text=passphrase)
 

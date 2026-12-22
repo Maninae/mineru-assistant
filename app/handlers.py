@@ -40,6 +40,7 @@ from http_helpers import (
     apply_security_headers,
     error_response,
     is_path_inside_allowlist,
+    is_utf8_encodable,
     json_response,
     safe_exists,
     safe_is_dir,
@@ -90,8 +91,15 @@ def serve_static_asset(rel_static_path: str) -> Tuple[int, Dict[str, str], bytes
     return 200, apply_security_headers(headers), body
 
 
-def serve_gate_html(rel_static_path: str) -> Tuple[int, Dict[str, str], bytes]:
-    """An HTML page whose content depends on the gate state: never cached.
+# `X-App-Page` names which page a navigation HTML response is: the service worker
+# caches navigation HTML only when it says `shell` (never the lock screen).
+APP_PAGE_HEADER = "X-App-Page"
+APP_PAGE_SHELL = "shell"
+APP_PAGE_LOCK = "lock"
+
+
+def serve_gate_html(rel_static_path: str, app_page: str) -> Tuple[int, Dict[str, str], bytes]:
+    """An HTML page whose content depends on the gate state: never cached, labelled.
 
     The dispatcher serves the lock screen at whatever URL was requested (usually
     `/`), so a cacheable copy would keep showing the lock page after unlock (and a
@@ -99,12 +107,14 @@ def serve_gate_html(rel_static_path: str) -> Tuple[int, Dict[str, str], bytes]:
     """
     status, headers, body = serve_static_asset(rel_static_path)
     headers["Cache-Control"] = "no-store"
+    if status == 200:
+        headers[APP_PAGE_HEADER] = app_page
     return status, headers, body
 
 
 def handle_root(_match: re.Match, _query: Dict) -> Tuple[int, Dict[str, str], bytes]:
     """GET / — the SPA shell (no-store: see serve_gate_html)."""
-    return serve_gate_html("index.html")
+    return serve_gate_html("index.html", APP_PAGE_SHELL)
 
 
 def handle_static(match: re.Match, _query: Dict) -> Tuple[int, Dict[str, str], bytes]:
@@ -319,8 +329,16 @@ def handle_raw_library(match: re.Match, _query: Dict) -> Tuple[int, Dict[str, st
     return safe_serve_file(target)
 
 
-def handle_sandbox_library(match: re.Match, _query: Dict) -> Tuple[int, Dict[str, str], bytes]:
-    """GET /sandbox/library/<source>/<relpath> — HTML only, strict CSP."""
+def handle_sandbox_library(match: re.Match, _query: Dict, headers=None) -> Tuple[int, Dict[str, str], bytes]:
+    """GET /sandbox/library/<source>/<relpath> — HTML only, strict sandbox CSP.
+
+    Only ever loaded by the app's `<iframe sandbox>`: a request whose
+    `Sec-Fetch-Dest` is present and not `iframe` (a top-level navigation, a
+    fetch, a worker) gets 403 before any file is read.
+    """
+    fetch_dest = headers.get("Sec-Fetch-Dest") if headers is not None else None
+    if fetch_dest is not None and fetch_dest.strip().lower() != "iframe":
+        return error_response(403, "forbidden")
     source = match.group("source")
     relpath = urllib.parse.unquote(match.group("relpath"))
     try:
@@ -332,6 +350,9 @@ def handle_sandbox_library(match: re.Match, _query: Dict) -> Tuple[int, Dict[str
     if target.suffix.lower() not in HTML_EXTENSIONS:
         return error_response(404, "not html")
     return safe_serve_file(target)
+
+
+handle_sandbox_library.wants_headers = True
 
 
 def handle_pulse(_match: re.Match, _query: Dict) -> Tuple[int, Dict[str, str], bytes]:
@@ -447,7 +468,7 @@ def handle_seen_post(_match: re.Match, _query: Dict, body: bytes, host: str = No
         return error_response(413, "body too large")
     try:
         payload = json.loads(body.decode(DEFAULT_TEXT_ENCODING) or "{}")
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         return error_response(400, "bad json")
     if not isinstance(payload, dict):
         return error_response(400, "expected object body")
@@ -523,7 +544,7 @@ def handle_lock_screen(_match, _query) -> Tuple[int, Dict[str, str], bytes]:
     """
     if not unlock_gate.is_gate_enabled():
         return error_response(404, "not found")
-    return serve_gate_html("lock.html")
+    return serve_gate_html("lock.html", APP_PAGE_LOCK)
 
 
 def parse_unlock_body(body: bytes) -> Tuple[str, bool]:
@@ -540,14 +561,14 @@ def parse_unlock_body(body: bytes) -> Tuple[str, bool]:
         return unlock_gate.DUMMY_PASSPHRASE_FOR_TIMING_UNIFORMITY, False
     try:
         payload = json.loads(body.decode(DEFAULT_TEXT_ENCODING) or "{}")
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         return unlock_gate.DUMMY_PASSPHRASE_FOR_TIMING_UNIFORMITY, False
     if not isinstance(payload, dict):
         return unlock_gate.DUMMY_PASSPHRASE_FOR_TIMING_UNIFORMITY, False
     submitted = payload.get("passphrase")
     if not isinstance(submitted, str) or not submitted:
         return unlock_gate.DUMMY_PASSPHRASE_FOR_TIMING_UNIFORMITY, False
-    if len(submitted) > unlock_gate.MAX_PASSPHRASE_LENGTH:
+    if len(submitted) > unlock_gate.MAX_PASSPHRASE_LENGTH or not is_utf8_encodable(submitted):
         return unlock_gate.DUMMY_PASSPHRASE_FOR_TIMING_UNIFORMITY, False
     return submitted, True
 

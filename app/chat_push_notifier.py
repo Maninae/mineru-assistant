@@ -49,25 +49,52 @@ NOTIFIER_ERROR_BACKOFF_SECONDS = 30.0
 # Open turns remembered at once (a turn whose end never arrives must not grow memory).
 MAX_OPEN_TURNS = 64
 
-MARKDOWN_STRIP_RULES = [
-    (re.compile(r"```[^\n]*\n?"), ""),                       # code fence markers (keep the code)
-    (re.compile(r"!\[([^\]]*)\]\([^)]*\)"), r"\1"),          # images -> alt text
-    (re.compile(r"\[([^\]]*)\]\([^)]*\)"), r"\1"),           # links -> link text
-    (re.compile(r"<[^>\n]+>"), ""),                          # inline HTML tags
-    (re.compile(r"(?m)^\s{0,3}(#{1,6}|>+|[-*+]|\d+[.)])\s+"), ""),  # headings, quotes, list markers
-    (re.compile(r"(?m)^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$"), ""),  # table separator rows
-    (re.compile(r"(?m)^\s*([-*_]\s*){3,}$"), ""),            # horizontal rules
-    (re.compile(r"\|"), " "),                                # table cell pipes
-    (re.compile(r"(\*\*|__|\*|_|~~|`)"), ""),                # emphasis, strike, inline code ticks
+# Only PREVIEW_MAX_CHARS survive, so never scan more than this much markdown: the
+# strip below is linear in its input and this cap bounds the input (a reply can be
+# up to the event cap, 512 KiB).
+PREVIEW_SCAN_MAX_CHARS = 2000
+
+# Per-line patterns only: none can cross a newline, so cost is bounded by line length.
+INLINE_STRIP_RULES = [
+    (re.compile(r"!\[([^\]\n]*)\]\([^)\n]*\)"), r"\1"),   # images -> alt text
+    (re.compile(r"\[([^\]\n]*)\]\([^)\n]*\)"), r"\1"),    # links -> link text
+    (re.compile(r"<[^>\n]+>"), ""),                           # inline HTML tags
+    (re.compile(r"\|"), " "),                                 # table cell pipes
+    (re.compile(r"\*\*|__|\*|_|~~|`"), ""),                    # emphasis, strike, inline code ticks
 ]
+LINE_PREFIX_PATTERN = re.compile(r"[ \t]{0,3}(?:#{1,6}|>+|[-*+]|\d{1,9}[.)])[ \t]+")
+TABLE_SEPARATOR_CHARS = frozenset("|:- \t")
+RULE_LINE_CHARS = ({"-"}, {"*"}, {"_"})
+
+
+def is_dropped_markdown_line(stripped_line: str) -> bool:
+    """Code fence markers, table separator rows and horizontal rules carry no preview text."""
+    if stripped_line.startswith("```"):
+        return True
+    if "---" in stripped_line and set(stripped_line) <= TABLE_SEPARATOR_CHARS:
+        return True
+    compact = stripped_line.replace(" ", "").replace("\t", "")
+    return len(compact) >= 3 and set(compact) in RULE_LINE_CHARS
 
 
 def markdown_to_preview(markdown_text: str) -> str:
-    """Plain one-line preview: markdown stripped, whitespace collapsed, capped with an ellipsis."""
-    plain = markdown_text
-    for pattern, replacement in MARKDOWN_STRIP_RULES:
-        plain = pattern.sub(replacement, plain)
-    plain = " ".join(plain.split())
+    """Plain one-line preview: markdown stripped, whitespace collapsed, capped with an ellipsis.
+
+    Linear time: the input is cut to PREVIEW_SCAN_MAX_CHARS first and every rule works
+    within one line (no pattern that can backtrack across a run of blank lines).
+    """
+    kept_words: List[str] = []
+    for line in markdown_text[:PREVIEW_SCAN_MAX_CHARS].split("\n"):
+        stripped_line = line.strip()
+        if not stripped_line or is_dropped_markdown_line(stripped_line):
+            continue
+        prefix_match = LINE_PREFIX_PATTERN.match(line)
+        if prefix_match:
+            line = line[prefix_match.end():]
+        for pattern, replacement in INLINE_STRIP_RULES:
+            line = pattern.sub(replacement, line)
+        kept_words.extend(line.split())
+    plain = " ".join(kept_words)
     if not plain:
         return PREVIEW_FALLBACK
     if len(plain) <= PREVIEW_MAX_CHARS:

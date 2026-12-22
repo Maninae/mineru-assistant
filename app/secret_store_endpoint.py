@@ -108,7 +108,7 @@ def parse_json_object(raw_body: bytes) -> Dict:
     """The body as a dict, or {} for anything else (bad UTF-8, bad JSON, a non-object)."""
     try:
         parsed = json.loads(raw_body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
 

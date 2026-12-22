@@ -388,6 +388,13 @@ def send_all(title: str, body: str, url: Optional[str], tag: Optional[str]) -> i
     return 0
 
 
+def parse_fragment_url(raw_value: str) -> str:
+    """--url must be an in-app fragment ('#...'), so `navigate` can never leave the app's origin."""
+    if not raw_value.startswith("#") or any(char in raw_value for char in "\r\n"):
+        raise argparse.ArgumentTypeError("--url must start with '#'")
+    return raw_value
+
+
 def parse_args(argv: List[str]) -> argparse.Namespace:
     """CLI: --title required; exactly one of --body / --body-stdin; --url / --tag optional."""
     parser = argparse.ArgumentParser(description="Send a Web Push notification to every stored subscription.")
@@ -396,7 +403,8 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     body_source.add_argument("--body", help="One-line teaser / body text.")
     body_source.add_argument("--body-stdin", action="store_true",
                              help="Read the body from stdin (keeps private text out of argv).")
-    parser.add_argument("--url", default=None, help="Deep-link URL fragment, e.g. '#brief/morning/2026-08-20.md'.")
+    parser.add_argument("--url", default=None, type=parse_fragment_url,
+                        help="Deep-link URL fragment, e.g. '#brief/morning/2026-08-20.md' (must start with '#').")
     parser.add_argument("--tag", default=None,
                         help="Notification tag — replaces an earlier notification with the same tag on the device.")
     return parser.parse_args(argv)

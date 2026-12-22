@@ -57,7 +57,7 @@ def parse_answer_text_from_body(body: bytes) -> Tuple[Optional[str], Optional[Re
         return None, error_response(413, "body too large")
     try:
         payload = json.loads(body.decode(DEFAULT_TEXT_ENCODING) or "{}")
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         return None, error_response(400, "bad json")
     if not isinstance(payload, dict):
         return None, error_response(400, "expected object body")

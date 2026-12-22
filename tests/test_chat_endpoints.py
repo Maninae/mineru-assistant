@@ -54,6 +54,8 @@ class ChatHttpTestBase(_HttpTestCaseBase):
         patcher.start()
         self.addCleanup(patcher.stop)
         chat_endpoints.LEDGER.clear()
+        for spool_only_ledger in chat_endpoints.SPOOL_ONLY_LEDGERS.values():
+            spool_only_ledger.clear()
         chat_log_head.HEADS.clear()
         for limiter in (chat_endpoints.SEND_LIMITER, chat_endpoints.UNLOCK_LIMITER, chat_endpoints.PRESENCE_LIMITER):
             limiter.reset()
@@ -102,6 +104,13 @@ class ChatHttpTestBase(_HttpTestCaseBase):
 
     def log_events(self):
         return list(chat_event_log.iter_log_events(self.chat_dir / chat_event_log.LOG_FILENAME))
+
+    def publish_lock_state(self, lock_state):
+        """What the daemon does at start and on every change: a notice carrying meta.lock."""
+        return chat_event_log.append_event(self.chat_dir, "notice", "webchat", meta={"lock": lock_state})["seq"]
+
+    def user_msg_events(self):
+        return [event for event in self.log_events() if event["type"] == "user_msg"]
 
     def spool_files(self):
         inbound = self.chat_dir / "inbound"
@@ -188,21 +197,27 @@ class WriteGuardTest(ChatHttpTestBase):
 
 
 class SendTest(ChatHttpTestBase):
+    """Sends with the daemon's lock state published as unlocked (seq 1), as in normal operation."""
+
+    def setUp(self):
+        super().setUp()
+        self.publish_lock_state("unlocked")
+
     def test_send_appends_event_then_spools_with_its_seq(self):
         status, headers, body = self.send("msg_00000001", SECRET_TEXT)
         self.assertEqual(status, 200)
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertEqual(headers["X-Frame-Options"], "DENY")
         reply = json.loads(body)
-        self.assertEqual(reply, {"ok": True, "seq": 1, "client_msg_id": "msg_00000001", "duplicate": False})
-        [event] = self.log_events()
+        self.assertEqual(reply, {"ok": True, "seq": 2, "client_msg_id": "msg_00000001", "duplicate": False})
+        [event] = self.user_msg_events()
         self.assertEqual((event["type"], event["origin"], event["body"]), ("user_msg", "webchat", SECRET_TEXT))
         self.assertEqual(event["meta"], {"client_msg_id": "msg_00000001"})
         [spool_file] = self.spool_files()
         self.assertTrue(spool_file.name.endswith("-msg_00000001.json"))
         self.assertEqual(stat.S_IMODE(os.stat(spool_file).st_mode), 0o600)
         record = json.loads(spool_file.read_text())
-        self.assertEqual((record["kind"], record["text"], record["user_msg_seq"]), ("text", SECRET_TEXT, 1))
+        self.assertEqual((record["kind"], record["text"], record["user_msg_seq"]), ("text", SECRET_TEXT, 2))
         self.assertFalse(any(SECRET_TEXT in line or "msg_00000001" in line for line in self.log_lines))
 
     def test_resend_is_a_duplicate_with_the_same_seq(self):
@@ -210,8 +225,8 @@ class SendTest(ChatHttpTestBase):
         status, _, body = self.send("msg_00000001")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["duplicate"], True)
-        self.assertEqual(json.loads(body)["seq"], 1)
-        self.assertEqual(len(self.log_events()), 1)
+        self.assertEqual(json.loads(body)["seq"], 2)
+        self.assertEqual(len(self.user_msg_events()), 1)
         self.assertEqual(len(self.spool_files()), 1)
 
     def append_user_msg(self, client_msg_id):
@@ -253,14 +268,14 @@ class SendTest(ChatHttpTestBase):
         status, headers, body = self.send("msg_locked_01", SECRET_PASSPHRASE)
         self.assertEqual((status, json.loads(body)), (423, {"error": "session_locked"}))
         self.assertEqual(headers["Cache-Control"], "no-store")
-        self.assertEqual([event["type"] for event in self.log_events()], ["notice"])
+        self.assertEqual([event["type"] for event in self.log_events()], ["notice", "notice"])
         self.assertEqual(self.spool_files(), [])
         self.assertFalse(any(SECRET_PASSPHRASE in line for line in self.log_lines))
         # Pause and unlock still work while locked.
         self.assertEqual(self.post("/api/chat/pause", {"client_msg_id": "pause_lock1"})[0], 200)
         chat_event_log.append_event(self.chat_dir, "notice", "webchat", meta={"lock": "unlocked"})
         status, _, body = self.send("msg_locked_01", "now fine")
-        self.assertEqual((status, json.loads(body)["seq"]), (200, 3))
+        self.assertEqual((status, json.loads(body)["seq"]), (200, 4))
 
     def test_resend_of_a_delivered_message_stays_a_duplicate_while_locked(self):
         self.send("msg_before_lock")
@@ -280,9 +295,9 @@ class SendTest(ChatHttpTestBase):
         self.assertEqual(status, 500)
         status, _, body = self.send("msg_retry_01")
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["seq"], 1)
+        self.assertEqual(json.loads(body)["seq"], 2)
         self.assertEqual(json.loads(body)["duplicate"], False)
-        self.assertEqual([event["type"] for event in self.log_events()], ["user_msg"])
+        self.assertEqual([event["type"] for event in self.log_events()], ["notice", "user_msg"])
         self.assertEqual(len(self.spool_files()), 1)
 
     def test_text_and_id_validation(self):
@@ -352,6 +367,7 @@ class PauseAndUnlockTest(ChatHttpTestBase):
         status, headers, _ = self.post("/api/chat/unlock", {"client_msg_id": "unlock_20", "passphrase": "p"})
         self.assertEqual(status, 429)
         self.assertIn("Retry-After", headers)
+        self.publish_lock_state("unlocked")
         self.assertEqual(self.send("msg_after_unlock")[0], 200)   # the send limit is separate
 
 

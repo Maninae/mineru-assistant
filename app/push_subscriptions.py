@@ -35,6 +35,7 @@ import stat
 import tempfile
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -66,29 +67,49 @@ MAX_AUTH_LENGTH = 32
 # add still succeeds.
 MAX_SUBSCRIPTIONS = 32
 
+# The browser push services a real subscription can point at. Anything else
+# (IP literals, router names, link-local metadata hosts) would turn push_send.py
+# into a POST-anywhere client from this machine.
+PUSH_SERVICE_EXACT_HOSTS = frozenset({"fcm.googleapis.com"})
+PUSH_SERVICE_HOST_SUFFIXES = (".push.apple.com", ".push.services.mozilla.com", ".notify.windows.com")
+HTTPS_DEFAULT_PORT = 443
+
 BASE64URL_ALPHABET = frozenset(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 )
 
 
-def is_valid_endpoint(candidate: Any) -> bool:
-    """True iff `candidate` looks like a valid Web Push endpoint.
+def is_known_push_service_host(hostname: str) -> bool:
+    """fcm.googleapis.com, or a subdomain of push.apple.com / push.services.mozilla.com / notify.windows.com."""
+    return hostname in PUSH_SERVICE_EXACT_HOSTS or hostname.endswith(PUSH_SERVICE_HOST_SUFFIXES)
 
-    - Real subscription endpoints from Apple / FCM / Mozilla are always
-      https:// URLs; the browser can't hand us anything else.
+
+def is_valid_endpoint(candidate: Any) -> bool:
+    """True iff `candidate` is an https URL on a known browser push service.
+
+    - Host must be fcm.googleapis.com or under *.push.apple.com,
+      *.push.services.mozilla.com, *.notify.windows.com; no userinfo, port 443 only.
+      Stored subscriptions are re-checked on load, so an old entry outside the
+      list is skipped by push_send.py too.
     - Loopback http:// endpoints (`http://127.0.0.1:PORT/...`,
       `http://localhost:PORT/...`) are accepted ONLY when the env var
-      `MINERU_ALLOW_LOOPBACK_PUSH_ENDPOINTS=1` is set — which mock push-service
-      tests set for themselves. Production defaults to https-only, so a stored
-      subscription can never make push_send POST to a loopback service on the
-      mini (blind-SSRF hardening; security review 2026-08-20).
+      `MINERU_ALLOW_LOOPBACK_PUSH_ENDPOINTS=1` is set, which mock push-service
+      tests set for themselves.
     """
     if not isinstance(candidate, str):
         return False
     if not (0 < len(candidate) <= MAX_ENDPOINT_LENGTH):
         return False
     if candidate.startswith("https://"):
-        return True
+        try:
+            split = urllib.parse.urlsplit(candidate)
+            port = split.port
+        except ValueError:
+            return False
+        hostname = (split.hostname or "").lower()
+        if "@" in split.netloc or port not in (None, HTTPS_DEFAULT_PORT):
+            return False
+        return is_known_push_service_host(hostname)
     if os.environ.get("MINERU_ALLOW_LOOPBACK_PUSH_ENDPOINTS") == "1" and (
         candidate.startswith("http://127.0.0.1:") or candidate.startswith("http://localhost:")
     ):

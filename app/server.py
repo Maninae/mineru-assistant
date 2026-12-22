@@ -20,12 +20,13 @@ every request equally:
 Python 3.9-compatible (system /usr/bin/python3). Stdlib only.
 """
 
+import http
 import http.server
 import ipaddress
 import logging
 import re
+import select
 import socket
-import socketserver
 import sys
 import urllib.parse
 from typing import Callable, Dict, List, Optional, Set, Tuple
@@ -41,6 +42,7 @@ from config import (
     build_allowed_origins,
 )
 import brief_answer_endpoint
+from bounded_http_server import ThreadingHttpServer  # noqa: F401  (re-exported: tests and main use server.ThreadingHttpServer)
 import chat_endpoints
 import chat_presence
 import chat_push_notifier
@@ -156,6 +158,11 @@ def request_accepts_html(headers) -> bool:
 
 
 JSON_CONTENT_TYPE = "application/json"
+# Every method the dispatcher serves (HEAD runs as GET); anything else is 405 after the Host check.
+DISPATCHED_METHODS = frozenset({"GET", "POST"})
+# Socket timeout for reading the request line, headers and body (slowloris defense).
+# The SSE stream replaces it with chat_stream.STREAM_WRITE_TIMEOUT_SECONDS after its headers.
+REQUEST_READ_TIMEOUT_SECONDS = 15
 
 
 # --- HTTP handler -------------------------------------------------------------
@@ -171,6 +178,8 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
     # Bland server identity — no framework or Python version disclosed.
     server_version = "Mineru"
     sys_version = ""
+    # StreamRequestHandler applies this to the socket: an idle or trickling client is dropped.
+    timeout = REQUEST_READ_TIMEOUT_SECONDS
 
     # Populated at startup with the port-parameterized allowlists.
     allowed_hosts: Set[str] = set()
@@ -199,13 +208,35 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
         self.dispatch("POST")
 
     def do_OPTIONS(self) -> None:
-        """No-op OPTIONS handler — 405s every preflight.
+        """OPTIONS goes through the dispatcher's Host check, then 405 (no CORS preflight ever succeeds)."""
+        self.dispatch("OPTIONS")
 
-        The write API only accepts same-origin POSTs (Content-Type=JSON), and
-        we never want a CORS preflight to succeed here. Returning 405 for
-        every OPTIONS keeps that door closed.
+    def __getattr__(self, name: str):
+        """Route every other `do_<METHOD>` through the dispatcher (Host check, then 405).
+
+        BaseHTTPRequestHandler looks methods up with hasattr; without this an unknown
+        method gets Python's own HTML 501 page, which skips the Host allowlist.
         """
-        status, headers_out, body = error_response(405, "method not allowed")
+        if name.startswith("do_"):
+            return lambda: self.dispatch(name[3:])
+        raise AttributeError(name)
+
+    def send_error(self, code: int, message: Optional[str] = None, explain: Optional[str] = None) -> None:
+        """Framework-level errors (bad request line, URI too long, ...) as our JSON error with security headers.
+
+        The status phrase is fixed text: the request line is never reflected.
+        """
+        self.close_connection = True
+        # A malformed request line leaves the parser at HTTP/0.9, which writes the body with
+        # no status line or headers (so no security headers): always answer as HTTP/1.0.
+        if getattr(self, "request_version", "HTTP/0.9") == "HTTP/0.9":
+            self.request_version = "HTTP/1.0"
+        try:
+            phrase = http.HTTPStatus(code).phrase.lower()
+        except ValueError:
+            phrase = "error"
+        status, headers_out, body = error_response(code, phrase)
+        headers_out["Connection"] = "close"
         self.write_response(status, headers_out, body)
 
     def dispatch(self, method: str) -> None:
@@ -217,6 +248,10 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
             logger.info("host rejected: %r", host_header)
             status, headers_out, body = error_response(421, "misdirected request")
             self.write_response(status, headers_out, body)
+            return
+
+        if method not in DISPATCHED_METHODS:
+            self.write_response(*error_response(405, "method not allowed"))
             return
 
         split = urllib.parse.urlsplit(self.path)
@@ -270,7 +305,13 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
                     if length < 0 or length > max_body_bytes:
                         status, headers_out, body = error_response(413, "body too large")
                     else:
-                        raw_body = self.rfile.read(length) if length else b""
+                        raw_body = self.read_request_body(length)
+                        if raw_body is None:
+                            return   # client stalled or vanished mid-body: no handler runs, nothing counted
+                        if len(raw_body) != length:
+                            self.close_connection = True
+                            self.write_response(*error_response(400, "incomplete body"))
+                            return
                         # `host` threads the (already Host-allowlist-validated) request
                         # Host into wants_body handlers. handle_unlock uses it to decide
                         # whether the Set-Cookie carries `Secure` (on for the HTTPS
@@ -295,6 +336,31 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
             return
         status, headers_out, body = error_response(404, "not found")
         self.write_response(status, headers_out, body)
+
+    def read_request_body(self, length: int) -> Optional[bytes]:
+        """The declared body, possibly short if the client closed early; None on a read timeout/error.
+
+        A body that never fully arrives must never reach a handler (an unlock attempt
+        would otherwise count as a failed passphrase).
+        """
+        if not length:
+            return b""
+        try:
+            return self.rfile.read(length)
+        except OSError:
+            self.close_connection = True
+            logger.info("request body read timed out or failed; connection dropped")
+            return None
+
+    def client_has_disconnected(self) -> bool:
+        """True once the peer closed its side (readable socket that peeks zero bytes). Never blocks."""
+        try:
+            readable, _, _ = select.select([self.connection], [], [], 0)
+            if not readable:
+                return False
+            return self.connection.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):
+            return True
 
     @staticmethod
     def client_source_from_headers(headers) -> Optional[str]:
@@ -365,14 +431,14 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 self.wfile.flush()
 
-            response.produce(write_chunk)
+            response.produce(write_chunk, self.client_has_disconnected)
         except (BrokenPipeError, ConnectionResetError, socket.timeout, OSError):
             pass   # client went away or stalled past the write timeout
         finally:
             response.release()
 
     def write_response(self, status: int, headers_out: Dict[str, str], body: bytes) -> None:
-        if urllib.parse.urlsplit(self.path).path.startswith(NO_STORE_PATH_PREFIX):
+        if urllib.parse.urlsplit(getattr(self, "path", "") or "").path.startswith(NO_STORE_PATH_PREFIX):
             headers_out = dict(headers_out, **{"Cache-Control": "no-store"})
         self.send_response(status)
         for key, value in headers_out.items():
@@ -386,12 +452,6 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 # Client hung up mid-write; nothing meaningful to log.
                 pass
-
-
-class ThreadingHttpServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
-    """Threaded so a slow file read doesn't wedge the sidebar."""
-    daemon_threads = True
-    allow_reuse_address = True
 
 
 # --- Entry point --------------------------------------------------------------

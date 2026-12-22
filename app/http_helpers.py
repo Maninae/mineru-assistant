@@ -79,6 +79,9 @@ BASE_SECURITY_HEADERS: Dict[str, str] = {
 # app shell (the shell keeps DEFAULT_CSP with its strict `script-src 'self'`),
 # and NEVER widen script-src beyond 'unsafe-inline'.
 SANDBOX_HTML_CSP = (
+    # `sandbox allow-scripts` gives the page an opaque origin even when it is opened
+    # top-level (not inside the app's iframe): no cookies, storage, caches or same-origin API.
+    "sandbox allow-scripts; "
     "default-src 'none'; "
     "script-src 'unsafe-inline'; "
     "img-src data: blob:; "
@@ -110,18 +113,28 @@ def apply_security_headers(headers: Dict[str, str]) -> Dict[str, str]:
     return merged
 
 
+def is_utf8_encodable(text: str) -> bool:
+    """False for strings JSON can carry but UTF-8 cannot (lone surrogates such as "\\ud800")."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 class StreamingResponse:
     """A response whose body is produced incrementally after the headers go out.
 
     Args:
         status / headers: sent first; the dispatcher re-applies the security headers.
-        produce: called with a `write(bytes)` that raises OSError once the client is gone.
+        produce: called with `write(bytes)` (raises OSError once the client is gone) and
+            `client_gone()` (non-blocking: True once the peer closed its side).
         release: always called exactly once afterwards (also for HEAD and on errors).
     - No Content-Length: the connection closes when `produce` returns.
     """
 
     def __init__(self, status: int, headers: Dict[str, str],
-                 produce: Callable[[Callable[[bytes], None]], None],
+                 produce: Callable[[Callable[[bytes], None], Callable[[], bool]], None],
                  release: Callable[[], None]) -> None:
         self.status = status
         self.headers = headers
