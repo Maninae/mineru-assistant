@@ -1,36 +1,40 @@
 /*
  * Service worker: app shell cache + Web Push receiver.
  *
- * Two responsibilities:
+ *   1. Cache the shell (index HTML + the static assets below) so the UI comes up
+ *      offline with the DOMPurify sanitizer available.
+ *   2. Receive Web Push notifications (scripts/push_send.py), show them, and on
+ *      tap route an open window (or a new one) to the deep-link hash.
  *
- *   1. Cache the shell (HTML, CSS, JS, vendored marked + purify, favicon) so
- *      the UI comes up fast on repeat visits and, more importantly, so an
- *      OFFLINE first-load still has the DOMPurify sanitizer available —
- *      without it the markdown pipeline would render unsanitized HTML.
- *      Never caches /api/* — those are freshness-sensitive.
+ * Cache rules (security contract, phase-2 CONTRACTS.md section 14):
+ * - Navigation HTML is cached ONLY when the response says `X-App-Page: shell`
+ *   (the lock screen says `lock`), and only for `/`. Navigations are
+ *   network-first; the cached shell is an offline fallback only.
+ * - Otherwise only the exact same-origin paths in STATIC_ASSETS are cached
+ *   (no query strings). Never /api/*, /raw/*, /sandbox/*, /secret*, /lock.
+ * - Everything is network-first: a cache entry is served only when the network
+ *   fails, so an entry written by any other same-origin script is overwritten
+ *   on the next online load instead of being served.
+ * - install starts from an EMPTY cache (a same-origin script could have
+ *   pre-created the next cache name) and activate deletes every other cache,
+ *   so a poisoned older cache cannot survive an upgrade.
  *
- *   2. Receive Web Push notifications sent by scripts/push_send.py, show a
- *      lock-screen notification, and — on tap — focus an existing app window
- *      or open one at the deep-link hash carried in the payload.
- *
- * The SHELL_CACHE version suffix is the cache-bust key: bump it whenever
- * SHELL_ASSETS changes so old clients drop the stale cache on activate.
- * v9: answer composer in the reader (inbox.js + components.css).
- * v10: composer split into answer_composer.js; notes on every markdown file.
- * v12: the /secret store form bypasses the service worker entirely.
- * v13: web chat (chat_*.js, chat.css); /api/chat/* bypasses the worker.
- * v14: chat_messages.css + chat_presence.js split out.
+ * Bump SHELL_CACHE whenever STATIC_ASSETS or these rules change.
+ * v13: web chat. v14: chat_messages.css + chat_presence.js.
+ * v15: shell-only navigation caching, static allowlist, wipe-all on upgrade.
  */
 
-const SHELL_CACHE = 'mineru-shell-v14';
-const SHELL_ASSETS = [
-  '/',
+const SHELL_CACHE = 'mineru-shell-v15';
+const SHELL_PATH = '/';
+const PAGE_HEADER = 'X-App-Page';
+const STATIC_ASSETS = [
   '/static/css/tokens.css',
   '/static/css/layout.css',
   '/static/css/components.css',
   '/static/css/chat.css',
   '/static/css/chat_messages.css',
   '/static/js/api.js',
+  '/static/js/router.js',
   '/static/js/theme.js',
   '/static/js/search.js',
   '/static/js/answer_composer.js',
@@ -53,10 +57,32 @@ const SHELL_ASSETS = [
   '/manifest.webmanifest',
 ];
 
+const STATIC_ASSET_SET = new Set(STATIC_ASSETS);
+
+function isCacheableResponse(response) {
+  return !!response && response.ok && response.type === 'basic' && !response.redirected;
+}
+
+function isShellResponse(response) {
+  return isCacheableResponse(response) && response.headers.get(PAGE_HEADER) === 'shell';
+}
+
+async function cacheShellIfGenuine(response) {
+  if (!isShellResponse(response)) return;
+  const cache = await caches.open(SHELL_CACHE);
+  await cache.put(SHELL_PATH, response.clone());
+}
+
 // ---- Lifecycle ---------------------------------------------------------------
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS)).catch(() => {}));
+  event.waitUntil((async () => {
+    await caches.delete(SHELL_CACHE);
+    const cache = await caches.open(SHELL_CACHE);
+    await cache.addAll(STATIC_ASSETS);
+    const shell = await fetch(SHELL_PATH, { cache: 'no-store' });
+    await cacheShellIfGenuine(shell);
+  })().catch(() => {}));
   self.skipWaiting();
 });
 
@@ -67,36 +93,46 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// ---- Fetch: API network-first, shell cache-first ----------------------------
+// ---- Fetch -------------------------------------------------------------------
 
 self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url);
+  const request = event.request;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  // The /secret store form is served no-store; never route it (or its assets) through any cache.
-  // Chat is live state (SSE stream, sends, presence): never cached, never intercepted.
-  if (url.pathname.startsWith('/api/chat/')) return;
-  if (url.pathname === '/secret' || url.pathname === '/secret/' || url.pathname.startsWith('/static/secret/') || url.pathname.startsWith('/api/secret/')) return;
 
-  // Network-first for the API + sandboxed HTML: stale data would be worse
-  // than a spinner. Fall back to cache only if network is truly gone.
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/raw/') || url.pathname.startsWith('/sandbox/')) {
-    event.respondWith(fetch(event.request).catch(() => caches.match(event.request)));
+  if (request.mode === 'navigate') {
+    // Only the app shell at `/` is ever served from cache, and only when offline.
+    if (url.pathname !== SHELL_PATH) return;
+    event.respondWith((async () => {
+      try {
+        const response = await fetch(request);
+        await cacheShellIfGenuine(response);
+        return response;
+      } catch (offline) {
+        const cached = await caches.match(SHELL_PATH, { cacheName: SHELL_CACHE });
+        if (cached) return cached;
+        throw offline;
+      }
+    })());
     return;
   }
 
-  // Shell: cache-first with a background refresh.
-  event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const network = fetch(event.request).then((response) => {
-        if (response && response.ok) {
-          const clone = response.clone();
-          caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, clone)).catch(() => {});
-        }
-        return response;
-      }).catch(() => cached);
-      return cached || network;
-    })
-  );
+  // Static assets: exact allowlisted path, no query; network-first, so a cache entry is
+  // only ever served offline and every online load overwrites it. Everything else: network.
+  if (url.search || !STATIC_ASSET_SET.has(url.pathname)) return;
+  event.respondWith((async () => {
+    const cache = await caches.open(SHELL_CACHE);
+    try {
+      const response = await fetch(request);
+      if (isCacheableResponse(response)) await cache.put(url.pathname, response.clone());
+      return response;
+    } catch (offline) {
+      const cached = await cache.match(url.pathname);
+      if (cached) return cached;
+      throw offline;
+    }
+  })());
 });
 
 // ---- Web Push: showNotification + notificationclick -------------------------

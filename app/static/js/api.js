@@ -296,7 +296,23 @@
   // DOMPurify strips exactly that class of content. The CSP is the second
   // line of defense (blocks inline JS execution even if a payload slips
   // through) but DOMPurify is the primary sanitizer.
-  const MARKDOWN_ALLOWED_URI_RE = /^(?:https?:|mailto:|tel:|#|\/|\.\/|\.\.\/)/i;
+  //
+  // - Links: only http(s), mailto and in-app `#` hashes. No `/...` or relative
+  //   paths: a same-origin path can reach routes that are not meant to be opened
+  //   top-level (e.g. /sandbox/*). Workspace paths are linkified separately below.
+  // - No id / name / class / style: rendered content must not clobber or imitate
+  //   app chrome (getElementById lookups, notice styling).
+  // - No form controls, image maps, or embedded documents.
+  const MARKDOWN_ALLOWED_URI_RE = /^(?:https?:|mailto:|#)/i;
+  const MARKDOWN_FORBID_TAGS = [
+    'style', 'script', 'meta', 'link', 'base',
+    'form', 'input', 'button', 'textarea', 'select', 'option',
+    'iframe', 'frame', 'object', 'embed', 'area', 'map',
+  ];
+  const MARKDOWN_FORBID_ATTR = [
+    'id', 'name', 'class', 'style', 'formaction', 'srcdoc', 'srcset', 'usemap', 'target',
+    'onload', 'onerror', 'onclick', 'onfocus', 'onblur', 'onmouseover', 'onmouseout', 'onkeyup', 'onkeydown',
+  ];
 
   function renderMarkdownSafe(text) {
     const rendered = marked.parse(text || '', { breaks: true, gfm: true });
@@ -304,15 +320,19 @@
       USE_PROFILES: { html: true },
       ALLOW_DATA_ATTR: false,
       ALLOWED_URI_REGEXP: MARKDOWN_ALLOWED_URI_RE,
-      FORBID_TAGS: ['style', 'form', 'iframe', 'object', 'embed', 'input', 'button', 'meta', 'link', 'script'],
-      FORBID_ATTR: ['style', 'formaction', 'onload', 'onerror', 'onclick', 'onfocus', 'onblur', 'onmouseover', 'onmouseout', 'onkeyup', 'onkeydown', 'srcdoc'],
+      FORBID_TAGS: MARKDOWN_FORBID_TAGS,
+      FORBID_ATTR: MARKDOWN_FORBID_ATTR,
     });
   }
 
+  // After sanitization: external links open in a new tab without an opener;
+  // in-app `#` links stay in this tab. A link with no href is left inert.
   function decorateReaderLinks(root) {
-    // After sanitization is done: make external links open in a new tab.
-    // Sanitizer already stripped javascript:/data: schemes.
-    root.querySelectorAll('a').forEach(function (a) {
+    root.querySelectorAll('a[href]').forEach(function (a) {
+      if (a.getAttribute('href').charAt(0) === '#') {
+        a.removeAttribute('target');
+        return;
+      }
       a.setAttribute('target', '_blank');
       a.setAttribute('rel', 'noopener noreferrer');
     });

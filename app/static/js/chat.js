@@ -35,7 +35,15 @@
     presence: null, typingRow: null, unlockTimer: null, lastAppended: null,
   };
 
-  function $(id) { return document.getElementById(id); }
+  // Chat chrome nodes are captured once in init(), before any bubble exists, so a
+  // later lookup can never resolve to an element injected inside rendered content.
+  const CHROME_IDS = [
+    'app-shell', 'chat-view', 'chat-conn', 'chat-banner', 'chat-scroll', 'chat-empty', 'chat-unavailable',
+    'chat-log', 'chat-pending', 'chat-typing-slot', 'chat-jump', 'chat-composer', 'chat-input', 'chat-pass',
+    'chat-send', 'chat-hint',
+  ];
+  const nodes = {};
+  function $(id) { return nodes[id]; }
 
   // ---- event application ---------------------------------------------------
 
@@ -276,6 +284,7 @@
 
   function init() {
     state.initialized = true;
+    CHROME_IDS.forEach(function (id) { nodes[id] = document.getElementById(id); });
     state.presence = window.MineruChatPresence.create(window.MineruChatOutbox.newClientMsgId(),
       function () { return state.active && !state.fatal; });
     state.composer = window.MineruChatComposer.attach({
