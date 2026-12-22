@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import re
+import threading
 import urllib.parse
 from typing import Dict, Tuple
 
@@ -34,6 +35,7 @@ import pulse as pulse_module
 import search as search_module
 import seen_ledger
 import unlock_gate
+import unlock_outcome_log
 from http_helpers import (
     DEFAULT_TEXT_ENCODING,
     MAX_JSON_BODY_BYTES,
@@ -621,6 +623,31 @@ def handle_unlock(_match, _query, body: bytes, host: str = None) -> Tuple[int, D
     if not unlock_gate.is_gate_enabled():
         return error_response(404, "not found")
 
+    # Steps 2-6 run one attempt at a time, so the lockout check and the recorded failure are
+    # atomic: concurrent guesses are evaluated in turn and meet the window the previous one opened.
+    if not UNLOCK_ATTEMPT_LOCK.acquire(timeout=UNLOCK_ATTEMPT_WAIT_SECONDS):
+        status, headers, body_bytes = error_response(429, "too many attempts, try again later")
+        headers["Retry-After"] = "1"
+        return status, headers, body_bytes
+    try:
+        return evaluate_unlock_attempt(body, host)
+    finally:
+        UNLOCK_ATTEMPT_LOCK.release()
+
+
+# One unlock attempt at a time; a caller waiting longer than this gets the uniform 429 + Retry-After 1.
+UNLOCK_ATTEMPT_LOCK = threading.Lock()
+UNLOCK_ATTEMPT_WAIT_SECONDS = 5.0
+
+
+def log_unlock_outcome(message: str) -> None:
+    """Unlock outcomes: always on the main log (outside the cookie-less budget) and in the private outcome log."""
+    logger.warning("passphrase-gate: %s", message)
+    unlock_outcome_log.record_unlock_outcome(message)
+
+
+def evaluate_unlock_attempt(body: bytes, host: str) -> Tuple[int, Dict[str, str], bytes]:
+    """Steps 2-6 of `handle_unlock` (see its docstring). Caller holds UNLOCK_ATTEMPT_LOCK."""
     # 2. Lockout gate — no compute for locked-out callers.
     retry_after = unlock_gate.current_lockout_retry_after()
     if retry_after is not None:
@@ -654,7 +681,7 @@ def handle_unlock(_match, _query, body: bytes, host: str = None) -> Tuple[int, D
         token = unlock_gate.mint_and_store_token()
         unlock_gate.reset_lockout()
         # Unlock outcomes are always logged, outside the cookie-less log budget (contract #15/#16); no secret.
-        logger.warning("passphrase-gate: unlock succeeded; a new device is remembered")
+        log_unlock_outcome("unlock succeeded; a new device is remembered")
         body_bytes = json.dumps({"ok": True}).encode(DEFAULT_TEXT_ENCODING)
         headers = {
             "Content-Type": "application/json; charset=utf-8",
@@ -665,7 +692,7 @@ def handle_unlock(_match, _query, body: bytes, host: str = None) -> Tuple[int, D
         return 200, apply_security_headers(headers), body_bytes
 
     failure_count, lockout_seconds = unlock_gate.record_failed_unlock()
-    logger.warning("passphrase-gate: failed unlock attempt (%d in a row)", failure_count)
+    log_unlock_outcome("failed unlock attempt (%d in a row)" % failure_count)
     if lockout_seconds > 0:
-        logger.warning("passphrase-gate: lockout started for %d s after %d failures", lockout_seconds, failure_count)
+        log_unlock_outcome("lockout started for %d s after %d failures" % (lockout_seconds, failure_count))
     return error_response(401, "incorrect")

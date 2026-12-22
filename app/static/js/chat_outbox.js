@@ -10,6 +10,8 @@
  *   (counted from `options.firstSentAt`, default now), the entry is marked failed
  *   and waits for an explicit tap (the bubble's "Retry", one attempt). Coming back
  *   online retries failed entries only while they are under that age (contract 16).
+ *   The age is checked again when a backoff timer fires (a timer can fire hours late
+ *   after the device slept).
  * - 401 / 404 are reported to onFatal and stop the entry (no retry storm).
  * - 423 (session locked) drops the entry and reports 'locked': the caller turns
  *   the text back into a draft. It is never resent automatically.
@@ -90,7 +92,11 @@
         return;
       }
       const backoff = BACKOFF_STEPS_MS[Math.min(entry.attempts - 1, BACKOFF_STEPS_MS.length - 1)];
-      entry.timer = window.setTimeout(function () { attempt(entry); }, Math.max(backoff, result.retryAfterMs));
+      entry.timer = window.setTimeout(function () {
+        // Re-checked when the timer fires: a device that slept past the 2 minutes must not send on wake.
+        if (!mayAutoRetry(entry)) { entry.timer = null; setState(entry, 'failed'); return; }
+        attempt(entry);
+      }, Math.max(backoff, result.retryAfterMs));
     }
 
     function mayAutoRetry(entry) {

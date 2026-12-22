@@ -44,6 +44,7 @@ LOG_SIZE_CHECK_INTERVAL_SECONDS = 1.0
 OVER_CAP_WARNING_INTERVAL_SECONDS = 3600.0
 LOG_ROTATION_CHECK_INTERVAL_SECONDS = 1.0
 ROTATED_LOG_SUFFIX = ".1"
+ROTATING_LOG_SUFFIX = ".rotating"
 ROTATED_LOG_FILE_MODE = 0o600
 F_GETPATH = getattr(fcntl, "F_GETPATH", 50)   # macOS: the path an fd was opened with
 F_GETPATH_BUFFER_BYTES = 1024
@@ -181,12 +182,34 @@ def rotate_log_fd_if_over_cap(fd: int, cap_bytes: int, sibling_fds=(1,)) -> bool
     path = path_of_fd(fd)
     if path is None:
         return False
+    rotated_path, fresh_path = path + ROTATED_LOG_SUFFIX, path + ROTATING_LOG_SUFFIX
     try:
         if os.stat(path).st_ino != info.st_ino:
             return False   # the path no longer names our file (rotated by someone else)
-        os.replace(path, path + ROTATED_LOG_SUFFIX)
-        new_fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, ROTATED_LOG_FILE_MODE)
+        try:
+            os.unlink(fresh_path)   # a leftover from a crash mid-rotation (unlink never follows a symlink)
+        except FileNotFoundError:
+            pass
+        # The fresh file is opened BEFORE anything is renamed: if it cannot be, nothing has moved,
+        # so the next check does not see `<path>.1` as "our" file and walk to `.1.1`.
+        new_fd = os.open(fresh_path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         ROTATED_LOG_FILE_MODE)
     except OSError:
+        return False
+    try:
+        os.replace(path, rotated_path)
+        try:
+            os.replace(fresh_path, path)
+        except OSError:
+            os.replace(rotated_path, path)   # put the live file back; the fresh one is discarded below
+            raise
+        os.chmod(rotated_path, ROTATED_LOG_FILE_MODE)   # a launchd-created file starts 0644
+    except OSError:
+        os.close(new_fd)
+        try:
+            os.unlink(fresh_path)
+        except OSError:
+            pass
         return False
     try:
         same_file_siblings = []
