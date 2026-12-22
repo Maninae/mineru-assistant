@@ -11,12 +11,16 @@
  *   the iOS keyboard stays up between messages, like a native messenger.
  * - The passphrase field is type=password, its value is read once and
  *   cleared in the same tick, never echoed or kept.
- * - A lock-mode switch (either way) NEVER moves focus to the other field: the
- *   focused field is blurred, so keystrokes meant for one channel cannot land in
- *   the other. The passphrase field is cleared; a message draft is kept hidden
- *   (never sent as a passphrase). Submit (Enter or the button) is refused for
- *   MODE_SWITCH_GUARD_MS after any switch, so an Enter or tap already on its way
- *   does not send; the owner focusing a field again lifts it (a deliberate act).
+ * - Both fields stay disabled until the FIRST lock report (the owner cannot know
+ *   the mode before it). That report only sets the mode: it is not a switch, so
+ *   the first passphrase typed right after page load is accepted, and the
+ *   desktop focus asked for at open (focusIfDesktop) happens only after it.
+ * - A later lock-mode switch (either way) NEVER moves focus to the other field:
+ *   the focused field is blurred, the passphrase field is cleared, a message
+ *   draft is kept hidden (never sent as a passphrase). For MODE_SWITCH_GUARD_MS
+ *   the newly shown field is disabled (a click cannot focus it, keystrokes land
+ *   nowhere) with a one-line hint, and Send/Unlock is refused. Stop is never
+ *   guarded: stopping a turn is always safe.
  */
 (function () {
   'use strict';
@@ -32,6 +36,11 @@
     let stopping = false;
     let switchedAt = 0;   // ms of the last lock-mode switch (0: none yet)
     let guardTimer = null;
+    let lockKnown = false;   // set by the first lock report
+    let focusWanted = false; // focusIfDesktop() asked before the first report
+    let guardHint = '';
+    input.disabled = true;
+    pass.disabled = true;
 
     function inSwitchGuard() {
       return switchedAt !== 0 && Date.now() - switchedAt < MODE_SWITCH_GUARD_MS;
@@ -61,18 +70,19 @@
     }
 
     function submit() {
+      if (!lockKnown) return;
+      if (!locked && button.classList.contains('stop')) {   // Stop passes the guard
+        stopping = true;
+        refreshButton();
+        callbacks.onStop();
+        return;
+      }
       if (inSwitchGuard()) return;   // the mode just changed under the owner's fingers
       if (locked) {
         const passphrase = pass.value;
         pass.value = '';
         refreshButton();
         if (passphrase) callbacks.onUnlock(passphrase);
-        return;
-      }
-      if (button.classList.contains('stop')) {
-        stopping = true;
-        refreshButton();
-        callbacks.onStop();
         return;
       }
       const text = input.value;
@@ -99,14 +109,6 @@
       refreshButton();
     });
     pass.addEventListener('input', refreshButton);
-    // Focus is never handed over on a switch, so a focus after one is the owner's own choice.
-    [input, pass].forEach(function (field) {
-      field.addEventListener('focus', function () {
-        if (!inSwitchGuard()) return;
-        switchedAt = 0;
-        refreshButton();
-      });
-    });
     input.addEventListener('keydown', function (event) {
       if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
       if (!fineKeyboard()) return;
@@ -114,20 +116,47 @@
       submit();
     });
 
+    function showMode() {
+      input.hidden = locked;
+      pass.hidden = !locked;
+      form.classList.toggle('locked', locked);
+      if (!locked) autoGrow(); // a draft kept through the lock needs its height back
+    }
+
+    function endGuard() {
+      input.disabled = false;
+      pass.disabled = false;
+      if (guardHint && hint.textContent === guardHint) showHint('');
+      guardHint = '';
+      refreshButton();
+    }
+
+    // The first report sets the mode without a guard; later changes are switches.
     function setLocked(isLocked) {
+      if (!lockKnown) {
+        lockKnown = true;
+        locked = isLocked;
+        showMode();
+        input.disabled = false;
+        pass.disabled = false;
+        refreshButton();
+        if (focusWanted && fineKeyboard()) (locked ? pass : input).focus();
+        focusWanted = false;
+        return;
+      }
       if (locked === isLocked) return;
       const focused = document.activeElement;
       if (focused === input || focused === pass) focused.blur();   // never hand focus to the other field
       locked = isLocked;
-      input.hidden = locked;
-      pass.hidden = !locked;
       pass.value = '';
-      form.classList.toggle('locked', locked);
-      showHint('');
-      if (!locked) autoGrow(); // a draft kept through the lock needs its height back
+      input.disabled = true;   // the newly shown field cannot take focus or text during the guard
+      pass.disabled = true;
+      showMode();
+      guardHint = locked ? 'Locked. The passphrase field opens in a moment.' : 'Unlocked. The message field opens in a moment.';
+      showHint(guardHint);
       switchedAt = Date.now();
       window.clearTimeout(guardTimer);
-      guardTimer = window.setTimeout(refreshButton, MODE_SWITCH_GUARD_MS + 50);
+      guardTimer = window.setTimeout(endGuard, MODE_SWITCH_GUARD_MS + 50);
       refreshButton();
     }
 
@@ -152,7 +181,11 @@
     return {
       setLocked, setTurnActive, setEnabled, showHint, restoreDraft,
       stopFailed: function () { stopping = false; refreshButton(); },
-      focusIfDesktop: function () { if (fineKeyboard()) (locked ? pass : input).focus(); },
+      focusIfDesktop: function () {
+        if (!lockKnown) { focusWanted = true; return; }
+        if (fineKeyboard() && !inSwitchGuard()) (locked ? pass : input).focus();
+      },
+      lockKnown: function () { return lockKnown; },
       fields: [input, pass],
     };
   }

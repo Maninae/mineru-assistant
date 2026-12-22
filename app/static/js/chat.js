@@ -178,11 +178,12 @@
   // Lock reports from hello / events responses only move the mode when it changed.
   function setLocked(locked, options) {
     const verdict = !!(options && options.verdict);
-    if (state.locked === locked && !verdict) return;
+    const changed = state.locked !== locked || !state.composer.lockKnown();   // the first report always reaches the composer
+    if (!changed && !verdict) return;
     state.locked = locked;
     window.clearTimeout(state.unlockTimer);
     state.composer.setLocked(locked);
-    state.composer.showHint('');
+    if (!changed) state.composer.showHint('');   // a same-mode verdict ends "Checking…"; a switch shows its own hint
     if (!locked) state.owner.rearm();
   }
 

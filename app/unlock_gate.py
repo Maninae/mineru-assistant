@@ -397,7 +397,7 @@ def extract_unlock_cookie_value(cookie_header: Optional[str]) -> Optional[str]:
 
 # A request may carry several `mineru_unlock` values (a stale or planted one first, e.g. from
 # another service on the same host or a narrower Path); at most this many are checked.
-MAX_PRESENTED_UNLOCK_COOKIES = 8
+MAX_PRESENTED_UNLOCK_COOKIES = 32
 
 
 def extract_unlock_cookie_values(cookie_headers: List[str]) -> List[str]:
@@ -539,8 +539,24 @@ def verify_passphrase(submitted_passphrase: str, expected_hash_hex: str) -> bool
 # A failure whose write to unlock-lockout.json failed: still counted (fail closed), merged into
 # every read until a later write lands. Guarded by GATE_LOCK.
 UNSAVED_LOCKOUT_STATE: Optional[Dict[str, float]] = None
+UNSAVED_LOCKOUT_RECORDED_AT = 0.0   # time.time() when UNSAVED_LOCKOUT_STATE was last set
 # A lockout file that exists but cannot be read answers 429 with this Retry-After (fail closed).
 LOCKOUT_UNREADABLE_RETRY_SECONDS = 5
+
+
+def drop_expired_floor_after_operator_reset(file_mtime: Optional[float]) -> None:
+    """Caller holds GATE_LOCK and has just read the file cleanly (`file_mtime` None: no file).
+
+    The in-memory floor goes once its window has expired AND the operator reset or edited the
+    file after it was recorded (deleted it, or wrote it since). An old file left in place by a
+    state dir that still refuses writes keeps the floor, so a read-only dir never re-opens the
+    free attempts.
+    """
+    global UNSAVED_LOCKOUT_STATE
+    if UNSAVED_LOCKOUT_STATE is None or UNSAVED_LOCKOUT_STATE.get("locked_until", 0.0) > time.time():
+        return
+    if file_mtime is None or file_mtime > UNSAVED_LOCKOUT_RECORDED_AT:
+        UNSAVED_LOCKOUT_STATE = None
 
 
 def merge_unsaved_lockout(state: Dict[str, float]) -> Dict[str, float]:
@@ -570,7 +586,9 @@ def load_lockout_state() -> Dict[str, float]:
         try:
             with open(UNLOCK_LOCKOUT_PATH, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
+                file_mtime = os.fstat(fh.fileno()).st_mtime
         except FileNotFoundError:
+            drop_expired_floor_after_operator_reset(None)
             return merge_unsaved_lockout(zeros)
         except OSError as read_error:
             logger.warning("unlock-lockout.json unreadable (%s): failing closed", type(read_error).__name__)
@@ -578,6 +596,7 @@ def load_lockout_state() -> Dict[str, float]:
         except (json.JSONDecodeError, UnicodeDecodeError) as decode_error:
             logger.warning("unlock-lockout.json corrupt, resetting: %s", type(decode_error).__name__)
             return merge_unsaved_lockout(zeros)
+        drop_expired_floor_after_operator_reset(file_mtime)
         if not isinstance(data, dict):
             return merge_unsaved_lockout(zeros)
         return merge_unsaved_lockout({
@@ -657,7 +676,7 @@ def record_failed_unlock() -> Tuple[int, int]:
     Returns (new_fail_count, applied_lockout_seconds). `applied_lockout_seconds`
     is 0 during the grace period (attempts 1..N), positive once backoff kicks in.
     """
-    global UNSAVED_LOCKOUT_STATE
+    global UNSAVED_LOCKOUT_STATE, UNSAVED_LOCKOUT_RECORDED_AT
     with GATE_LOCK:
         loaded = load_lockout_state()
         state = {"fail_count": loaded.get("fail_count", 0.0), "locked_until": loaded.get("locked_until", 0.0)}
@@ -669,14 +688,14 @@ def record_failed_unlock() -> Tuple[int, int]:
         if loaded.get("unreadable"):
             # The file's real count is unknown: never overwrite it with a lower one. Count in memory.
             logger.error("unlock-lockout.json unreadable; failure counted in memory, file left as is")
-            UNSAVED_LOCKOUT_STATE = state
+            UNSAVED_LOCKOUT_STATE, UNSAVED_LOCKOUT_RECORDED_AT = state, time.time()
             return new_count, lockout_seconds
         try:
             save_lockout_state(state)
         except OSError as write_error:
             # Still counted: kept in memory and merged into every read until a write lands.
             logger.error("unlock-lockout.json write failed (%s); failure counted in memory", type(write_error).__name__)
-            UNSAVED_LOCKOUT_STATE = state
+            UNSAVED_LOCKOUT_STATE, UNSAVED_LOCKOUT_RECORDED_AT = state, time.time()
         else:
             UNSAVED_LOCKOUT_STATE = None
         return new_count, lockout_seconds
