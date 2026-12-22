@@ -117,7 +117,12 @@ class ChatStreamTest(ChatHttpTestBase):
         self.assertEqual(response.fp.readline(), b"retry: 3000\n")
         self.assertEqual(response.fp.readline(), b"\n")
         hello = reader.read_frame()
-        self.assertEqual(hello, {"event": "hello", "data": '{"last_seq":1}'})
+        self.assertEqual(hello, {"event": "hello", "data": '{"last_seq":1,"lock":null}'})
+
+    def test_hello_carries_the_lock_state(self):
+        chat_event_log.append_event(self.chat_dir, "notice", "webchat", body="help", meta={"lock": "locked"})
+        reader = self.open_stream()
+        self.assertEqual(json.loads(reader.read_frame()["data"]), {"last_seq": 1, "lock": "locked"})
 
     def test_catch_up_live_events_and_heartbeat_in_order(self):
         for index in range(4):

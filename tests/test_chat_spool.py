@@ -12,6 +12,7 @@ import re
 import stat
 import sys
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -92,3 +93,21 @@ def test_loose_chat_dir_is_refused(tmp_path):
     os.chmod(chat_dir, 0o750)
     with pytest.raises(PermissionError):
         chat_spool.write_spool_item(chat_dir, "text", "abcdefgh", text="hi")
+
+
+def test_failed_write_leaves_no_temp_file(tmp_path):
+    chat_dir = make_chat_dir(tmp_path)
+    with mock.patch.object(chat_spool.os, "fsync", side_effect=OSError("disk gone")):
+        with pytest.raises(OSError):
+            chat_spool.write_spool_item(chat_dir, "unlock", "unlock_01", text="secret-pass")
+    assert list((chat_dir / "inbound" / ".tmp").iterdir()) == []
+    assert list((chat_dir / "inbound").glob("*.json")) == []
+    with mock.patch.object(chat_spool.os, "replace", side_effect=OSError("rename failed")):
+        with pytest.raises(OSError):
+            chat_spool.write_spool_item(chat_dir, "text", "text_0001", text="hi")
+    assert list((chat_dir / "inbound" / ".tmp").iterdir()) == []
+
+
+@pytest.mark.parametrize("bad_id", ["abcdefgh\n", "abcdefgh\r\n", "\nabcdefgh"])
+def test_trailing_or_leading_newline_ids_are_invalid(bad_id):
+    assert not chat_spool.is_valid_client_id(bad_id)

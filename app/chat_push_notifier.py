@@ -11,7 +11,8 @@ stripped, whitespace collapsed, at most PREVIEW_MAX_CHARS with an ellipsis), url
   (`/usr/bin/python3`, the whole ambient env) with the body on STDIN
   (`--body-stdin`), so reply text never reaches argv or `ps`.
 - Logs carry counts and outcomes only: never previews, titles, or endpoints.
-- Started by server.main only when the passphrase gate is enabled.
+- Started by server.main only when the passphrase gate is enabled. Each tick also
+  refreshes the shared log head (`chat_log_head`), keeping the lock state current.
 
 Python 3.9, stdlib only.
 """
@@ -26,6 +27,7 @@ import threading
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+import chat_log_head
 import chat_spool  # noqa: F401  (anchors `lib/` on sys.path)
 from chat_presence import ChatPresenceTracker
 from config import APP_DIR, STATIC_DIR
@@ -117,7 +119,9 @@ class ChatPushNotifier:
 
     def start_following_from_end(self) -> None:
         """Begin after the log's current last seq, so nothing already written can push."""
-        self.follower = chat_event_log.EventLogFollower(self.chat_dir, chat_event_log.current_seq(self.chat_dir))
+        head = chat_log_head.head_for(self.chat_dir)
+        head.refresh()
+        self.follower = chat_event_log.EventLogFollower(self.chat_dir, head.last_seq)
 
     def observe(self, event: Dict) -> None:
         """Feed one log event; sends a push on a qualifying turn_end."""
@@ -154,6 +158,7 @@ class ChatPushNotifier:
         while not self.stop_event.is_set():
             try:
                 self.poll_once()
+                chat_log_head.head_for(self.chat_dir).refresh()
                 wait_seconds = NOTIFIER_POLL_SECONDS
             except Exception as poll_error:
                 logger.warning("chat push: log read failed (%s)", type(poll_error).__name__)

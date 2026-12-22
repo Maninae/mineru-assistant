@@ -2,7 +2,7 @@
 
 Wire format, in order:
     retry: 3000                                  (reconnect delay hint)
-    event: hello / data: {"last_seq": N}         (the log's current end)
+    event: hello / data: {"last_seq": N, "lock": "locked"|"unlocked"|null}  (log head + session lock)
     id: <seq> / event: chat / data: <event JSON> (each log event after the start seq)
     event: hb / data: {"ts": <epoch>}            (every HEARTBEAT_SECONDS; a named event
                                                   because EventSource cannot see comments)
@@ -26,6 +26,7 @@ import time
 from typing import Callable, Dict, Optional
 
 import chat_endpoints
+import chat_log_head
 import unlock_gate
 from http_helpers import StreamingResponse
 from lib import chat_event_log
@@ -99,12 +100,12 @@ def resolve_start_seq(query: Dict, headers, current_end: int) -> Optional[int]:
     return max(candidates) if candidates else current_end
 
 
-def run_event_stream(write: Callable[[bytes], None], start_seq: int, request_headers,
+def run_event_stream(write: Callable[[bytes], None], start_seq: int, request_headers, hello: Dict,
                      clock: Callable[[], float] = time.monotonic) -> None:
     """Write the SSE stream until the cap, a revoked cookie, or a disconnect (OSError from write)."""
     chat_dir = chat_endpoints.CHAT_DIR
     write(("retry: %d\n\n" % RECONNECT_HINT_MILLISECONDS).encode("ascii"))
-    write(format_sse_event("hello", {"last_seq": chat_event_log.current_seq(chat_dir)}))
+    write(format_sse_event("hello", hello))
     follower = chat_event_log.EventLogFollower(chat_dir, start_seq)
     started_at = clock()
     next_heartbeat_at = started_at + HEARTBEAT_SECONDS
@@ -135,11 +136,11 @@ def handle_chat_stream(_match, query: Dict, headers=None, **_kwargs):
     if chat_dir is None:
         return chat_endpoints.chat_error(503, "chat unavailable")
     try:
-        current_end = chat_event_log.current_seq(chat_dir)
+        hello = chat_log_head.head_for(chat_dir).snapshot()   # incremental: no full-file scan
     except OSError as read_error:
         logger.error("chat stream: log unreadable (%s)", type(read_error).__name__)
         return chat_endpoints.chat_error(500, "chat unavailable")
-    start_seq = resolve_start_seq(query, headers, current_end)
+    start_seq = resolve_start_seq(query, headers, hello["last_seq"])
     if start_seq is None:
         return chat_endpoints.chat_error(400, "bad after")
     if not STREAM_SLOTS.try_acquire():
@@ -147,7 +148,7 @@ def handle_chat_stream(_match, query: Dict, headers=None, **_kwargs):
 
     def produce(write: Callable[[bytes], None]) -> None:
         try:
-            run_event_stream(write, start_seq, headers)
+            run_event_stream(write, start_seq, headers, hello)
         except OSError:
             raise   # client gone or write timeout: the dispatcher ends quietly
         except Exception as stream_error:   # never let a stream crash log a traceback with event data

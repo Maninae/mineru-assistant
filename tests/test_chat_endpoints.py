@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_http_security import _HttpTestCaseBase  # noqa: E402
 
 import chat_endpoints  # noqa: E402
+import chat_log_head  # noqa: E402
 import chat_presence  # noqa: E402
 import chat_spool  # noqa: E402
 import unlock_gate  # noqa: E402
@@ -52,8 +53,8 @@ class ChatHttpTestBase(_HttpTestCaseBase):
         patcher = mock.patch.object(chat_endpoints, "CHAT_DIR", self.chat_dir)
         patcher.start()
         self.addCleanup(patcher.stop)
-        chat_endpoints.LEDGER.entries.clear()
-        chat_endpoints.LEDGER.seeded = False
+        chat_endpoints.LEDGER.clear()
+        chat_log_head.HEADS.clear()
         for limiter in (chat_endpoints.SEND_LIMITER, chat_endpoints.UNLOCK_LIMITER, chat_endpoints.PRESENCE_LIMITER):
             limiter.reset()
         chat_presence.PRESENCE.clear()
@@ -139,6 +140,20 @@ class GateTest(ChatHttpTestBase):
             self.assertEqual(headers["Cache-Control"], "no-store")
 
 
+class GateHtmlCacheTest(ChatHttpTestBase):
+    """The lock screen is served at the requested URL, so no gate HTML may be cached (13D)."""
+
+    def test_lock_screen_and_shell_are_no_store(self):
+        status, headers, lock_body = self.fx.request("GET", "/lock", extra_headers={"Accept": "text/html"})
+        self.assertEqual((status, headers["Cache-Control"]), (200, "no-store"))
+        status, headers, body = self.fx.request("GET", "/", extra_headers={"Accept": "text/html"})
+        self.assertEqual((status, body), (200, lock_body))   # locked: the lock page AT "/"
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        status, headers, shell_body = self.get("/", headers={"Accept": "text/html"})
+        self.assertNotEqual(shell_body, lock_body)
+        self.assertEqual((status, headers["Cache-Control"]), (200, "no-store"))
+
+
 class WriteGuardTest(ChatHttpTestBase):
     def test_text_plain_is_415(self):
         status, _, _ = self.post("/api/chat/send", {"client_msg_id": "abcdefgh", "text": "x"},
@@ -199,10 +214,64 @@ class SendTest(ChatHttpTestBase):
         self.assertEqual(len(self.log_events()), 1)
         self.assertEqual(len(self.spool_files()), 1)
 
-    def test_ledger_is_seeded_from_the_log(self):
-        chat_event_log.append_event(self.chat_dir, "user_msg", "webchat", body="old", meta={"client_msg_id": "seeded_01"})
-        status, _, body = self.send("seeded_01")
-        self.assertEqual(json.loads(body), {"ok": True, "seq": 1, "client_msg_id": "seeded_01", "duplicate": True})
+    def append_user_msg(self, client_msg_id):
+        return chat_event_log.append_event(self.chat_dir, "user_msg", "webchat", body="old",
+                                           meta={"client_msg_id": client_msg_id})["seq"]
+
+    def assert_seeded_duplicate(self, client_msg_id, seq):
+        status, _, body = self.send(client_msg_id)
+        self.assertEqual(json.loads(body), {"ok": True, "seq": seq, "client_msg_id": client_msg_id, "duplicate": True})
+
+    def test_seeded_id_with_an_ack_is_a_duplicate(self):
+        seq = self.append_user_msg("seeded_01")
+        chat_event_log.append_event(self.chat_dir, "ack", "webchat", meta={"client_msg_ids": ["seeded_01"], "state": "received"})
+        self.assert_seeded_duplicate("seeded_01", seq)
+        self.assertEqual(self.spool_files(), [])
+
+    def test_seeded_id_with_a_pending_spool_file_is_a_duplicate(self):
+        seq = self.append_user_msg("seeded_02")
+        chat_spool.write_spool_item(self.chat_dir, "text", "seeded_02", text="old", user_msg_seq=seq)
+        self.assert_seeded_duplicate("seeded_02", seq)
+        self.assertEqual(len(self.spool_files()), 1)
+
+    def test_seeded_id_older_than_the_ephemeral_history_is_a_duplicate(self):
+        seq = self.append_user_msg("seeded_03")
+        chat_event_log.append_event(self.chat_dir, "turn_start", "webchat", turn_id="t" * 12)
+        self.assert_seeded_duplicate("seeded_03", seq)
+
+    def test_seeded_id_whose_spool_was_lost_is_respooled_on_retry(self):
+        chat_event_log.append_event(self.chat_dir, "turn_start", "webchat", turn_id="t" * 12)
+        seq = self.append_user_msg("seeded_04")   # appended, then the app died before spooling
+        status, _, body = self.send("seeded_04", "old")
+        self.assertEqual((status, json.loads(body)["seq"], json.loads(body)["duplicate"]), (200, seq, False))
+        self.assertEqual([event["type"] for event in self.log_events()].count("user_msg"), 1)
+        [spool_file] = self.spool_files()
+        self.assertEqual(json.loads(spool_file.read_text())["user_msg_seq"], seq)
+
+    def test_send_while_locked_is_423_and_writes_nothing(self):
+        chat_event_log.append_event(self.chat_dir, "notice", "webchat", body="help", meta={"lock": "locked"})
+        status, headers, body = self.send("msg_locked_01", SECRET_PASSPHRASE)
+        self.assertEqual((status, json.loads(body)), (423, {"error": "session_locked"}))
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertEqual([event["type"] for event in self.log_events()], ["notice"])
+        self.assertEqual(self.spool_files(), [])
+        self.assertFalse(any(SECRET_PASSPHRASE in line for line in self.log_lines))
+        # Pause and unlock still work while locked.
+        self.assertEqual(self.post("/api/chat/pause", {"client_msg_id": "pause_lock1"})[0], 200)
+        chat_event_log.append_event(self.chat_dir, "notice", "webchat", meta={"lock": "unlocked"})
+        status, _, body = self.send("msg_locked_01", "now fine")
+        self.assertEqual((status, json.loads(body)["seq"]), (200, 3))
+
+    def test_resend_of_a_delivered_message_stays_a_duplicate_while_locked(self):
+        self.send("msg_before_lock")
+        chat_event_log.append_event(self.chat_dir, "notice", "webchat", body="help", meta={"lock": "locked"})
+        status, _, body = self.send("msg_before_lock")
+        self.assertEqual((status, json.loads(body)["duplicate"]), (200, True))
+
+    def test_trailing_newline_ids_are_refused(self):
+        self.assertEqual(self.send("msg_00000001\n")[0], 400)
+        self.assertEqual(self.post("/api/chat/presence", {"client_id": "device_01\n", "visible": True})[0], 400)
+        self.assertEqual(self.post("/api/chat/pause", {"client_msg_id": "pause_0001\n"})[0], 400)
         self.assertEqual(self.spool_files(), [])
 
     def test_retry_after_a_failed_spool_reuses_the_seq(self):
@@ -298,7 +367,7 @@ class EventsTest(ChatHttpTestBase):
         self.assertEqual(headers["Cache-Control"], "no-store")
         reply = json.loads(body)
         self.assertEqual([event["seq"] for event in reply["events"]], [3, 4, 5])
-        self.assertEqual((reply["last_seq"], reply["has_more"]), (7, True))
+        self.assertEqual((reply["last_seq"], reply["has_more"], reply["lock"]), (5, True, None))
         reply = json.loads(self.get("/api/chat/events?after=5")[2])
         self.assertEqual(([event["seq"] for event in reply["events"]], reply["has_more"]), ([6, 7], False))
 
@@ -306,6 +375,25 @@ class EventsTest(ChatHttpTestBase):
         reply = json.loads(self.get("/api/chat/events?tail=3")[2])
         self.assertEqual([event["seq"] for event in reply["events"]], [5, 6, 7])
         self.assertEqual((reply["has_more"], reply["last_seq"]), (False, 7))
+
+    def test_last_seq_never_runs_past_what_was_returned(self):
+        reply = json.loads(self.get("/api/chat/events?after=7")[2])
+        self.assertEqual((reply["events"], reply["last_seq"]), ([], 7))
+        reply = json.loads(self.get("/api/chat/events?after=40")[2])
+        self.assertEqual(reply["last_seq"], 40)
+
+    def test_tail_of_an_empty_log_is_zero(self):
+        empty_dir = Path(self.chat_tmp.name) / "empty"
+        empty_dir.mkdir(mode=0o700)
+        with mock.patch.object(chat_endpoints, "CHAT_DIR", empty_dir):
+            reply = json.loads(self.get("/api/chat/events?tail=5")[2])
+        self.assertEqual((reply["events"], reply["last_seq"], reply["has_more"]), ([], 0, False))
+
+    def test_lock_field_follows_the_latest_lock_event(self):
+        chat_event_log.append_event(self.chat_dir, "notice", "webchat", body="locked help", meta={"lock": "locked"})
+        self.assertEqual(json.loads(self.get("/api/chat/events?tail=1")[2])["lock"], "locked")
+        chat_event_log.append_event(self.chat_dir, "bubble_final", "webchat", body="ok", meta={"lock": "unlocked"})
+        self.assertEqual(json.loads(self.get("/api/chat/events?after=0")[2])["lock"], "unlocked")
 
     def test_bad_params_are_400(self):
         for query in ("tail=0", "tail=501", "tail=x", "limit=0", "limit=501", "after=-1", "after=abc"):

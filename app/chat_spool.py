@@ -42,7 +42,8 @@ MAX_SPOOL_FILE_BYTES = 32 * 1024
 SPOOL_KINDS_WITH_TEXT = frozenset({"text", "unlock"})
 SPOOL_KINDS = SPOOL_KINDS_WITH_TEXT | {"pause"}
 
-CLIENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+# Always fullmatch: `$` alone would accept a trailing newline the daemon rejects.
+CLIENT_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{8,64}")
 
 
 class ChatSpoolError(Exception):
@@ -51,7 +52,7 @@ class ChatSpoolError(Exception):
 
 def is_valid_client_id(candidate) -> bool:
     """`client_msg_id` / presence `client_id` shape: 8-64 url-safe characters."""
-    return isinstance(candidate, str) and CLIENT_ID_PATTERN.match(candidate) is not None
+    return isinstance(candidate, str) and CLIENT_ID_PATTERN.fullmatch(candidate) is not None
 
 
 def ensure_private_subdir(path: Path) -> Path:
@@ -114,16 +115,28 @@ def write_spool_item(
     temp_path = temp_dir / filename
     fd = os.open(str(temp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, SPOOL_FILE_MODE)
     try:
-        os.fchmod(fd, SPOOL_FILE_MODE)
-        view = memoryview(encoded)
-        while view:
-            view = view[os.write(fd, view):]
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(str(temp_path), str(inbound_dir / filename))
+        try:
+            os.fchmod(fd, SPOOL_FILE_MODE)
+            view = memoryview(encoded)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(str(temp_path), str(inbound_dir / filename))
+    except BaseException:
+        discard_temp_file(temp_path)   # a failed write never leaves a half file (or a passphrase) in .tmp/
+        raise
     fsync_directory(inbound_dir)
     return filename
+
+
+def discard_temp_file(temp_path: Path) -> None:
+    """Unlink our own temp file after a failed write; already gone is fine."""
+    try:
+        os.unlink(str(temp_path))
+    except FileNotFoundError:
+        pass
 
 
 def fsync_directory(directory: Path) -> None:

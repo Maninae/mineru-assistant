@@ -7,7 +7,9 @@ response is `Cache-Control: no-store`.
 
 - `send` appends the owner's `user_msg` event FIRST, then spools the text with
   that seq, so the echo the client waits for always exists before the daemon
-  can reply. Idempotent per `client_msg_id` (retries never double-send).
+  can reply. Idempotent per `client_msg_id` (retries never double-send). While
+  the session is locked (latest `meta.lock` in the log) it answers 423 and writes
+  nothing, so a passphrase typed in the normal composer never reaches the log.
 - `unlock` spools a passphrase for the daemon's own lock: never logged, never in
   the event log, never echoed.
 - Logs carry route outcomes, seqs and counts only: never text, passphrases or ids.
@@ -15,7 +17,6 @@ response is `Cache-Control: no-store`.
 Python 3.9, stdlib only.
 """
 
-import collections
 import json
 import logging
 import threading
@@ -24,6 +25,8 @@ from typing import Dict, Optional, Tuple
 
 import chat_spool  # noqa: F401  (anchors `lib/` on sys.path before the next import)
 import unlock_gate
+import chat_log_head
+from chat_idempotency import ChatIdempotencyLedger
 from chat_presence import PRESENCE
 from chat_rate_limit import SlidingWindowRateLimiter
 from config import CHAT_DIR
@@ -41,9 +44,6 @@ MAX_SEND_BODY_BYTES = 16 * 1024
 MAX_UNLOCK_BODY_BYTES = 2 * 1024
 EVENTS_LIMIT_DEFAULT = 200
 EVENTS_LIMIT_MAX = 500
-# How many recent user_msg events seed the idempotency ledger at startup.
-IDEMPOTENCY_SEED_EVENTS = 500
-IDEMPOTENCY_LEDGER_MAX = 2000
 ALLOWED_FETCH_SITES = frozenset({"same-origin", "none"})
 
 SEND_LIMITER = SlidingWindowRateLimiter(max_events=30, window_seconds=60)   # shared with pause
@@ -93,40 +93,7 @@ def parse_json_object(raw_body: bytes) -> Optional[Dict]:
     return payload if isinstance(payload, dict) else None
 
 
-# --- Idempotency ledger ---------------------------------------------------------
-
-class ChatIdempotencyLedger:
-    """client_msg_id -> {"seq", "spooled"}; bounded, oldest evicted first.
-
-    `spooled=False` only after an append whose spool write then failed: a retry
-    reuses the seq and spools without appending a second `user_msg`.
-    """
-
-    def __init__(self) -> None:
-        self.entries: "collections.OrderedDict[str, Dict]" = collections.OrderedDict()
-        self.seeded = False
-
-    def get(self, client_msg_id: str) -> Optional[Dict]:
-        return self.entries.get(client_msg_id)
-
-    def put(self, client_msg_id: str, seq: Optional[int], spooled: bool) -> None:
-        self.entries[client_msg_id] = {"seq": seq, "spooled": spooled}
-        self.entries.move_to_end(client_msg_id)
-        while len(self.entries) > IDEMPOTENCY_LEDGER_MAX:
-            self.entries.popitem(last=False)
-
-    def seed_from_log(self, chat_dir: Path) -> int:
-        """Load recent user_msg ids (treated as spooled). Returns how many were seeded."""
-        seeded_count = 0
-        for event in chat_event_log.read_tail(chat_dir, IDEMPOTENCY_SEED_EVENTS, types=["user_msg"]):
-            meta = event.get("meta") if isinstance(event.get("meta"), dict) else {}
-            client_msg_id = meta.get("client_msg_id")
-            if chat_spool.is_valid_client_id(client_msg_id) and client_msg_id not in self.entries:
-                self.put(client_msg_id, event["seq"], spooled=True)
-                seeded_count += 1
-        self.seeded = True
-        return seeded_count
-
+# --- Idempotency ledger (chat_idempotency.py) + log head (chat_log_head.py) -------
 
 LEDGER = ChatIdempotencyLedger()
 # Serializes ledger checks with the append + spool they guard.
@@ -134,9 +101,19 @@ SPOOL_LOCK = threading.Lock()
 
 
 def seed_idempotency_ledger() -> None:
-    """Startup hook (server.main when the gate is on); also run lazily on first write."""
+    """Startup hook (server.main when the gate is on): seed the ledger and read the log head once."""
     with SPOOL_LOCK:
         ensure_ledger_seeded()
+    if CHAT_DIR is not None:
+        try:
+            chat_log_head.head_for(CHAT_DIR).refresh()
+        except OSError as head_error:
+            logger.warning("chat: log head read failed (%s)", type(head_error).__name__)
+
+
+def current_lock_state() -> Optional[str]:
+    """Latest `meta.lock` in the log after an incremental refresh (None: never published)."""
+    return chat_log_head.head_for(CHAT_DIR).snapshot()["lock"]
 
 
 def ensure_ledger_seeded() -> None:
@@ -175,6 +152,9 @@ def handle_chat_send(_match, _query, raw_body: bytes, **_kwargs) -> Response:
         if entry is not None and entry["spooled"]:
             return chat_json_response({"ok": True, "seq": entry["seq"], "client_msg_id": client_msg_id, "duplicate": True})
         try:
+            if current_lock_state() == "locked":
+                logger.info("chat send refused: session locked")
+                return chat_error(423, "session_locked")
             if entry is None:
                 event = chat_event_log.append_event(
                     CHAT_DIR, "user_msg", EVENT_ORIGIN, body=text, meta={"client_msg_id": client_msg_id},
@@ -279,18 +259,20 @@ def handle_chat_events(_match, query: Dict, headers=None, **_kwargs) -> Response
             tail_count = parse_bounded_int(query, "tail", None, 1, EVENTS_LIMIT_MAX)
             if tail_count is None:
                 return chat_error(400, "bad tail")
-            events, has_more = chat_event_log.read_tail(CHAT_DIR, tail_count), False
+            events, has_more, after_seq = chat_event_log.read_tail(CHAT_DIR, tail_count), False, 0
         else:
             after_seq = parse_bounded_int(query, "after", 0, 0, 2 ** 62)
             limit = parse_bounded_int(query, "limit", EVENTS_LIMIT_DEFAULT, 1, EVENTS_LIMIT_MAX)
             if after_seq is None or limit is None:
                 return chat_error(400, "bad after or limit")
             events, has_more = chat_event_log.read_events_after(CHAT_DIR, after_seq, limit)
-        last_seq = chat_event_log.current_seq(CHAT_DIR)
+        lock = current_lock_state()
     except OSError as read_error:
         logger.error("chat events read failed (%s)", type(read_error).__name__)
         return chat_error(500, "chat unavailable")
-    return chat_json_response({"events": events, "last_seq": last_seq, "has_more": has_more})
+    # The cursor only ever advances to an event the client actually received (13B).
+    last_seq = max((event["seq"] for event in events), default=after_seq)
+    return chat_json_response({"events": events, "last_seq": last_seq, "has_more": has_more, "lock": lock})
 
 
 # Dispatcher contract attributes (see server.py).

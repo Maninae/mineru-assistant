@@ -90,9 +90,21 @@ def serve_static_asset(rel_static_path: str) -> Tuple[int, Dict[str, str], bytes
     return 200, apply_security_headers(headers), body
 
 
+def serve_gate_html(rel_static_path: str) -> Tuple[int, Dict[str, str], bytes]:
+    """An HTML page whose content depends on the gate state: never cached.
+
+    The dispatcher serves the lock screen at whatever URL was requested (usually
+    `/`), so a cacheable copy would keep showing the lock page after unlock (and a
+    cached shell would show after the cookie expires).
+    """
+    status, headers, body = serve_static_asset(rel_static_path)
+    headers["Cache-Control"] = "no-store"
+    return status, headers, body
+
+
 def handle_root(_match: re.Match, _query: Dict) -> Tuple[int, Dict[str, str], bytes]:
-    """GET / — the SPA shell."""
-    return serve_static_asset("index.html")
+    """GET / — the SPA shell (no-store: see serve_gate_html)."""
+    return serve_gate_html("index.html")
 
 
 def handle_static(match: re.Match, _query: Dict) -> Tuple[int, Dict[str, str], bytes]:
@@ -511,7 +523,7 @@ def handle_lock_screen(_match, _query) -> Tuple[int, Dict[str, str], bytes]:
     """
     if not unlock_gate.is_gate_enabled():
         return error_response(404, "not found")
-    return serve_static_asset("lock.html")
+    return serve_gate_html("lock.html")
 
 
 def parse_unlock_body(body: bytes) -> Tuple[str, bool]:

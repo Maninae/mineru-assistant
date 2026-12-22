@@ -19,6 +19,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _app_test_setup  # noqa: E402,F401
 
+import chat_log_head  # noqa: E402
 import chat_push_notifier  # noqa: E402
 from chat_presence import ChatPresenceTracker  # noqa: E402
 from lib import chat_event_log  # noqa: E402
@@ -179,3 +180,31 @@ def test_thread_starts_and_stops(tmp_path):
         notifier.stop()
     assert sent == ["threaded"]
     assert not notifier.thread.is_alive()
+
+
+def test_thread_keeps_the_log_head_lock_current(tmp_path):
+    chat_dir = make_chat_dir(tmp_path)
+    head = chat_log_head.head_for(chat_dir)
+    notifier = chat_push_notifier.ChatPushNotifier(
+        chat_dir, ChatPresenceTracker(clock=FakeClock()), "T", send_push=lambda t, b: True)
+    with mock.patch.object(chat_push_notifier, "NOTIFIER_POLL_SECONDS", 0.02):
+        notifier.start()
+        chat_event_log.append_event(chat_dir, "notice", "webchat", body="help", meta={"lock": "locked"})
+        for _ in range(100):
+            if head.lock_state == "locked":
+                break
+            notifier.stop_event.wait(0.02)
+        notifier.stop()
+    assert (head.lock_state, head.last_seq) == ("locked", 1)
+
+
+def test_log_head_tracks_latest_lock_and_seq(tmp_path):
+    chat_dir = make_chat_dir(tmp_path)
+    head = chat_log_head.ChatLogHead(chat_dir)
+    assert head.snapshot() == {"last_seq": 0, "lock": None}
+    chat_event_log.append_event(chat_dir, "notice", "webchat", meta={"lock": "locked"})
+    chat_event_log.append_event(chat_dir, "notice", "webchat", body="plain", meta={"level": "info"})
+    assert head.snapshot() == {"last_seq": 2, "lock": "locked"}
+    chat_event_log.append_event(chat_dir, "bubble_final", "webchat", body="ok", meta={"lock": "unlocked"})
+    chat_event_log.append_event(chat_dir, "notice", "webchat", meta={"lock": "bogus"})
+    assert head.snapshot() == {"last_seq": 4, "lock": "unlocked"}
