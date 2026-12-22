@@ -51,6 +51,7 @@ import chat_stream
 import handlers
 import push_endpoints
 import request_body_reader
+import request_log_guard
 from request_log_guard import describe_crash, escape_for_log, log_for_request, loggable  # noqa: F401  (re-exported)
 import secret_store_endpoint
 import seen_ledger
@@ -535,6 +536,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         level=logging.INFO,
     )
     seen_ledger.ensure_state_dir()
+    request_log_guard.tighten_stderr_log_mode()   # launchd creates the log 0644
     port = parse_cli_port(argv)
 
     # Probe the passphrase-gate state once at startup. This is the ONLY

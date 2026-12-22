@@ -182,6 +182,8 @@ def rotate_log_fd_if_over_cap(fd: int, cap_bytes: int, sibling_fds=(1,)) -> bool
     path = path_of_fd(fd)
     if path is None:
         return False
+    if path.endswith(ROTATED_LOG_SUFFIX):
+        return False   # fd 2 is already on a rotated name (a double fault): never walk to `.1.1`
     rotated_path, fresh_path = path + ROTATED_LOG_SUFFIX, path + ROTATING_LOG_SUFFIX
     try:
         if os.stat(path).st_ino != info.st_ino:
@@ -255,3 +257,13 @@ class StderrLogRotator:
 
 
 LOG_ROTATOR = StderrLogRotator()
+
+
+def tighten_stderr_log_mode() -> None:
+    """Startup: make the regular file behind stderr 0600 (launchd creates StandardErrorPath 0644)."""
+    try:
+        fd = sys.stderr.fileno()
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            os.fchmod(fd, ROTATED_LOG_FILE_MODE)
+    except (AttributeError, OSError, ValueError):
+        pass

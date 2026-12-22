@@ -39,7 +39,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 # `lib/` sits beside `app/` in the engine clone (same anchoring as feeds.py).
 _ENGINE_CLONE_ROOT = str(Path(__file__).resolve().parent.parent)
@@ -395,13 +395,30 @@ def extract_unlock_cookie_value(cookie_header: Optional[str]) -> Optional[str]:
     return None
 
 
+# A request may carry several `mineru_unlock` values (a stale or planted one first, e.g. from
+# another service on the same host or a narrower Path); at most this many are checked.
+MAX_PRESENTED_UNLOCK_COOKIES = 8
+
+
+def extract_unlock_cookie_values(cookie_headers: List[str]) -> List[str]:
+    """Every well-formed `mineru_unlock` value across all Cookie headers, in order (at most MAX_PRESENTED_UNLOCK_COOKIES)."""
+    values: List[str] = []
+    for cookie_header in cookie_headers:
+        for pair in (cookie_header or "").split(";"):
+            if len(values) >= MAX_PRESENTED_UNLOCK_COOKIES:
+                return values
+            value = extract_unlock_cookie_value(pair)
+            if value is not None:
+                values.append(value)
+    return values
+
+
 def request_has_valid_unlock_cookie(headers) -> bool:
-    """True iff the request's Cookie header carries a live, unexpired token."""
-    cookie_header = headers.get("Cookie") if headers is not None else None
-    token = extract_unlock_cookie_value(cookie_header)
-    if token is None:
+    """True iff ANY presented `mineru_unlock` value is a live, unexpired token (not only the first)."""
+    if headers is None:
         return False
-    return is_token_valid(token)
+    cookie_headers = headers.get_all("Cookie") if hasattr(headers, "get_all") else [headers.get("Cookie")]
+    return any(is_token_valid(token) for token in extract_unlock_cookie_values(cookie_headers or []))
 
 
 # --- Loopback detection for the Secure cookie attribute ---------------------
@@ -519,8 +536,29 @@ def verify_passphrase(submitted_passphrase: str, expected_hash_hex: str) -> bool
 
 # --- Lockout tracker (persistent, global) ------------------------------------
 
+# A failure whose write to unlock-lockout.json failed: still counted (fail closed), merged into
+# every read until a later write lands. Guarded by GATE_LOCK.
+UNSAVED_LOCKOUT_STATE: Optional[Dict[str, float]] = None
+# A lockout file that exists but cannot be read answers 429 with this Retry-After (fail closed).
+LOCKOUT_UNREADABLE_RETRY_SECONDS = 5
+
+
+def merge_unsaved_lockout(state: Dict[str, float]) -> Dict[str, float]:
+    """`state` floored by a failure whose write did not land (element-wise max)."""
+    if UNSAVED_LOCKOUT_STATE is None:
+        return state
+    merged = dict(state)
+    for key in ("fail_count", "locked_until"):
+        merged[key] = max(state.get(key, 0.0), UNSAVED_LOCKOUT_STATE.get(key, 0.0))
+    return merged
+
+
 def load_lockout_state() -> Dict[str, float]:
-    """Return {fail_count, locked_until_epoch}. Missing/corrupt file → both zero.
+    """Return {fail_count, locked_until_epoch}, floored by any failure whose write failed.
+
+    Missing or corrupt file → both zero (an operator deleting the file is the documented reset).
+    A file that exists but cannot be READ (EMFILE, EACCES, ...) adds `"unreadable": True`, which
+    `current_lockout_retry_after` answers with a 429: fail closed, never "not locked".
 
     Every coercion is guarded so a hand-edited (or intentionally poisoned)
     state file — non-numeric strings, `Infinity`, NaN — resets that field to
@@ -528,20 +566,24 @@ def load_lockout_state() -> Dict[str, float]:
     the per-item skip pattern used in `load_token_store`.
     """
     with GATE_LOCK:
-        if not UNLOCK_LOCKOUT_PATH.exists():
-            return {"fail_count": 0.0, "locked_until": 0.0}
+        zeros = {"fail_count": 0.0, "locked_until": 0.0}
         try:
             with open(UNLOCK_LOCKOUT_PATH, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as read_error:
-            logger.warning("unlock-lockout.json unreadable, resetting: %s", read_error)
-            return {"fail_count": 0.0, "locked_until": 0.0}
+        except FileNotFoundError:
+            return merge_unsaved_lockout(zeros)
+        except OSError as read_error:
+            logger.warning("unlock-lockout.json unreadable (%s): failing closed", type(read_error).__name__)
+            return dict(merge_unsaved_lockout(zeros), unreadable=True)
+        except (json.JSONDecodeError, UnicodeDecodeError) as decode_error:
+            logger.warning("unlock-lockout.json corrupt, resetting: %s", type(decode_error).__name__)
+            return merge_unsaved_lockout(zeros)
         if not isinstance(data, dict):
-            return {"fail_count": 0.0, "locked_until": 0.0}
-        return {
+            return merge_unsaved_lockout(zeros)
+        return merge_unsaved_lockout({
             "fail_count": coerce_finite_float(data.get("fail_count"), 0.0),
             "locked_until": coerce_finite_float(data.get("locked_until"), 0.0),
-        }
+        })
 
 
 def coerce_finite_float(value, default: float) -> float:
@@ -596,6 +638,8 @@ def current_lockout_retry_after() -> Optional[int]:
     """
     with GATE_LOCK:
         state = load_lockout_state()
+        if state.get("unreadable"):
+            return LOCKOUT_UNREADABLE_RETRY_SECONDS
         locked_until = state.get("locked_until", 0.0)
         if not isinstance(locked_until, (int, float)) or not math.isfinite(locked_until):
             return None
@@ -613,18 +657,37 @@ def record_failed_unlock() -> Tuple[int, int]:
     Returns (new_fail_count, applied_lockout_seconds). `applied_lockout_seconds`
     is 0 during the grace period (attempts 1..N), positive once backoff kicks in.
     """
+    global UNSAVED_LOCKOUT_STATE
     with GATE_LOCK:
-        state = load_lockout_state()
-        new_count = int(state.get("fail_count", 0)) + 1
+        loaded = load_lockout_state()
+        state = {"fail_count": loaded.get("fail_count", 0.0), "locked_until": loaded.get("locked_until", 0.0)}
+        new_count = int(state["fail_count"]) + 1
         state["fail_count"] = float(new_count)
         lockout_seconds = compute_lockout_seconds(new_count)
         if lockout_seconds > 0:
             state["locked_until"] = time.time() + lockout_seconds
-        save_lockout_state(state)
+        if loaded.get("unreadable"):
+            # The file's real count is unknown: never overwrite it with a lower one. Count in memory.
+            logger.error("unlock-lockout.json unreadable; failure counted in memory, file left as is")
+            UNSAVED_LOCKOUT_STATE = state
+            return new_count, lockout_seconds
+        try:
+            save_lockout_state(state)
+        except OSError as write_error:
+            # Still counted: kept in memory and merged into every read until a write lands.
+            logger.error("unlock-lockout.json write failed (%s); failure counted in memory", type(write_error).__name__)
+            UNSAVED_LOCKOUT_STATE = state
+        else:
+            UNSAVED_LOCKOUT_STATE = None
         return new_count, lockout_seconds
 
 
 def reset_lockout() -> None:
     """Clear failure count + lockout window. Called on a successful unlock."""
+    global UNSAVED_LOCKOUT_STATE
     with GATE_LOCK:
-        save_lockout_state({"fail_count": 0.0, "locked_until": 0.0})
+        UNSAVED_LOCKOUT_STATE = None
+        try:
+            save_lockout_state({"fail_count": 0.0, "locked_until": 0.0})
+        except OSError as write_error:
+            logger.error("unlock-lockout.json reset write failed (%s)", type(write_error).__name__)

@@ -7,8 +7,10 @@ lockout itself rate limits (after the first few failures, at most one guess per
 backoff window, up to one an hour), so it cannot be flooded in practice.
 
 - One line per outcome: `<UTC ISO time> <message>`. Never the passphrase.
-- 0600, opened `O_APPEND | O_NOFOLLOW`; a symlink in its place is refused.
-- Past MAX_OUTCOME_LOG_BYTES it is renamed to `.1` (one generation, also 0600).
+- 0600, opened `O_APPEND | O_NOFOLLOW | O_NONBLOCK` (a planted FIFO never blocks the
+  unlock); anything but a regular file owned by us is refused, a symlink included.
+- Past MAX_OUTCOME_LOG_BYTES it is renamed to `.1` (one generation, also 0600); a
+  failed rotation is logged and the line is still appended.
 - A failed write is reported on the main log by exception class only; it never
   fails the unlock request.
 
@@ -17,6 +19,7 @@ Python 3.9, stdlib only.
 
 import logging
 import os
+import stat
 import threading
 import time
 from pathlib import Path
@@ -44,15 +47,43 @@ def record_unlock_outcome(message: str) -> None:
     with OUTCOME_LOG_LOCK:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            if path.exists() and not path.is_symlink() and path.stat().st_size > MAX_OUTCOME_LOG_BYTES:
-                rotated = Path(str(path) + ROTATED_SUFFIX)
-                os.replace(str(path), str(rotated))
-                os.chmod(str(rotated), OUTCOME_LOG_FILE_MODE)
-            fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, OUTCOME_LOG_FILE_MODE)
-            try:
-                os.fchmod(fd, OUTCOME_LOG_FILE_MODE)
-                os.write(fd, line)
-            finally:
-                os.close(fd)
+        except OSError as mkdir_error:
+            logger.error("unlock outcome log write failed (%s)", type(mkdir_error).__name__)
+            return
+        rotate_if_over_cap(path)
+        try:
+            fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         OUTCOME_LOG_FILE_MODE)
+        except OSError as open_error:
+            logger.error("unlock outcome log write failed (%s)", type(open_error).__name__)
+            return
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                logger.error("unlock outcome log write failed (NotARegularFile)")
+                return
+            os.fchmod(fd, OUTCOME_LOG_FILE_MODE)
+            os.write(fd, line)
         except OSError as write_error:
             logger.error("unlock outcome log write failed (%s)", type(write_error).__name__)
+        finally:
+            os.close(fd)
+
+
+def rotate_if_over_cap(path: Path) -> None:
+    """Caller holds OUTCOME_LOG_LOCK. `path` -> `.1` past the cap; a failure is logged, never raised."""
+    try:
+        info = os.lstat(str(path))
+    except FileNotFoundError:
+        return
+    except OSError as stat_error:
+        logger.error("unlock outcome log rotation failed (%s)", type(stat_error).__name__)
+        return
+    if not stat.S_ISREG(info.st_mode) or info.st_size <= MAX_OUTCOME_LOG_BYTES:
+        return
+    rotated = str(path) + ROTATED_SUFFIX
+    try:
+        os.replace(str(path), rotated)
+        os.chmod(rotated, OUTCOME_LOG_FILE_MODE)
+    except OSError as rotate_error:
+        logger.error("unlock outcome log rotation failed (%s); appending anyway", type(rotate_error).__name__)

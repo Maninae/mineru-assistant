@@ -5,7 +5,8 @@ lock the owner out by holding connections open (idle, trickling headers, or a
 trickling body). Rules:
   - At most MAX_CONCURRENT_CONNECTIONS live connections. When full, a new
     connection EVICTS the oldest live connection that has not proved the unlock
-    cookie (its socket is shut down, which wakes its blocked thread). A fresh
+    cookie and is still reading its headers or body (only when none is, the
+    oldest one already in its handler, e.g. an in-flight unlock) (its socket is shut down, which wakes its blocked thread). A fresh
     owner connection sends its headers within milliseconds, so it is never the
     oldest; it is marked owner once the dispatcher validates its cookie and is
     then never evicted. Only when every live connection is the owner's does a new
@@ -133,7 +134,10 @@ class ConnectionTracker:
                 candidates = [record for record in live if not record.is_owner]
                 if not candidates:
                     return None
-                self.evict_locked(min(candidates, key=lambda record: record.opened_at))
+                # Prefer connections still in the header or body phase (they have a deadline): a request
+                # already in its handler (an in-flight unlock) is evicted only when nothing else is left.
+                waiting = [record for record in candidates if record.deadline is not None]
+                self.evict_locked(min(waiting or candidates, key=lambda record: record.opened_at))
             now = self.clock()
             record = TrackedConnection(sock, now, now + HEADER_DEADLINE_SECONDS)
             self.records[id(sock)] = record
