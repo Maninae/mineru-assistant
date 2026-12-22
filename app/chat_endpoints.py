@@ -10,32 +10,39 @@ response is `Cache-Control: no-store`.
   can reply. Idempotent per `client_msg_id` (retries never double-send). While
   the session is locked (latest `meta.lock` in the log) it answers 423 and writes
   nothing, so a passphrase typed in the normal composer never reaches the log.
+- A spool write that fails after the `user_msg` landed appends an `undelivered`
+  marker; the retry that spools appends `delivered` (chat_delivery_markers.py).
 - `unlock` spools a passphrase for the daemon's own lock: never logged, never in
   the event log, never echoed.
+- Locks: `SEND_LOCK` serializes send's ledger check, append and spool (it may
+  wait up to 2 s for the log lock); pause and unlock only take
+  `SPOOL_ONLY_LOCK`, so a send stuck on the log lock never delays a Stop or an
+  unlock. Order when both are needed: SEND_LOCK, then SPOOL_ONLY_LOCK.
 - Logs carry route outcomes, seqs and counts only: never text, passphrases or ids.
 
 Python 3.9, stdlib only.
 """
 
-import json
 import logging
 import threading
-from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional
 
 import chat_spool  # noqa: F401  (anchors `lib/` on sys.path before the next import)
 import unlock_gate
 import chat_log_head
-from chat_idempotency import ChatIdempotencyLedger
+from chat_delivery_markers import DELIVERED_KEY, UNDELIVERED_KEY, append_marker
+from chat_http_responses import (  # noqa: F401  (re-exported: tests and chat_stream use chat_endpoints.<name>)
+    ALLOWED_FETCH_SITES, Response, chat_busy, chat_error, chat_json_response, is_cross_site_fetch,
+    parse_json_object, rate_limited, unknown_route,
+)
+from chat_idempotency import ChatIdempotencyLedger, scan_log_for_seed
 from chat_presence import PRESENCE
 from chat_rate_limit import SlidingWindowRateLimiter
 from config import CHAT_DIR
-from http_helpers import DEFAULT_TEXT_ENCODING, apply_security_headers, error_response, is_utf8_encodable
+from http_helpers import is_utf8_encodable
 from lib import chat_event_log
 
 logger = logging.getLogger(__name__)
-
-Response = Tuple[int, Dict[str, str], bytes]
 
 EVENT_ORIGIN = "webchat"
 MAX_SEND_TEXT_CHARS = 8000
@@ -44,60 +51,10 @@ MAX_SEND_BODY_BYTES = 16 * 1024
 MAX_UNLOCK_BODY_BYTES = 2 * 1024
 EVENTS_LIMIT_DEFAULT = 200
 EVENTS_LIMIT_MAX = 500
-ALLOWED_FETCH_SITES = frozenset({"same-origin", "none"})
 
 SEND_LIMITER = SlidingWindowRateLimiter(max_events=30, window_seconds=60)   # shared with pause
 UNLOCK_LIMITER = SlidingWindowRateLimiter(max_events=5, window_seconds=60)
 PRESENCE_LIMITER = SlidingWindowRateLimiter(max_events=120, window_seconds=60)
-
-
-# --- Responses ------------------------------------------------------------------
-
-def chat_json_response(payload: Dict, status: int = 200) -> Response:
-    """JSON response that is never cached."""
-    body = json.dumps(payload, ensure_ascii=False).encode(DEFAULT_TEXT_ENCODING)
-    headers = {
-        "Content-Type": "application/json; charset=utf-8",
-        "Content-Length": str(len(body)),
-        "Cache-Control": "no-store",
-    }
-    return status, apply_security_headers(headers), body
-
-
-def chat_error(status: int, message: str) -> Response:
-    return chat_json_response({"error": message}, status=status)
-
-
-def rate_limited(retry_after: int) -> Response:
-    status, headers, body = chat_error(429, "too many requests")
-    headers["Retry-After"] = str(retry_after)
-    return status, headers, body
-
-
-def chat_busy() -> Response:
-    """503 for a log lock held past its wait deadline; the client retries with the same id."""
-    status, headers, body = chat_error(503, "chat busy")
-    headers["Retry-After"] = "1"
-    return status, headers, body
-
-
-def unknown_route() -> Response:
-    """Byte-identical to the dispatcher's own 404 (gate off must look like no route)."""
-    return error_response(404, "not found")
-
-
-def is_cross_site_fetch(headers) -> bool:
-    """A present Sec-Fetch-Site other than same-origin/none means another site asked."""
-    fetch_site = headers.get("Sec-Fetch-Site") if headers is not None else None
-    return fetch_site is not None and fetch_site.strip().lower() not in ALLOWED_FETCH_SITES
-
-
-def parse_json_object(raw_body: bytes) -> Optional[Dict]:
-    try:
-        payload = json.loads(raw_body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError):   # RecursionError: deeply nested arrays
-        return None
-    return payload if isinstance(payload, dict) else None
 
 
 # --- Idempotency ledger (chat_idempotency.py) + log head (chat_log_head.py) -------
@@ -105,14 +62,16 @@ def parse_json_object(raw_body: bytes) -> Optional[Dict]:
 LEDGER = ChatIdempotencyLedger()   # send only; seeded from the log
 # pause and unlock dedupe in their own ledgers, so reusing an id across routes never drops a message.
 SPOOL_ONLY_LEDGERS = {"pause": ChatIdempotencyLedger(), "unlock": ChatIdempotencyLedger()}
-# Serializes ledger checks with the append + spool they guard.
-SPOOL_LOCK = threading.Lock()
+SEND_LOCK = threading.Lock()         # send: ledger check + append + spool + markers (may wait on the log lock)
+SPOOL_ONLY_LOCK = threading.Lock()   # pause/unlock: ledger check + spool (never waits on the log lock)
 
 
 def seed_idempotency_ledger() -> None:
-    """Startup hook (server.main when the gate is on): seed the ledger and read the log head once."""
-    with SPOOL_LOCK:
+    """Startup hook (server.main when the gate is on): seed every ledger and read the log head once."""
+    with SEND_LOCK:
         ensure_ledger_seeded()
+    with SPOOL_ONLY_LOCK:
+        ensure_spool_only_ledgers_seeded()
     if CHAT_DIR is not None:
         try:
             chat_log_head.head_for(CHAT_DIR).refresh()
@@ -126,15 +85,41 @@ def current_lock_state() -> Optional[str]:
 
 
 def ensure_ledger_seeded() -> None:
-    """Caller holds SPOOL_LOCK. A failed seed is logged and retried on the next write."""
+    """Caller holds SEND_LOCK. A failed seed is logged and retried on the next write."""
     if LEDGER.seeded or CHAT_DIR is None:
         return
     try:
-        seeded_count = LEDGER.seed_from_log(CHAT_DIR)
+        seeded_count = LEDGER.seed_from_scan(scan_log_for_seed(CHAT_DIR))
     except OSError as seed_error:
         logger.warning("chat: idempotency seed failed (%s)", type(seed_error).__name__)
         return
     logger.info("chat: idempotency ledger seeded with %d recent message ids", seeded_count)
+
+
+def ensure_spool_only_ledgers_seeded() -> None:
+    """Caller holds SPOOL_ONLY_LOCK. Ids the daemon already acked or still has pending count as spooled."""
+    if CHAT_DIR is None or all(ledger.seeded for ledger in SPOOL_ONLY_LEDGERS.values()):
+        return
+    try:
+        spool_only_ids = scan_log_for_seed(CHAT_DIR).spool_only_ids
+    except OSError as seed_error:
+        logger.warning("chat: pause/unlock seed failed (%s)", type(seed_error).__name__)
+        return
+    for ledger in SPOOL_ONLY_LEDGERS.values():
+        if not ledger.seeded:
+            ledger.seed_spool_only(spool_only_ids)
+
+
+def write_marker(key: str, client_msg_id: str, entry: Dict) -> None:
+    """Caller holds SEND_LOCK. Append a delivery marker and record it; a failed append is logged only."""
+    try:
+        append_marker(CHAT_DIR, key, client_msg_id)
+    except (OSError, chat_event_log.ChatEventLogError) as marker_error:
+        logger.error("chat send: %s marker for seq=%d failed (%s)", key, entry["seq"], type(marker_error).__name__)
+        return
+    entry["marker_open"] = key == UNDELIVERED_KEY
+    LEDGER.put(client_msg_id, entry["seq"], spooled=entry["spooled"], marker_open=entry["marker_open"])
+    logger.info("chat send: %s marker for seq=%d", key, entry["seq"])
 
 
 # --- POST handlers --------------------------------------------------------------
@@ -156,10 +141,12 @@ def handle_chat_send(_match, _query, raw_body: bytes, **_kwargs) -> Response:
     if CHAT_DIR is None:
         return chat_error(503, "chat unavailable")
     client_msg_id = payload["client_msg_id"]
-    with SPOOL_LOCK:
+    with SEND_LOCK:
         ensure_ledger_seeded()
         entry = LEDGER.get(client_msg_id)
         if entry is not None and entry["spooled"]:
+            if entry.get("marker_open"):
+                write_marker(DELIVERED_KEY, client_msg_id, dict(entry))   # an earlier delivered marker failed
             return chat_json_response({"ok": True, "seq": entry["seq"], "client_msg_id": client_msg_id, "duplicate": True})
         try:
             # Fail closed: only a published "unlocked" lets text through (null = unknown = locked).
@@ -170,33 +157,41 @@ def handle_chat_send(_match, _query, raw_body: bytes, **_kwargs) -> Response:
                 event = chat_event_log.append_event(
                     CHAT_DIR, "user_msg", EVENT_ORIGIN, body=text, meta={"client_msg_id": client_msg_id},
                 )
-                entry = {"seq": event["seq"], "spooled": False}
+                entry = {"seq": event["seq"], "spooled": False, "marker_open": False}
                 LEDGER.put(client_msg_id, entry["seq"], spooled=False)
-            chat_spool.write_spool_item(CHAT_DIR, "text", client_msg_id, text=text, user_msg_seq=entry["seq"])
+            entry = dict(entry)
+            try:
+                chat_spool.write_spool_item(CHAT_DIR, "text", client_msg_id, text=text, user_msg_seq=entry["seq"])
+            except (OSError, chat_spool.ChatSpoolError) as spool_error:
+                logger.error("chat send: spool write for seq=%d failed (%s)", entry["seq"], type(spool_error).__name__)
+                if not entry.get("marker_open"):
+                    write_marker(UNDELIVERED_KEY, client_msg_id, entry)
+                return chat_error(500, "chat unavailable")
         except chat_event_log.ChatEventLogLockTimeout:
             logger.warning("chat send: event log lock busy; asked the client to retry")
             return chat_busy()
         except (OSError, chat_event_log.ChatEventLogError, chat_spool.ChatSpoolError) as write_error:
             logger.error("chat send failed (%s)", type(write_error).__name__)
             return chat_error(500, "chat unavailable")
-        LEDGER.put(client_msg_id, entry["seq"], spooled=True)
+        entry["spooled"] = True
+        LEDGER.put(client_msg_id, entry["seq"], spooled=True, marker_open=bool(entry.get("marker_open")))
+        if entry.get("marker_open"):
+            write_marker(DELIVERED_KEY, client_msg_id, entry)
     logger.info("chat send: user_msg seq=%d spooled", entry["seq"])
     return chat_json_response({"ok": True, "seq": entry["seq"], "client_msg_id": client_msg_id, "duplicate": False})
 
 
 def spool_without_event(kind: str, client_msg_id: str, text: Optional[str] = None) -> Response:
-    """Shared tail of pause and unlock: dedupe on the id, spool, no event."""
+    """Shared tail of pause and unlock: dedupe on the id, spool, no event, never the log lock."""
     if CHAT_DIR is None:
         return chat_error(503, "chat unavailable")
-    with SPOOL_LOCK:
+    with SPOOL_ONLY_LOCK:
+        ensure_spool_only_ledgers_seeded()
         ledger = SPOOL_ONLY_LEDGERS[kind]
         if ledger.get(client_msg_id) is not None:
             return chat_json_response({"ok": True, "duplicate": True})
         try:
             chat_spool.write_spool_item(CHAT_DIR, kind, client_msg_id, text=text)
-        except chat_event_log.ChatEventLogLockTimeout:   # spool-only today; kept so a future log write maps the same
-            logger.warning("chat %s: event log lock busy; asked the client to retry", kind)
-            return chat_busy()
         except (OSError, chat_spool.ChatSpoolError) as write_error:
             logger.error("chat %s failed (%s)", kind, type(write_error).__name__)
             return chat_error(500, "chat unavailable")

@@ -13,6 +13,9 @@ None when the log has none. A present `meta.lock` that is not exactly the string
 
 If the log is replaced by one whose highest seq is below what was already read
 (a reset, not an archive: archives keep seq monotonic), the head starts over.
+A log truncated or rewritten IN PLACE (same inode, now shorter than what the
+head last saw) always starts over too: the lock state is re-read from what the
+file holds now, so a truncated log never keeps a stale `unlocked`.
 
 Python 3.9, stdlib only.
 """
@@ -46,20 +49,32 @@ class ChatLogHead:
         self.follower = chat_event_log.EventLogFollower(self.chat_dir, 0)
         self.lock_state: Optional[str] = None
         self.log_inode: Optional[int] = None
+        self.log_size_seen = 0
         self.lock = threading.Lock()
 
+    def start_over(self) -> None:
+        """Caller holds the lock. Forget everything read so far; the next poll re-reads the whole file."""
+        self.follower = chat_event_log.EventLogFollower(self.chat_dir, 0)
+        self.lock_state = None
+        self.log_size_seen = 0
+
     def restart_if_log_rolled_back(self) -> None:
-        """Caller holds the lock. On a new log inode whose highest seq is below ours, start over from 0."""
+        """Caller holds the lock. Start over on an in-place shrink, or on a new inode whose highest seq is below ours."""
         try:
-            inode = os.stat(self.chat_dir / chat_event_log.LOG_FILENAME).st_ino
+            info = os.stat(self.chat_dir / chat_event_log.LOG_FILENAME)
+            inode, size = info.st_ino, info.st_size
         except FileNotFoundError:
-            inode = None
+            inode, size = None, 0
         if inode == self.log_inode:
+            if size < self.log_size_seen:
+                self.start_over()
+            self.log_size_seen = size
             return
         self.log_inode = inode
+        self.log_size_seen = size
         if self.follower.last_seq and chat_event_log.current_seq(self.chat_dir) < self.follower.last_seq:
-            self.follower = chat_event_log.EventLogFollower(self.chat_dir, 0)
-            self.lock_state = None
+            self.start_over()
+            self.log_size_seen = size
 
     def refresh(self) -> None:
         """Consume everything appended since the last call. Raises OSError on an unreadable log."""

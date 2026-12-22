@@ -12,6 +12,10 @@ Shape (contract 3): {"v": 1, "kind": "text"|"pause"|"unlock", "client_msg_id",
 - `inbound/` and `.tmp/` are created 0700 and refused (PermissionError) when they
   are symlinks, owned by someone else, or grant group/other access.
 - An `unlock` file carries a passphrase: never log it, never echo it.
+- Names never collide: `SPOOL_WRITE_LOCK` (held only for the file write, never
+  across a log-lock wait) serializes writers, and a name already taken in
+  `inbound/` or `.tmp/` moves `received_at` on by 1 ms (`os.replace` would
+  otherwise overwrite an earlier item written in the same millisecond).
 
 Python 3.9, stdlib only.
 """
@@ -21,6 +25,7 @@ import os
 import re
 import stat
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -38,6 +43,9 @@ SPOOL_DIR_MODE = 0o700
 SPOOL_FILE_MODE = 0o600
 # The daemon rejects anything larger; never write a file it would refuse.
 MAX_SPOOL_FILE_BYTES = 32 * 1024
+
+SPOOL_WRITE_LOCK = threading.Lock()
+MAX_NAME_COLLISION_STEPS = 1000
 
 SPOOL_KINDS_WITH_TEXT = frozenset({"text", "unlock"})
 SPOOL_KINDS = SPOOL_KINDS_WITH_TEXT | {"pause"}
@@ -96,23 +104,34 @@ def write_spool_item(
     if (kind in SPOOL_KINDS_WITH_TEXT) != isinstance(text, str):
         raise ChatSpoolError("text required exactly for text and unlock")
     received_at = time.time() if now_epoch is None else now_epoch
-    record = {
-        "v": SPOOL_FORMAT_VERSION,
-        "kind": kind,
-        "client_msg_id": client_msg_id,
-        "received_at": round(received_at, 3),
-        "user_msg_seq": user_msg_seq,
-    }
-    if text is not None:
-        record["text"] = text
-    encoded = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    if len(encoded) > MAX_SPOOL_FILE_BYTES:
-        raise ChatSpoolError("spool item too large")
+    with SPOOL_WRITE_LOCK:
+        inbound_dir = ensure_private_subdir(ensure_chat_dir(Path(chat_dir)) / INBOUND_DIRNAME)
+        temp_dir = ensure_private_subdir(inbound_dir / TEMP_DIRNAME)
+        for _ in range(MAX_NAME_COLLISION_STEPS):
+            filename = build_spool_filename(client_msg_id, received_at)
+            if not (inbound_dir / filename).exists() and not (temp_dir / filename).exists():
+                break
+            received_at += 0.001
+        else:
+            raise ChatSpoolError("no free spool name")
+        record = {
+            "v": SPOOL_FORMAT_VERSION,
+            "kind": kind,
+            "client_msg_id": client_msg_id,
+            "received_at": round(received_at, 3),
+            "user_msg_seq": user_msg_seq,
+        }
+        if text is not None:
+            record["text"] = text
+        encoded = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > MAX_SPOOL_FILE_BYTES:
+            raise ChatSpoolError("spool item too large")
+        write_file_atomically(inbound_dir, temp_dir / filename, filename, encoded)
+    return filename
 
-    inbound_dir = ensure_private_subdir(ensure_chat_dir(Path(chat_dir)) / INBOUND_DIRNAME)
-    temp_dir = ensure_private_subdir(inbound_dir / TEMP_DIRNAME)
-    filename = build_spool_filename(client_msg_id, received_at)
-    temp_path = temp_dir / filename
+
+def write_file_atomically(inbound_dir: Path, temp_path: Path, filename: str, encoded: bytes) -> None:
+    """0600 temp file, fsync, `os.replace` into `inbound/`, fsync the dir; the temp never survives a failure."""
     fd = os.open(str(temp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, SPOOL_FILE_MODE)
     try:
         try:
@@ -128,7 +147,6 @@ def write_spool_item(
         discard_temp_file(temp_path)   # a failed write never leaves a half file (or a passphrase) in .tmp/
         raise
     fsync_directory(inbound_dir)
-    return filename
 
 
 def discard_temp_file(temp_path: Path) -> None:

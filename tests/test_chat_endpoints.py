@@ -32,6 +32,7 @@ import chat_endpoints  # noqa: E402
 import chat_log_head  # noqa: E402
 import chat_presence  # noqa: E402
 import chat_spool  # noqa: E402
+import request_log_guard  # noqa: E402
 import unlock_gate  # noqa: E402
 from lib import chat_event_log  # noqa: E402
 
@@ -60,6 +61,7 @@ class ChatHttpTestBase(_HttpTestCaseBase):
         for limiter in (chat_endpoints.SEND_LIMITER, chat_endpoints.UNLOCK_LIMITER, chat_endpoints.PRESENCE_LIMITER):
             limiter.reset()
         chat_presence.PRESENCE.clear()
+        request_log_guard.ANONYMOUS_LOG_BUDGET.reset()   # a previous test's cookie-less flood must not mute this one
         self.log_lines = []
         self.install_log_capture()
 
@@ -297,7 +299,11 @@ class SendTest(ChatHttpTestBase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["seq"], 2)
         self.assertEqual(json.loads(body)["duplicate"], False)
-        self.assertEqual([event["type"] for event in self.log_events()], ["notice", "user_msg"])
+        # One user_msg; the failed spool and the successful retry each add a body-less marker (contract section 15).
+        self.assertEqual([(event["type"], event.get("body"), event.get("meta")) for event in self.log_events()[1:]],
+                         [("user_msg", "hello there", {"client_msg_id": "msg_retry_01"}),
+                          ("notice", None, {"undelivered": "msg_retry_01"}),
+                          ("notice", None, {"delivered": "msg_retry_01"})])
         self.assertEqual(len(self.spool_files()), 1)
 
     def test_text_and_id_validation(self):

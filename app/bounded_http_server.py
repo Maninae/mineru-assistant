@@ -15,7 +15,8 @@ trickling body). Rules:
     of starting to read it. `service_actions` (the serve loop's tick) reaps
     connections past their deadline.
   - The dispatcher admits at most MAX_ANONYMOUS_BODY_READS concurrent body reads
-    from requests without a valid cookie (`anonymous_body_slots`).
+    from requests without a valid cookie (`anonymous_body_slots`), taken only after
+    the body's first byte arrived (request_body_reader.py).
   - `handle_error`: connection resets and timeouts log one line, never a traceback.
 
 Python 3.9, stdlib only.
@@ -31,6 +32,7 @@ import time
 from typing import Callable, Dict, Optional
 
 from http_helpers import error_response
+from request_log_guard import log_for_request
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +42,8 @@ MAX_CONCURRENT_CONNECTIONS = 64
 MAX_ANONYMOUS_BODY_READS = 4
 HEADER_DEADLINE_SECONDS = 3.0
 BODY_DEADLINE_SECONDS = 5.0
+# A cookie-less body waits this long for its first byte BEFORE taking an anonymous body slot.
+BODY_FIRST_BYTE_SECONDS = 2.0
 # How often the serve loop wakes to reap expired connections.
 SERVE_POLL_INTERVAL_SECONDS = 0.25
 REFUSAL_SEND_TIMEOUT_SECONDS = 1.0
@@ -203,7 +207,8 @@ class ThreadingHttpServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         error = sys.exc_info()[1]
         peer = client_address[0] if client_address else "?"
         if isinstance(error, NETWORK_ERROR_TYPES):
-            logger.info("connection from %s ended early (%s)", peer, type(error).__name__)
+            # Any peer can cause these at will: rate limited like other cookie-less lines.
+            log_for_request(logger, False, logging.INFO, "connection from %s ended early (%s)", peer, type(error).__name__)
             return
         logger.error("request from %s failed outside the dispatcher (%s)", peer, type(error).__name__,
                      exc_info=not isinstance(error, OSError))

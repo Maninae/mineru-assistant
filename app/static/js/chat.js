@@ -2,7 +2,8 @@
  * Chat tab coordinator: owns the chat view's state and wires the helpers.
  *
  *   chat_stream.js    tail + SSE + catch-up; hands over each event once, in seq order
- *   chat_outbox.js    optimistic sends with retry, keyed by client_msg_id
+ *   chat_outbox.js    POSTs with retry, keyed by client_msg_id
+ *   chat_owner_rows.js owner rows: optimistic sends, echoes, undelivered/delivered markers
  *   chat_render.js    row DOM (bubbles, status line, notices, day separators)
  *   chat_composer.js  text / passphrase field and the Send-or-Stop button
  *   chat_viewport.js  iOS keyboard sync and bottom anchoring
@@ -10,13 +11,11 @@
  *   chat_presence.js  the visible-heartbeat POSTs
  *
  * State lives here: the live turns (typing indicator + Stop), the lock mode
- * (latest event carrying meta.lock), the optimistic rows, row grouping.
- * Event meanings are pinned in the phase-2 contract (§2 table, §11).
+ * (latest event carrying meta.lock), row grouping. Owner rows live in chat_owner_rows.js.
+ * Event meanings are pinned in the phase-2 contract (§2 table, §11, §15).
  *
  * DOM: `#chat-log` holds confirmed rows in seq order; `#chat-pending` holds
  * optimistic owner rows until their user_msg echo moves them into the log.
- * An owner row shows Sending… / Retry until its own POST returns 200, even
- * after the echo moved it (the echo alone does not prove it reached the agent).
  */
 (function () {
   'use strict';
@@ -29,10 +28,8 @@
 
   const state = {
     initialized: false, active: false, fatal: null,
-    stream: null, outbox: null, composer: null, viewport: null,
+    stream: null, outbox: null, owner: null, composer: null, viewport: null,
     turns: new Map(),          // turn_id -> {lastTs, ended, statusEl}
-    ownerRows: new Map(),      // client_msg_id -> row, until echoed AND its POST returned 200
-    echoed: new Set(),         // client_msg_ids whose user_msg echo is already in the log
     locked: false,
     last: { dayKey: null, side: null, ts: 0, row: null },
     presence: null, typingRow: null, unlockTimer: null, lastAppended: null,
@@ -81,20 +78,9 @@
     const meta = event.meta || {};
     const ts = event.ts || Date.now() / 1000;
     switch (event.type) {
-      case 'user_msg': {
-        const id = meta.client_msg_id;
-        let row = id ? state.ownerRows.get(id) : null;
-        if (row) {
-          // The echo only places the row in the log. A log append can succeed while the spool
-          // write fails (500), so the message settles only on its own POST's 200.
-          state.echoed.add(id);
-          if (!state.outbox.has(id)) settleOwnerRow(id);
-        } else {
-          row = R().buildOwnerRow(event.body || '', ts);
-        }
-        appendRow(row, ts, 'owner');
+      case 'user_msg':
+        appendRow(state.owner.rowForUserMsg(event, ts), ts, 'owner');
         return true;
-      }
       case 'bubble_final':
         appendRow(R().buildAssistantRow(event.body || '', ts), ts, 'assistant');
         if (event.turn_id) turnFor(event.turn_id, ts);
@@ -104,8 +90,9 @@
         if (event.body) appendRow(R().buildAssistantRow(event.body, ts), ts, 'assistant');
         return !!event.body;
       case 'notice': {
-        // A lock-state notice may carry no body: it changes the mode and draws nothing.
+        // A lock-state or delivery-marker notice may carry no body: it draws nothing.
         const text = typeof event.body === 'string' ? event.body.trim() : '';
+        state.owner.applyMarker(meta);
         if (text) appendRow(R().buildNoticeRow(event.body, meta.level), ts, null);
         if (meta.lock === 'locked' || meta.lock === 'unlocked') setLocked(meta.lock === 'locked', { verdict: true });
         return !!text;
@@ -170,6 +157,7 @@
     const wasNearBottom = state.viewport.isNearBottom();
     let added = false;
     events.forEach(function (event) { if (applyEvent(event)) added = true; });
+    state.owner.rearm();   // after the whole batch, so a later `delivered` in it is already seen
     refreshTurnUi();
     if (options.initial) {
       $('chat-empty').hidden = $('chat-log').childElementCount > 0;
@@ -195,6 +183,7 @@
     window.clearTimeout(state.unlockTimer);
     state.composer.setLocked(locked);
     state.composer.showHint('');
+    if (!locked) state.owner.rearm();
   }
 
   function onFatal(kind) {
@@ -224,42 +213,14 @@
   // ---- composer actions ----------------------------------------------------
 
   function sendText(text) {
-    const id = window.MineruChatOutbox.newClientMsgId();
-    const row = R().buildOwnerRow(text, Date.now() / 1000);
-    state.ownerRows.set(id, row);
-    $('chat-pending').appendChild(row);
+    state.owner.sendText(text);
     $('chat-empty').hidden = true;
     state.viewport.pinToBottom();
-    state.outbox.send('/api/chat/send', { client_msg_id: id, text: text });
   }
 
-  function settleOwnerRow(id) {
-    const row = state.ownerRows.get(id);
-    if (row) R().setOwnerRowState(row, '');
-    state.ownerRows.delete(id);
-    state.echoed.delete(id);
-  }
-
-  function onOutboxState(id, sendState, entry) {
-    const row = state.ownerRows.get(id);
-    if (!row) return;
-    if (sendState === 'sent') {
-      // 200: delivered. Settle now if the echo is already in the log, else on the echo.
-      if (state.echoed.has(id)) settleOwnerRow(id); else R().setOwnerRowState(row, '');
-      return;
-    }
-    if (sendState === 'locked') {
-      // 423: the session is locked. The text goes back to the composer as a draft (never resent,
-      // never into the passphrase field); the composer switches to lock mode.
-      state.ownerRows.delete(id);
-      state.echoed.delete(id);
-      row.remove();
-      state.composer.restoreDraft(entry.body.text);
-      setLocked(true);
-      state.composer.showHint('Locked. Your message is kept as a draft until you unlock.');
-      return;
-    }
-    R().setOwnerRowState(row, sendState, function () { state.outbox.retry(id); });
+  function onOwnerLocked(hint) {
+    setLocked(true);
+    state.composer.showHint(hint);
   }
 
   async function unlock(passphrase) {
@@ -309,7 +270,14 @@
       button: $('chat-send'), hint: $('chat-hint'),
     }, { onSend: sendText, onUnlock: unlock, onStop: stopTurn });
     state.viewport = window.MineruChatViewport.attach($('chat-view'), state.composer.fields, $('chat-scroll'));
-    state.outbox = window.MineruChatOutbox.create({ onState: onOutboxState, onFatal: onFatal });
+    state.owner = window.MineruChatOwnerRows.create({
+      pendingEl: $('chat-pending'),
+      isLocked: function () { return state.locked; },
+      onLocked: onOwnerLocked,
+      restoreDraft: function (text) { state.composer.restoreDraft(text); },
+    });
+    state.outbox = window.MineruChatOutbox.create({ onState: state.owner.onOutboxState, onFatal: onFatal });
+    state.owner.attachOutbox(state.outbox);
     state.stream = window.MineruChatStream.create({
       onEvents: onStreamEvents, onConnection: onConnection, onFatal: onFatal,
       onLock: function (lock) { setLocked(lock === 'locked'); },
