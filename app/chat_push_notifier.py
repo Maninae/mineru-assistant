@@ -1,0 +1,187 @@
+"""Web Push for chat replies while the owner is away (contract 9).
+
+One daemon thread follows the chat event log from its CURRENT end (history never
+pushes). It remembers the last `bubble_final` body per turn; on that turn's
+`turn_end`, when no client reported `visible: true` in the presence window, it
+sends one push: body = a plain-text preview of the turn's last bubble (markdown
+stripped, whitespace collapsed, at most PREVIEW_MAX_CHARS with an ellipsis), url
+`#chat`, tag `chat`. The owner chose this short lock-screen preview.
+
+- Sending spawns `scripts/push_send.py` the way `deliver-output.py` does
+  (`/usr/bin/python3`, the whole ambient env) with the body on STDIN
+  (`--body-stdin`), so reply text never reaches argv or `ps`.
+- Logs carry counts and outcomes only: never previews, titles, or endpoints.
+- Started by server.main only when the passphrase gate is enabled.
+
+Python 3.9, stdlib only.
+"""
+
+import collections
+import json
+import logging
+import os
+import re
+import subprocess
+import threading
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
+
+import chat_spool  # noqa: F401  (anchors `lib/` on sys.path)
+from chat_presence import ChatPresenceTracker
+from config import APP_DIR, STATIC_DIR
+from lib import chat_event_log
+
+logger = logging.getLogger(__name__)
+
+PUSH_SEND_SCRIPT = APP_DIR.parent / "scripts" / "push_send.py"
+PUSH_INTERPRETER = "/usr/bin/python3"
+PUSH_SEND_TIMEOUT_SECONDS = 30
+PUSH_URL = "#chat"
+PUSH_TAG = "chat"
+PREVIEW_MAX_CHARS = 140
+PREVIEW_ELLIPSIS = "\u2026"
+PREVIEW_FALLBACK = "New reply"
+FALLBACK_TITLE = "Chat"
+NOTIFIER_POLL_SECONDS = 0.5
+NOTIFIER_ERROR_BACKOFF_SECONDS = 30.0
+# Open turns remembered at once (a turn whose end never arrives must not grow memory).
+MAX_OPEN_TURNS = 64
+
+MARKDOWN_STRIP_RULES = [
+    (re.compile(r"```[^\n]*\n?"), ""),                       # code fence markers (keep the code)
+    (re.compile(r"!\[([^\]]*)\]\([^)]*\)"), r"\1"),          # images -> alt text
+    (re.compile(r"\[([^\]]*)\]\([^)]*\)"), r"\1"),           # links -> link text
+    (re.compile(r"<[^>\n]+>"), ""),                          # inline HTML tags
+    (re.compile(r"(?m)^\s{0,3}(#{1,6}|>+|[-*+]|\d+[.)])\s+"), ""),  # headings, quotes, list markers
+    (re.compile(r"(?m)^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$"), ""),  # table separator rows
+    (re.compile(r"(?m)^\s*([-*_]\s*){3,}$"), ""),            # horizontal rules
+    (re.compile(r"\|"), " "),                                # table cell pipes
+    (re.compile(r"(\*\*|__|\*|_|~~|`)"), ""),                # emphasis, strike, inline code ticks
+]
+
+
+def markdown_to_preview(markdown_text: str) -> str:
+    """Plain one-line preview: markdown stripped, whitespace collapsed, capped with an ellipsis."""
+    plain = markdown_text
+    for pattern, replacement in MARKDOWN_STRIP_RULES:
+        plain = pattern.sub(replacement, plain)
+    plain = " ".join(plain.split())
+    if not plain:
+        return PREVIEW_FALLBACK
+    if len(plain) <= PREVIEW_MAX_CHARS:
+        return plain
+    return plain[: PREVIEW_MAX_CHARS - len(PREVIEW_ELLIPSIS)].rstrip() + PREVIEW_ELLIPSIS
+
+
+def resolve_push_title(configured_title: str, manifest_path: Path = STATIC_DIR / "manifest.webmanifest") -> str:
+    """MINERU_CHAT_PUSH_TITLE, else the manifest's short_name, else a generic word."""
+    if configured_title:
+        return configured_title
+    try:
+        short_name = json.loads(manifest_path.read_text(encoding="utf-8")).get("short_name")
+    except (OSError, ValueError, AttributeError):
+        short_name = None
+    return short_name if isinstance(short_name, str) and short_name.strip() else FALLBACK_TITLE
+
+
+def spawn_push_send(title: str, body: str) -> bool:
+    """Run push_send.py with the body on stdin; True when it exited 0. Never raises."""
+    argv = [PUSH_INTERPRETER, str(PUSH_SEND_SCRIPT), "--title", title, "--body-stdin",
+            "--url", PUSH_URL, "--tag", PUSH_TAG]
+    try:
+        completed = subprocess.run(
+            argv, input=body.encode("utf-8"), timeout=PUSH_SEND_TIMEOUT_SECONDS,
+            check=False, capture_output=True, env={**os.environ},
+        )
+    except Exception as spawn_error:
+        logger.warning("chat push: push_send failed to run (%s)", type(spawn_error).__name__)
+        return False
+    return completed.returncode == 0
+
+
+class ChatPushNotifier:
+    """Turns `turn_end` events into at most one push each, when the owner is away."""
+
+    def __init__(self, chat_dir: Path, presence: ChatPresenceTracker, title: str,
+                 send_push: Callable[[str, str], bool] = spawn_push_send) -> None:
+        self.chat_dir = chat_dir
+        self.presence = presence
+        self.title = title
+        self.send_push = send_push
+        self.last_bubble_by_turn: "collections.OrderedDict[str, str]" = collections.OrderedDict()
+        self.follower: Optional[chat_event_log.EventLogFollower] = None
+        self.stop_event = threading.Event()
+        self.thread: Optional[threading.Thread] = None
+        self.sent_count = 0
+        self.failed_count = 0
+
+    def start_following_from_end(self) -> None:
+        """Begin after the log's current last seq, so nothing already written can push."""
+        self.follower = chat_event_log.EventLogFollower(self.chat_dir, chat_event_log.current_seq(self.chat_dir))
+
+    def observe(self, event: Dict) -> None:
+        """Feed one log event; sends a push on a qualifying turn_end."""
+        event_type = event.get("type")
+        turn_id = event.get("turn_id")
+        if not isinstance(turn_id, str):
+            return
+        if event_type == "bubble_final" and isinstance(event.get("body"), str):
+            self.last_bubble_by_turn[turn_id] = event["body"]
+            self.last_bubble_by_turn.move_to_end(turn_id)
+            while len(self.last_bubble_by_turn) > MAX_OPEN_TURNS:
+                self.last_bubble_by_turn.popitem(last=False)
+        elif event_type == "turn_end":
+            last_bubble = self.last_bubble_by_turn.pop(turn_id, None)
+            if last_bubble is None or self.presence.is_owner_present():
+                return
+            if self.send_push(self.title, markdown_to_preview(last_bubble)):
+                self.sent_count += 1
+            else:
+                self.failed_count += 1
+            logger.info("chat push: %d sent, %d failed so far", self.sent_count, self.failed_count)
+
+    def poll_once(self) -> List[Dict]:
+        """Read and observe whatever is new; returns the events (tests)."""
+        if self.follower is None:
+            self.start_following_from_end()
+        events = self.follower.poll()
+        for event in events:
+            self.observe(event)
+        return events
+
+    def run_forever(self) -> None:
+        """Thread body: poll until stopped; filesystem errors back off instead of spinning."""
+        while not self.stop_event.is_set():
+            try:
+                self.poll_once()
+                wait_seconds = NOTIFIER_POLL_SECONDS
+            except Exception as poll_error:
+                logger.warning("chat push: log read failed (%s)", type(poll_error).__name__)
+                wait_seconds = NOTIFIER_ERROR_BACKOFF_SECONDS
+            self.stop_event.wait(wait_seconds)
+
+    def start(self) -> None:
+        """Snapshot the log end synchronously, then follow it on a daemon thread."""
+        try:
+            self.start_following_from_end()
+        except OSError as start_error:
+            logger.warning("chat push: log unreadable at start (%s); will retry", type(start_error).__name__)
+        self.thread = threading.Thread(target=self.run_forever, name="chat-push-notifier", daemon=True)
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        if self.thread is not None:
+            self.thread.join(timeout=5)
+
+
+def start_chat_push_notifier(chat_dir: Optional[Path], presence: ChatPresenceTracker,
+                             configured_title: str) -> Optional[ChatPushNotifier]:
+    """server.main hook: start the notifier (gate on, chat dir configured), else None."""
+    if chat_dir is None:
+        return None
+    notifier = ChatPushNotifier(chat_dir, presence, resolve_push_title(configured_title))
+    notifier.start()
+    logger.info("chat push notifier started")
+    return notifier
+

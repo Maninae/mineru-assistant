@@ -57,6 +57,7 @@ from config import (
     UNLOCK_COOKIE_MAX_AGE_SECONDS,
     UNLOCK_COOKIE_NAME,
     UNLOCK_LOCKOUT_PATH,
+    UNLOCK_TOKEN_STORE_MAX_ENTRIES,
     UNLOCK_TOKENS_PATH,
 )
 
@@ -268,13 +269,26 @@ def atomic_write_json_600(target: Path, data) -> None:
     os.replace(tmp.name, target)
 
 
-# --- Token store (in-memory read cache is not used; disk is the source) ------
+# --- Token store (disk is the source; keys are SHA-256 hex, never raw tokens) --
+
+def hash_unlock_token(token: str) -> str:
+    """SHA-256 hex of a remember-device token: the only form ever written to disk."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def is_token_shape_valid(token) -> bool:
+    """A presented cookie value is a non-empty, bounded, url-safe string."""
+    if not isinstance(token, str) or not token or len(token) > MAX_TOKEN_LENGTH:
+        return False
+    return all(char in TOKEN_ALLOWED_CHARS for char in token)
+
 
 def load_token_store() -> Dict[str, float]:
-    """Load {token: expiry_epoch}. Expired entries are pruned as we load.
+    """Load {sha256_hex(token): expiry_epoch}, pruning expired and malformed entries.
 
-    Fail-closed: on read/parse error, return an empty dict. Missing file is
-    normal (first boot; no one has unlocked yet).
+    - Legacy raw-token keys (anything not 64 lowercase hex) are dropped, so a
+      store written before hashing simply re-locks those devices once.
+    - Fail-closed: read/parse error -> empty dict. A missing file is normal.
     """
     with GATE_LOCK:
         if not UNLOCK_TOKENS_PATH.exists():
@@ -283,68 +297,68 @@ def load_token_store() -> Dict[str, float]:
             with open(UNLOCK_TOKENS_PATH, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
         except (OSError, json.JSONDecodeError, UnicodeDecodeError) as read_error:
-            logger.warning("unlock-tokens.json unreadable, treating as empty: %s", read_error)
+            logger.warning("unlock-tokens.json unreadable, treating as empty: %s", type(read_error).__name__)
             return {}
         if not isinstance(data, dict):
             logger.warning("unlock-tokens.json wrong shape; discarding")
             return {}
         now = time.time()
         pruned: Dict[str, float] = {}
-        for token, expiry in data.items():
-            if not isinstance(token, str) or not isinstance(expiry, (int, float)):
+        for token_hash, expiry in data.items():
+            if not isinstance(token_hash, str) or not isinstance(expiry, (int, float)):
                 continue
-            if len(token) > MAX_TOKEN_LENGTH:
+            if len(token_hash) != SHA256_HEX_LENGTH or any(char not in HEX_CHARS for char in token_hash):
                 continue
-            if any(char not in TOKEN_ALLOWED_CHARS for char in token):
-                continue
-            if float(expiry) > now:
-                pruned[token] = float(expiry)
+            if math.isfinite(float(expiry)) and float(expiry) > now:
+                pruned[token_hash] = float(expiry)
         return pruned
 
 
+def cap_token_store(store: Dict[str, float]) -> Dict[str, float]:
+    """Keep at most UNLOCK_TOKEN_STORE_MAX_ENTRIES, evicting the soonest expiry first."""
+    if len(store) <= UNLOCK_TOKEN_STORE_MAX_ENTRIES:
+        return store
+    newest_first = sorted(store.items(), key=lambda item: item[1], reverse=True)
+    return dict(newest_first[:UNLOCK_TOKEN_STORE_MAX_ENTRIES])
+
+
 def save_token_store(store: Dict[str, float]) -> None:
-    """Atomic 0600 write of the pruned token store."""
-    atomic_write_json_600(UNLOCK_TOKENS_PATH, store)
+    """Atomic 0600 write of the (capped) hashed token store."""
+    atomic_write_json_600(UNLOCK_TOKENS_PATH, cap_token_store(store))
 
 
 def mint_and_store_token() -> str:
-    """Generate a fresh 256-bit token, store {token: expiry}, return the token."""
+    """Generate a fresh 256-bit token, store only its hash, return the raw token (for the cookie)."""
     token = secrets.token_urlsafe(32)
     expiry_epoch = time.time() + UNLOCK_COOKIE_MAX_AGE_SECONDS
     with GATE_LOCK:
         store = load_token_store()
-        store[token] = expiry_epoch
+        store[hash_unlock_token(token)] = expiry_epoch
         save_token_store(store)
     return token
 
 
 def invalidate_token(token: str) -> bool:
-    """Drop `token` from the store. Returns True if it was present."""
-    if not isinstance(token, str) or not token:
+    """Drop `token`'s hash from the store. Returns True if it was present."""
+    if not is_token_shape_valid(token):
         return False
+    token_hash = hash_unlock_token(token)
     with GATE_LOCK:
         store = load_token_store()
-        if token not in store:
+        if token_hash not in store:
             return False
-        del store[token]
+        del store[token_hash]
         save_token_store(store)
         return True
 
 
 def is_token_valid(token: str) -> bool:
-    """Token exists in the store and hasn't expired.
-
-    Loading the store here also prunes expired tokens — cheap, and keeps a
-    revoked/expired token from lingering across a race.
-    """
-    if not isinstance(token, str) or not token:
+    """The token's hash is in the store and unexpired (loading also prunes expired entries)."""
+    if not is_token_shape_valid(token):
         return False
-    if len(token) > MAX_TOKEN_LENGTH:
-        return False
-    if any(char not in TOKEN_ALLOWED_CHARS for char in token):
-        return False
+    token_hash = hash_unlock_token(token)
     with GATE_LOCK:
-        return token in load_token_store()
+        return token_hash in load_token_store()
 
 
 # --- Cookie parsing ----------------------------------------------------------
@@ -453,7 +467,7 @@ def build_unlock_set_cookie_header(token: str, host: Optional[str] = None) -> st
     """The Set-Cookie value for a successful unlock.
 
     Always HttpOnly (XSS can't read), SameSite=Strict (CSRF-resistant),
-    Path=/, Max-Age=7d. The `Secure` attribute is CONDITIONAL on `host`
+    Path=/, Max-Age from MINERU_WEBAPP_UNLOCK_DAYS (default 90 days). The `Secure` attribute is CONDITIONAL on `host`
     via `cookie_secure_for_host`: on for the tailnet (HTTPS), off for
     loopback (plain HTTP dev/QA — browsers otherwise drop Secure cookies).
     Default `host=None` keeps Secure on, so an accidental omission

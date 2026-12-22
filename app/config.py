@@ -65,10 +65,52 @@ LAUNCHD_JOBS_FILE = Path(
 # SameSite=Strict, minted by POST /api/unlock, validated per-request against
 # the on-disk token store. Random 256-bit opaque token (secrets.token_urlsafe).
 UNLOCK_COOKIE_NAME = "mineru_unlock"
-# 7-day session; deliberately long so household devices stay unlocked between
-# uses. Any device the operator wants to drop early is handled by removing the
-# token from the store (POST /api/lock, not yet implemented) or letting it expire.
-UNLOCK_COOKIE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
+# Remember-device window in days (MINERU_WEBAPP_UNLOCK_DAYS, default 90, clamped
+# 1..400; browsers cap cookie lifetime near 400 days anyway). A device is dropped
+# early by deleting its hashed entry from the token store.
+UNLOCK_DAYS_DEFAULT = 90
+UNLOCK_DAYS_MIN = 1
+UNLOCK_DAYS_MAX = 400
+SECONDS_PER_DAY = 24 * 60 * 60
+
+
+def resolve_unlock_days(raw_value: Optional[str]) -> int:
+    """Parse MINERU_WEBAPP_UNLOCK_DAYS: default on blank/garbage, clamp to the window."""
+    if raw_value is None or not raw_value.strip():
+        return UNLOCK_DAYS_DEFAULT
+    try:
+        days = int(raw_value.strip())
+    except ValueError:
+        logger.warning("MINERU_WEBAPP_UNLOCK_DAYS is not an integer; using %d", UNLOCK_DAYS_DEFAULT)
+        return UNLOCK_DAYS_DEFAULT
+    return max(UNLOCK_DAYS_MIN, min(UNLOCK_DAYS_MAX, days))
+
+
+UNLOCK_COOKIE_MAX_AGE_SECONDS = resolve_unlock_days(os.environ.get("MINERU_WEBAPP_UNLOCK_DAYS")) * SECONDS_PER_DAY
+# Remembered devices kept at most; the entry closest to expiry is evicted first.
+UNLOCK_TOKEN_STORE_MAX_ENTRIES = 20
+
+
+# --- Web chat -------------------------------------------------------------------
+
+def resolve_chat_dir(raw_value: Optional[str]) -> Optional[Path]:
+    """The shared chat dir (MINERU_CHAT_DIR, default <state>/chat); None when unusable.
+
+    A relative value is refused (chat routes then stay 404) rather than resolved
+    against whatever the process cwd happens to be.
+    """
+    if raw_value is None or not raw_value.strip():
+        return STATE_DIR / "chat"
+    candidate = Path(raw_value.strip()).expanduser()
+    if not candidate.is_absolute():
+        logger.error("MINERU_CHAT_DIR must be an absolute path; web chat disabled")
+        return None
+    return candidate
+
+
+CHAT_DIR = resolve_chat_dir(os.environ.get("MINERU_CHAT_DIR"))
+# Push title for chat replies; empty means the manifest's short_name.
+CHAT_PUSH_TITLE = os.environ.get("MINERU_CHAT_PUSH_TITLE", "").strip()
 
 
 # --- Network binding ----------------------------------------------------------

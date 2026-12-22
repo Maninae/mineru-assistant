@@ -6,6 +6,7 @@ pulling in the routing table. Everything security-sensitive lives here:
   - is_path_inside_allowlist (the read-allowlist enforcement)
   - safe_serve_file (extension allowlist + HTML CSP)
   - json_response / error_response / bytes_response
+  - StreamingResponse (the one streamed route, chat SSE; headers still pass apply_security_headers)
 
 Python 3.9-compatible (system /usr/bin/python3). Stdlib only.
 """
@@ -13,7 +14,7 @@ Python 3.9-compatible (system /usr/bin/python3). Stdlib only.
 import json
 import logging
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Tuple
 
 from config import (
     ALLOWED_EXTENSIONS,
@@ -107,6 +108,25 @@ def apply_security_headers(headers: Dict[str, str]) -> Dict[str, str]:
     for key, value in BASE_SECURITY_HEADERS.items():
         merged[key] = value
     return merged
+
+
+class StreamingResponse:
+    """A response whose body is produced incrementally after the headers go out.
+
+    Args:
+        status / headers: sent first; the dispatcher re-applies the security headers.
+        produce: called with a `write(bytes)` that raises OSError once the client is gone.
+        release: always called exactly once afterwards (also for HEAD and on errors).
+    - No Content-Length: the connection closes when `produce` returns.
+    """
+
+    def __init__(self, status: int, headers: Dict[str, str],
+                 produce: Callable[[Callable[[bytes], None]], None],
+                 release: Callable[[], None]) -> None:
+        self.status = status
+        self.headers = headers
+        self.produce = produce
+        self.release = release
 
 
 def json_response(payload: Dict, status: int = 200, cache_seconds: int = 5) -> Tuple[int, Dict[str, str], bytes]:

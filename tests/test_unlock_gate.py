@@ -13,8 +13,10 @@ The critical invariants (from the security audit):
   raises out of the dispatcher, never leaves an "always locked" state).
 - Corrupt / non-dict / non-UTF-8 token+lockout state → treated as empty/deny,
   never raises.
-- Token store uses `secrets.token_urlsafe` (CSPRNG) and prunes expired entries
-  on load.
+- Token store uses `secrets.token_urlsafe` (CSPRNG), keeps only SHA-256 hashes
+  at rest (legacy raw entries dropped), prunes expired entries on load, and is
+  capped (soonest expiry evicted).
+- The cookie window follows MINERU_WEBAPP_UNLOCK_DAYS (default 90, 1..400).
 
 **We NEVER touch the real Keychain in these tests.** The one Keychain-reading
 function (`read_passphrase_hash_from_keychain`) is monkey-patched to return a
@@ -224,22 +226,57 @@ class TokenStoreTest(unittest.TestCase):
         perms = stat.S_IMODE(os.stat(unlock_gate.UNLOCK_TOKENS_PATH).st_mode)
         self.assertEqual(perms, stat.S_IRUSR | stat.S_IWUSR)
 
+    def test_store_holds_only_hashes_never_the_raw_token(self):
+        token = unlock_gate.mint_and_store_token()
+        raw_file = unlock_gate.UNLOCK_TOKENS_PATH.read_text(encoding="utf-8")
+        self.assertNotIn(token, raw_file)
+        self.assertEqual(list(json.loads(raw_file)), [hashlib.sha256(token.encode()).hexdigest()])
+        self.assertTrue(unlock_gate.is_token_valid(token))
+
+    def test_presenting_the_stored_hash_as_a_cookie_does_not_unlock(self):
+        token = unlock_gate.mint_and_store_token()
+        stolen_hash = unlock_gate.hash_unlock_token(token)
+        self.assertFalse(unlock_gate.is_token_valid(stolen_hash))
+
+    def test_invalidate_drops_the_hash(self):
+        token = unlock_gate.mint_and_store_token()
+        self.assertTrue(unlock_gate.invalidate_token(token))
+        self.assertFalse(unlock_gate.is_token_valid(token))
+        self.assertFalse(unlock_gate.invalidate_token(token))
+
     def test_load_prunes_expired(self):
-        # Two tokens: one with expiry in the past, one in the future.
-        expired = "expired_token_" + ("a" * 20)
-        live = "live_token_____" + ("b" * 20)
-        # Assert both fit the allowed-chars gate before the store cares.
-        for token in (expired, live):
-            self.assertTrue(
-                all(c in unlock_gate.TOKEN_ALLOWED_CHARS for c in token),
-                f"synthetic token {token!r} must satisfy the char gate",
-            )
+        expired = "a" * 64
+        live = "b" * 64
         now = time.time()
-        unlock_gate.save_token_store({expired: now - 100.0,
-                                      live: now + 100.0})
+        unlock_gate.save_token_store({expired: now - 100.0, live: now + 100.0})
         pruned = unlock_gate.load_token_store()
         self.assertNotIn(expired, pruned)
         self.assertIn(live, pruned)
+
+    def test_legacy_raw_token_entries_are_dropped_on_load(self):
+        legacy_raw_token = "legacy_token___" + ("c" * 28)   # the old 43-char raw form
+        unlock_gate.UNLOCK_TOKENS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        unlock_gate.UNLOCK_TOKENS_PATH.write_text(json.dumps({
+            legacy_raw_token: time.time() + 100.0,
+        }), encoding="utf-8")
+        self.assertEqual(unlock_gate.load_token_store(), {})
+        self.assertFalse(unlock_gate.is_token_valid(legacy_raw_token))
+
+    def test_store_is_capped_evicting_the_soonest_expiry(self):
+        cap = unlock_gate.UNLOCK_TOKEN_STORE_MAX_ENTRIES
+        now = time.time()
+        crowded = {("%064x" % index): now + 1000.0 + index for index in range(cap + 5)}
+        unlock_gate.save_token_store(crowded)
+        stored = unlock_gate.load_token_store()
+        self.assertEqual(len(stored), cap)
+        self.assertNotIn("%064x" % 0, stored)          # soonest expiry evicted
+        self.assertIn("%064x" % (cap + 4), stored)      # latest expiry kept
+
+    def test_minting_past_the_cap_keeps_the_new_token(self):
+        cap = unlock_gate.UNLOCK_TOKEN_STORE_MAX_ENTRIES
+        tokens = [unlock_gate.mint_and_store_token() for _ in range(cap + 3)]
+        self.assertEqual(len(unlock_gate.load_token_store()), cap)
+        self.assertTrue(unlock_gate.is_token_valid(tokens[-1]))
 
     def test_load_ignores_bad_shape(self):
         unlock_gate.UNLOCK_TOKENS_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -252,15 +289,13 @@ class TokenStoreTest(unittest.TestCase):
         self.assertEqual(unlock_gate.load_token_store(), {})
 
     def test_load_ignores_bad_entries_but_keeps_good_ones(self):
-        # A mix: valid string+float, junk in the middle. Only the valid pair
-        # survives the per-item filter.
-        good = "good_token_____" + ("c" * 20)
+        good = "d" * 64
         unlock_gate.UNLOCK_TOKENS_PATH.parent.mkdir(parents=True, exist_ok=True)
         unlock_gate.UNLOCK_TOKENS_PATH.write_text(json.dumps({
             good: time.time() + 100.0,
-            "!!!bad-chars!!!": time.time() + 100.0,
-            "a" * (unlock_gate.MAX_TOKEN_LENGTH + 1): time.time() + 100.0,
-            "int-expiry": "not-a-number",
+            "G" * 64: time.time() + 100.0,
+            "e" * 65: time.time() + 100.0,
+            "f" * 64: "not-a-number",
         }), encoding="utf-8")
         pruned = unlock_gate.load_token_store()
         self.assertEqual(list(pruned.keys()), [good])
@@ -273,6 +308,34 @@ class TokenStoreTest(unittest.TestCase):
     def test_is_token_valid_rejects_bad_chars(self):
         self.assertFalse(unlock_gate.is_token_valid("has spaces here"))
         self.assertFalse(unlock_gate.is_token_valid("dots.and.dots"))
+
+
+class UnlockWindowConfigTest(unittest.TestCase):
+    """MINERU_WEBAPP_UNLOCK_DAYS: default 90, clamped 1..400, garbage -> default."""
+
+    def test_default_and_clamping(self):
+        import config
+        self.assertEqual(config.resolve_unlock_days(None), 90)
+        self.assertEqual(config.resolve_unlock_days(""), 90)
+        self.assertEqual(config.resolve_unlock_days("30"), 30)
+        self.assertEqual(config.resolve_unlock_days("0"), 1)
+        self.assertEqual(config.resolve_unlock_days("-5"), 1)
+        self.assertEqual(config.resolve_unlock_days("9999"), 400)
+        self.assertEqual(config.resolve_unlock_days("ninety"), 90)
+
+    def test_cookie_max_age_matches_the_configured_window(self):
+        header = unlock_gate.build_unlock_set_cookie_header("tok", host="127.0.0.1:5195")
+        self.assertIn("Max-Age=%d" % unlock_gate.UNLOCK_COOKIE_MAX_AGE_SECONDS, header)
+
+    def test_env_reaches_the_cookie_in_a_fresh_process(self):
+        import subprocess
+        app_dir = str(Path(__file__).resolve().parent.parent / "app")
+        env = dict(os.environ, MINERU_WEBAPP_UNLOCK_DAYS="3")
+        out = subprocess.run(
+            [sys.executable, "-c", "import config; print(config.UNLOCK_COOKIE_MAX_AGE_SECONDS)"],
+            cwd=app_dir, env=env, capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self.assertEqual(out, str(3 * 24 * 60 * 60))
 
 
 class ExtractUnlockCookieTest(unittest.TestCase):

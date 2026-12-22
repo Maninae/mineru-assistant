@@ -24,12 +24,15 @@ import http.server
 import ipaddress
 import logging
 import re
+import socket
 import socketserver
 import sys
 import urllib.parse
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from config import (
+    CHAT_DIR,
+    CHAT_PUSH_TITLE,
     HOST,
     PORT,
     READ_ALLOWLIST,
@@ -38,12 +41,16 @@ from config import (
     build_allowed_origins,
 )
 import brief_answer_endpoint
+import chat_endpoints
+import chat_presence
+import chat_push_notifier
+import chat_stream
 import handlers
 import push_endpoints
 import secret_store_endpoint
 import seen_ledger
 import unlock_gate
-from http_helpers import MAX_JSON_BODY_BYTES, error_response
+from http_helpers import MAX_JSON_BODY_BYTES, StreamingResponse, apply_security_headers, error_response
 
 
 logger = logging.getLogger("mineru_app")
@@ -79,7 +86,17 @@ ROUTES: List[Tuple[str, re.Pattern, Callable, bool]] = [
     ("GET", re.compile(r"^/secret/?$"), secret_store_endpoint.handle_secret_form_page, False),
     ("POST", re.compile(r"^/api/secret/check/?$"), secret_store_endpoint.handle_secret_check_post, True),
     ("POST", re.compile(r"^/api/secret/store/?$"), secret_store_endpoint.handle_secret_store_post, True),
+    # Web chat (contract #19): `requires_gate` routes 404 while the gate is off.
+    ("POST", re.compile(r"^/api/chat/send/?$"), chat_endpoints.handle_chat_send, True),
+    ("POST", re.compile(r"^/api/chat/pause/?$"), chat_endpoints.handle_chat_pause, True),
+    ("POST", re.compile(r"^/api/chat/unlock/?$"), chat_endpoints.handle_chat_unlock, True),
+    ("POST", re.compile(r"^/api/chat/presence/?$"), chat_endpoints.handle_chat_presence, True),
+    ("GET", re.compile(r"^/api/chat/events/?$"), chat_endpoints.handle_chat_events, False),
+    ("GET", re.compile(r"^/api/chat/stream/?$"), chat_stream.handle_chat_stream, False),
 ]
+
+# Every response under this prefix (guards, 401s and 404s included) is `no-store`.
+NO_STORE_PATH_PREFIX = "/api/chat/"
 
 
 # --- Passphrase-gate exemption allowlist -------------------------------------
@@ -233,6 +250,9 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
             match = pattern.match(split.path)
             if not match:
                 continue
+            # Chat requires the gate: while it is off the route does not exist (same 404).
+            if getattr(handler, "requires_gate", False) and not unlock_gate.is_gate_enabled():
+                continue
             try:
                 if wants_body:
                     guard_response = self.enforce_write_guards(getattr(handler, "requires_origin", False))
@@ -260,6 +280,12 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
                         if getattr(handler, "wants_client_source", False):
                             handler_kwargs["client_source"] = self.client_source_from_headers(self.headers)
                         status, headers_out, body = handler(match, query, raw_body, **handler_kwargs)
+                elif getattr(handler, "wants_headers", False):
+                    result = handler(match, query, headers=self.headers)
+                    if isinstance(result, StreamingResponse):
+                        self.write_streaming_response(result)
+                        return
+                    status, headers_out, body = result
                 else:
                     status, headers_out, body = handler(match, query)
             except Exception as unexpected_error:
@@ -319,7 +345,35 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
             return error_response(403, "origin not allowed")
         return None
 
+    def write_streaming_response(self, response: StreamingResponse) -> None:
+        """Send headers (security headers re-imposed), then stream until the producer returns.
+
+        The connection always closes afterwards; a disconnect or write timeout ends it
+        quietly; `release` runs exactly once (HEAD included).
+        """
+        try:
+            self.close_connection = True
+            self.send_response(response.status)
+            for key, value in apply_security_headers(response.headers).items():
+                self.send_header(key, value)
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            self.connection.settimeout(chat_stream.STREAM_WRITE_TIMEOUT_SECONDS)
+
+            def write_chunk(chunk: bytes) -> None:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+
+            response.produce(write_chunk)
+        except (BrokenPipeError, ConnectionResetError, socket.timeout, OSError):
+            pass   # client went away or stalled past the write timeout
+        finally:
+            response.release()
+
     def write_response(self, status: int, headers_out: Dict[str, str], body: bytes) -> None:
+        if urllib.parse.urlsplit(self.path).path.startswith(NO_STORE_PATH_PREFIX):
+            headers_out = dict(headers_out, **{"Cache-Control": "no-store"})
         self.send_response(status)
         for key, value in headers_out.items():
             self.send_header(key, value)
@@ -368,7 +422,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     # Keychain access the app ever makes off the request path — the log
     # line either says "ENABLED" (option B) or "disabled (option A)" and
     # you can trust it for the rest of this process's lifetime.
-    unlock_gate.probe_gate_at_startup()
+    gate_enabled = unlock_gate.probe_gate_at_startup()
+
+    # Web chat needs the gate (contract #19): only then seed the send-idempotency
+    # ledger and start the away-push thread.
+    if gate_enabled:
+        chat_endpoints.seed_idempotency_ledger()
+        chat_push_notifier.start_chat_push_notifier(CHAT_DIR, chat_presence.PRESENCE, CHAT_PUSH_TITLE)
 
     # Tailnet exposure is a security boundary: the served ts.net name must be in
     # the Host allowlist. Unset means loopback-only — legitimate for local dev,

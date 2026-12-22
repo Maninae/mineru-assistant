@@ -2,7 +2,10 @@
 """Send a Web Push notification to every stored subscription.
 
 CLI:
-    push_send.py --title "..." --body "..." [--url "#brief/feed/file.md"] [--tag "..."]
+    push_send.py --title "..." (--body "..." | --body-stdin) [--url "#brief/feed/file.md"] [--tag "..."]
+
+`--body-stdin` reads the body from stdin (UTF-8, capped at MAX_STDIN_BODY_BYTES), so
+private text (chat reply previews) never appears in argv / `ps`.
 
 Loads the VAPID private key from macOS Keychain, walks the persisted
 subscription list, encrypts one aes128gcm record per subscription (fresh
@@ -20,6 +23,10 @@ Exit codes:
 
 The push payload is a small JSON blob the service worker consumes:
     {"title": "...", "body": "...", "url": "#brief/...", "tag": "..."}
+When MINERU_PUSH_BASE_URL is set (the app's absolute https origin), the same object
+also carries the Declarative Web Push form (`"web_push": 8030` plus a
+`notification` dict with an absolute `navigate`), which Safari 18.4+ shows without
+running the service worker; other browsers ignore it and use the legacy keys.
 
 Contents are non-sensitive on purpose: title + one-line teaser + deep-link
 hash. The full brief stays behind the gated app. Payload is truncated to the
@@ -120,6 +127,13 @@ PUSH_URGENCY = "normal"
 
 REQUEST_TIMEOUT_SECONDS = 10
 
+# Declarative Web Push (Push API "declarative push message"): opt-in magic value,
+# and the env var holding the app's absolute base URL that `navigate` resolves against.
+DECLARATIVE_WEB_PUSH_MAGIC = 8030
+PUSH_BASE_URL_ENV = "MINERU_PUSH_BASE_URL"
+# A --body-stdin body larger than this is cut (the payload cap below trims further).
+MAX_STDIN_BODY_BYTES = 8 * 1024
+
 # 201 Created is the RFC 8030 success. Some services still return 200/202 on
 # accepted; treat any 2xx as success and let the diagnostics carry the exact.
 SUBSCRIPTION_GONE_STATUSES = (404, 410)
@@ -159,30 +173,66 @@ def read_vapid_public_key_text() -> str:
 
 # --- Push payload assembly ---------------------------------------------------
 
-def build_push_payload_bytes(title: str, body: str, url: Optional[str],
-                             tag: Optional[str]) -> bytes:
-    """Serialize the {title, body, url, tag} payload the service worker consumes.
+def resolve_declarative_base_url(raw_value: Optional[str]) -> Optional[str]:
+    """The https base URL for declarative `navigate`, or None (legacy-only payload)."""
+    if not raw_value or not raw_value.strip():
+        return None
+    split = urllib.parse.urlsplit(raw_value.strip())
+    if split.scheme != "https" or not split.netloc:
+        logger.warning("%s is not an absolute https URL; sending legacy payload only", PUSH_BASE_URL_ENV)
+        return None
+    return f"{split.scheme}://{split.netloc}/"
 
-    Only non-empty fields are emitted. If the total exceeds MAX_PLAINTEXT_BYTES
-    the body is truncated (title / url / tag stay intact so the deep-link
-    still works) and an ellipsis is appended.
-    """
-    payload: Dict[str, str] = {"title": title, "body": body}
+
+def assemble_push_payload(title: str, body: str, url: Optional[str], tag: Optional[str],
+                          base_url: Optional[str]) -> Dict[str, Any]:
+    """Legacy {title, body, url, tag} keys, plus the declarative form when `base_url` is set."""
+    payload: Dict[str, Any] = {"title": title, "body": body}
     if url:
         payload["url"] = url
     if tag:
         payload["tag"] = tag
-    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if base_url:
+        notification: Dict[str, Any] = {
+            "title": title,
+            "body": body,
+            "navigate": urllib.parse.urljoin(base_url, url or ""),
+        }
+        if tag:
+            notification["tag"] = tag
+        payload["web_push"] = DECLARATIVE_WEB_PUSH_MAGIC
+        payload["notification"] = notification
+    return payload
+
+
+def build_push_payload_bytes(title: str, body: str, url: Optional[str],
+                             tag: Optional[str], base_url: Optional[str] = None) -> bytes:
+    """Serialize the payload, trimming only the body (wherever it appears) to fit MAX_PLAINTEXT_BYTES.
+
+    Title / url / tag stay intact so the deep link still works; a trimmed body
+    ends in "...".
+    """
+    encoded = json.dumps(assemble_push_payload(title, body, url, tag, base_url), ensure_ascii=False).encode("utf-8")
     if len(encoded) <= MAX_PLAINTEXT_BYTES:
         return encoded
-    # Slack out of the body (never the title/url/tag) until the whole payload
-    # fits. Each unicode-safe truncate is a byte-window shrink; re-encode to
-    # confirm the result still fits before returning.
-    overhead = len(encoded) - len(body.encode("utf-8"))
-    room = max(0, MAX_PLAINTEXT_BYTES - overhead - 3)   # -3 for the ellipsis
-    truncated_body = body.encode("utf-8")[:room].decode("utf-8", errors="ignore") + "..."
-    payload["body"] = truncated_body
-    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    body_bytes = body.encode("utf-8")
+    body_copies = 2 if base_url else 1
+    room = len(body_bytes) - (len(encoded) - MAX_PLAINTEXT_BYTES) // body_copies - 4
+    while True:
+        truncated_body = body_bytes[:max(0, room)].decode("utf-8", errors="ignore") + "..."
+        encoded = json.dumps(
+            assemble_push_payload(title, truncated_body, url, tag, base_url), ensure_ascii=False,
+        ).encode("utf-8")
+        if len(encoded) <= MAX_PLAINTEXT_BYTES or room <= 0:
+            return encoded
+        room -= 16   # JSON escaping can grow the body; shave until it fits
+
+
+def read_body_from_stdin(stdin_buffer) -> str:
+    """The --body-stdin body: bounded UTF-8 read, one trailing newline dropped."""
+    raw = stdin_buffer.read(MAX_STDIN_BODY_BYTES)
+    text = raw.decode("utf-8", errors="ignore")
+    return text[:-1] if text.endswith("\n") else text
 
 
 # --- Per-subscription send ---------------------------------------------------
@@ -312,7 +362,8 @@ def send_all(title: str, body: str, url: Optional[str], tag: Optional[str]) -> i
         logger.info("no subscriptions stored; nothing to send")
         return 0
 
-    plaintext = build_push_payload_bytes(title=title, body=body, url=url, tag=tag)
+    base_url = resolve_declarative_base_url(os.environ.get(PUSH_BASE_URL_ENV))
+    plaintext = build_push_payload_bytes(title=title, body=body, url=url, tag=tag, base_url=base_url)
     logger.info("sending to %d subscription(s) (payload=%d bytes)",
                 len(subscriptions), len(plaintext))
 
@@ -338,10 +389,13 @@ def send_all(title: str, body: str, url: Optional[str], tag: Optional[str]) -> i
 
 
 def parse_args(argv: List[str]) -> argparse.Namespace:
-    """CLI: --title / --body required, --url / --tag optional."""
+    """CLI: --title required; exactly one of --body / --body-stdin; --url / --tag optional."""
     parser = argparse.ArgumentParser(description="Send a Web Push notification to every stored subscription.")
     parser.add_argument("--title", required=True, help="Notification title.")
-    parser.add_argument("--body", required=True, help="One-line teaser / body text.")
+    body_source = parser.add_mutually_exclusive_group(required=True)
+    body_source.add_argument("--body", help="One-line teaser / body text.")
+    body_source.add_argument("--body-stdin", action="store_true",
+                             help="Read the body from stdin (keeps private text out of argv).")
     parser.add_argument("--url", default=None, help="Deep-link URL fragment, e.g. '#brief/morning/2026-08-20.md'.")
     parser.add_argument("--tag", default=None,
                         help="Notification tag — replaces an earlier notification with the same tag on the device.")
@@ -350,7 +404,8 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    return send_all(title=args.title, body=args.body, url=args.url, tag=args.tag)
+    body = read_body_from_stdin(sys.stdin.buffer) if args.body_stdin else args.body
+    return send_all(title=args.title, body=body, url=args.url, tag=args.tag)
 
 
 if __name__ == "__main__":
