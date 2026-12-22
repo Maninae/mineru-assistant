@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/static/css/tokens.css" />
   <link rel="stylesheet" href="/static/css/layout.css" />
   <link rel="stylesheet" href="/static/css/components.css" />
+  <link rel="stylesheet" href="/static/css/chat.css" />
   <title>Mineru</title>
 </head>
 <body>
@@ -57,7 +58,6 @@
           <button class="sidebar-nav-btn" data-tab="chat" type="button" role="tab">
             <span class="sidebar-nav-emoji" aria-hidden="true">💬</span>
             <span class="sidebar-nav-label">Chat</span>
-            <span class="sidebar-nav-hint">soon</span>
           </button>
         </div>
         <div class="coordinator-heartbeat" id="coordinator-heartbeat" aria-live="polite">
@@ -90,6 +90,43 @@
         <div class="reader-header-actions" id="reader-header-actions"></div>
       </header>
       <section class="reader-body" id="reader-body" aria-live="polite"></section>
+    </section>
+
+    <!-- Chat view (chat.js). Replaces the list + reader columns while the chat tab is active. -->
+    <section class="chat-view" id="chat-view" aria-label="Chat" hidden>
+      <header class="chat-header">
+        <span class="chat-header-title">Chat</span>
+        <span class="chat-conn" id="chat-conn" role="status" hidden></span>
+      </header>
+      <div class="chat-banner" id="chat-banner" hidden></div>
+      <div class="chat-stage">
+      <div class="chat-scroll" id="chat-scroll">
+        <div class="chat-thread">
+          <div class="chat-empty" id="chat-empty" hidden>No messages yet.</div>
+          <div class="chat-unavailable" id="chat-unavailable" hidden>
+            <span class="chat-unavailable-title">Chat needs the web app passphrase</span>
+            <span class="chat-unavailable-sub">Turn on the passphrase gate to chat here. Other chat channels keep working.</span>
+          </div>
+          <div class="chat-log" id="chat-log" role="log" aria-live="polite"></div>
+          <div class="chat-pending" id="chat-pending"></div>
+          <div class="chat-typing-slot" id="chat-typing-slot"></div>
+        </div>
+      </div>
+      <button class="chat-jump" id="chat-jump" type="button" hidden>New messages ↓</button>
+      </div>
+      <form class="chat-composer" id="chat-composer" autocomplete="off">
+        <div class="chat-hint" id="chat-hint" role="status" hidden></div>
+        <div class="chat-composer-row">
+          <textarea class="chat-input" id="chat-input" rows="1" placeholder="Message" aria-label="Message"
+            autocapitalize="sentences" autocomplete="off" spellcheck="true"></textarea>
+          <input class="chat-input chat-pass" id="chat-pass" type="password" placeholder="Passphrase"
+            aria-label="Passphrase" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" hidden />
+          <button class="chat-send" id="chat-send" type="submit" aria-label="Send">
+            <svg class="chat-send-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" /></svg>
+            <svg class="chat-stop-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" /></svg>
+          </button>
+        </div>
+      </form>
     </section>
   </div>
 
@@ -124,6 +161,12 @@
   <script src="/static/js/library.js"></script>
   <script src="/static/js/pulse.js"></script>
   <script src="/static/js/push.js"></script>
+  <script src="/static/js/chat_render.js"></script>
+  <script src="/static/js/chat_stream.js"></script>
+  <script src="/static/js/chat_outbox.js"></script>
+  <script src="/static/js/chat_composer.js"></script>
+  <script src="/static/js/chat_viewport.js"></script>
+  <script src="/static/js/chat_banner.js"></script>
   <script src="/static/js/chat.js"></script>
   <script src="/static/js/app.js"></script>
 </body>

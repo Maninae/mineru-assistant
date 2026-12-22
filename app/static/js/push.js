@@ -242,5 +242,18 @@
     }
   }
 
-  window.MineruPush = { render };
+  // One-word state for slim surfaces (the chat banner):
+  // 'unsupported' | 'denied' | 'subscribed' | 'unsubscribed'.
+  async function status() {
+    if (!browserSupportsPush()) return 'unsupported';
+    if (Notification.permission === 'denied') return 'denied';
+    if (Notification.permission !== 'granted') return 'unsubscribed';
+    try {
+      return (await currentSubscription()) ? 'subscribed' : 'unsubscribed';
+    } catch (_) {
+      return 'unsubscribed';
+    }
+  }
+
+  window.MineruPush = { render, status, enable: enableForDevice };
 })();

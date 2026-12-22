@@ -80,6 +80,11 @@
   function switchTab(tabId, options) {
     const tab = TABS[tabId] ? TABS[tabId]() : null;
     if (!tab) return;
+    // Give the outgoing tab a chance to release what it holds (chat closes its stream).
+    const previousTab = TABS[state.tab] ? TABS[state.tab]() : null;
+    if (state.tab !== tabId && previousTab && typeof previousTab.leave === 'function') {
+      previousTab.leave();
+    }
     state.tab = tabId;
     state.activeSection = tabId;
     highlightActiveSection();
@@ -467,6 +472,16 @@
   function wireServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
     navigator.serviceWorker.register('/sw.js').catch(function () { /* no-op */ });
+    // A notification tap on an open window: sw.js posts the deep-link hash here.
+    navigator.serviceWorker.addEventListener('message', function (event) {
+      const data = event.data || {};
+      if (data.type !== 'mineru-open-hash' || typeof data.hash !== 'string' || !data.hash.startsWith('#')) return;
+      const router = window.MineruRouter;
+      const target = router && router.hashToState(data.hash);
+      if (!target) return;
+      router.navigate(target);
+      router.applyState(target);
+    });
   }
 
   document.addEventListener('DOMContentLoaded', function () {

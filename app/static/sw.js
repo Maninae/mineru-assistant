@@ -18,14 +18,16 @@
  * v9: answer composer in the reader (inbox.js + components.css).
  * v10: composer split into answer_composer.js; notes on every markdown file.
  * v12: the /secret store form bypasses the service worker entirely.
+ * v13: web chat (chat_*.js, chat.css); /api/chat/* bypasses the worker.
  */
 
-const SHELL_CACHE = 'mineru-shell-v12';
+const SHELL_CACHE = 'mineru-shell-v13';
 const SHELL_ASSETS = [
   '/',
   '/static/css/tokens.css',
   '/static/css/layout.css',
   '/static/css/components.css',
+  '/static/css/chat.css',
   '/static/js/api.js',
   '/static/js/theme.js',
   '/static/js/search.js',
@@ -34,6 +36,12 @@ const SHELL_ASSETS = [
   '/static/js/library.js',
   '/static/js/pulse.js',
   '/static/js/push.js',
+  '/static/js/chat_render.js',
+  '/static/js/chat_stream.js',
+  '/static/js/chat_outbox.js',
+  '/static/js/chat_composer.js',
+  '/static/js/chat_viewport.js',
+  '/static/js/chat_banner.js',
   '/static/js/chat.js',
   '/static/js/app.js',
   '/static/vendor/marked.min.js',
@@ -62,6 +70,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
   // The /secret store form is served no-store; never route it (or its assets) through any cache.
+  // Chat is live state (SSE stream, sends, presence): never cached, never intercepted.
+  if (url.pathname.startsWith('/api/chat/')) return;
   if (url.pathname === '/secret' || url.pathname === '/secret/' || url.pathname.startsWith('/static/secret/') || url.pathname.startsWith('/api/secret/')) return;
 
   // Network-first for the API + sandboxed HTML: stale data would be worse
@@ -88,12 +98,12 @@ self.addEventListener('fetch', (event) => {
 
 // ---- Web Push: showNotification + notificationclick -------------------------
 
-// Payload shape (from scripts/push_send.py):
-//   {title, body, url?, tag?}
-//
-// Every field is defensively coerced to a string before it reaches the OS
-// notification surface — a malformed payload should show SOMETHING (even
-// "New brief") rather than throw and drop the push silently.
+// Payload shapes (from scripts/push_send.py):
+//   legacy:      {title, body, url?, tag?}
+//   declarative: {web_push: 8030, notification: {title, body, navigate, tag}}
+// When `notification` is present its fields win, falling back to the legacy
+// top-level fields. Every field is coerced to a string before it reaches the
+// OS surface: a malformed payload still shows SOMETHING rather than dropping.
 const FALLBACK_TITLE = 'Mineru';
 const FALLBACK_BODY = 'New brief.';
 const NOTIFICATION_ICON = '/static/icons/apple-touch-icon-180.png';
@@ -115,20 +125,39 @@ function coerceStringField(value, fallback) {
   return value;
 }
 
-self.addEventListener('push', (event) => {
-  const payload = parsePushPayload(event);
-  const title = coerceStringField(payload.title, FALLBACK_TITLE);
-  const body = coerceStringField(payload.body, FALLBACK_BODY);
-  const url = typeof payload.url === 'string' ? payload.url : '';
-  const tag = typeof payload.tag === 'string' ? payload.tag : undefined;
+// The deep link is an in-app hash ('#chat', '#brief/...'), or a same-origin
+// URL whose hash we keep; anything else collapses to the app landing.
+function deepLinkHashFrom(value) {
+  if (typeof value !== 'string' || !value) return '';
+  if (value.startsWith('#')) return value;
+  try {
+    const parsed = new URL(value, self.location.origin);
+    return parsed.origin === self.location.origin ? parsed.hash : '';
+  } catch (_) {
+    return '';
+  }
+}
 
-  event.waitUntil(self.registration.showNotification(title, {
-    body: body,
+function normalizePushPayload(payload) {
+  const declared = payload && typeof payload.notification === 'object' && payload.notification
+    ? payload.notification : {};
+  return {
+    title: coerceStringField(declared.title, coerceStringField(payload.title, FALLBACK_TITLE)),
+    body: coerceStringField(declared.body, coerceStringField(payload.body, FALLBACK_BODY)),
+    url: deepLinkHashFrom(declared.navigate) || deepLinkHashFrom(payload.url),
+    tag: coerceStringField(declared.tag, coerceStringField(payload.tag, undefined)),
+  };
+}
+
+self.addEventListener('push', (event) => {
+  const notice = normalizePushPayload(parsePushPayload(event));
+  event.waitUntil(self.registration.showNotification(notice.title, {
+    body: notice.body,
     icon: NOTIFICATION_ICON,
     badge: NOTIFICATION_BADGE,
-    tag: tag,
+    tag: notice.tag,
     // Store the deep-link so `notificationclick` can find it without re-parsing.
-    data: { url: url },
+    data: { url: notice.url },
   }));
 });
 
@@ -152,8 +181,13 @@ self.addEventListener('notificationclick', (event) => {
       try {
         await client.focus();
       } catch (_ignore) { /* focus can throw on backgrounded tabs; keep going */ }
-      if ('navigate' in client && deepLinkHash) {
-        try { await client.navigate(targetPath); return; } catch (_ignore) { /* fall through */ }
+      // Route inside the running app (app.js listens), so a '#chat' tap lands
+      // on the chat view without a reload. `navigate` is the fallback.
+      if (deepLinkHash) {
+        try { client.postMessage({ type: 'mineru-open-hash', hash: deepLinkHash }); return; } catch (_ignore) { /* fall through */ }
+        if ('navigate' in client) {
+          try { await client.navigate(targetPath); return; } catch (_ignore) { /* fall through */ }
+        }
       }
       return;
     }
