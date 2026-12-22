@@ -13,9 +13,11 @@ None when the log has none. A present `meta.lock` that is not exactly the string
 
 If the log is replaced by one whose highest seq is below what was already read
 (a reset, not an archive: archives keep seq monotonic), the head starts over.
-A log truncated or rewritten IN PLACE (same inode, now shorter than what the
-head last saw) always starts over too: the lock state is re-read from what the
-file holds now, so a truncated log never keeps a stale `unlocked`.
+A log truncated or rewritten IN PLACE (same inode) always starts over too: the
+head remembers the file size it last saw and the first bytes of its first line
+(`v`, `seq`, `ts` lead every line), so a shorter file, or a truncate-and-regrow
+past the old size, is noticed. The lock state is then re-read from what the
+file holds now, so a rewritten log never keeps a stale `unlocked`.
 
 Python 3.9, stdlib only.
 """
@@ -30,6 +32,18 @@ from lib import chat_event_log
 
 LOCK_STATES = frozenset({"locked", "unlocked"})
 FOLLOWER_BATCH_EVENTS = 500
+# Enough of line 1 to cover `{"v":1,"seq":N,"ts":T.ttt,`: a rewritten log has a different first line.
+FIRST_LINE_FINGERPRINT_BYTES = 128
+
+
+def first_line_fingerprint(log_path: Path) -> bytes:
+    """Line 1 up to its newline (at most FIRST_LINE_FINGERPRINT_BYTES); b"" for a missing or empty file."""
+    try:
+        with open(log_path, "rb") as handle:
+            head = handle.read(FIRST_LINE_FINGERPRINT_BYTES)
+    except FileNotFoundError:
+        return b""
+    return head.split(b"\n", 1)[0] + (b"\n" if b"\n" in head else b"")
 
 
 def lock_state_of_event(event: Dict) -> Optional[str]:
@@ -50,6 +64,7 @@ class ChatLogHead:
         self.lock_state: Optional[str] = None
         self.log_inode: Optional[int] = None
         self.log_size_seen = 0
+        self.first_line_seen = b""
         self.lock = threading.Lock()
 
     def start_over(self) -> None:
@@ -57,24 +72,32 @@ class ChatLogHead:
         self.follower = chat_event_log.EventLogFollower(self.chat_dir, 0)
         self.lock_state = None
         self.log_size_seen = 0
+        self.first_line_seen = b""
 
     def restart_if_log_rolled_back(self) -> None:
-        """Caller holds the lock. Start over on an in-place shrink, or on a new inode whose highest seq is below ours."""
+        """Caller holds the lock. Start over on an in-place rewrite (shrink or new line 1), or a new inode with a lower highest seq."""
         try:
             info = os.stat(self.chat_dir / chat_event_log.LOG_FILENAME)
             inode, size = info.st_ino, info.st_size
         except FileNotFoundError:
             inode, size = None, 0
+        fingerprint = first_line_fingerprint(self.chat_dir / chat_event_log.LOG_FILENAME)
         if inode == self.log_inode:
-            if size < self.log_size_seen:
+            # A complete line 1 never changes in an append-only file; a partial one only grows.
+            rewritten = (size < self.log_size_seen
+                         or not fingerprint.startswith(self.first_line_seen) and self.first_line_seen != b"")
+            if rewritten:
                 self.start_over()
             self.log_size_seen = size
+            self.first_line_seen = fingerprint
             return
+        self.first_line_seen = fingerprint
         self.log_inode = inode
         self.log_size_seen = size
         if self.follower.last_seq and chat_event_log.current_seq(self.chat_dir) < self.follower.last_seq:
             self.start_over()
             self.log_size_seen = size
+            self.first_line_seen = fingerprint
 
     def refresh(self) -> None:
         """Consume everything appended since the last call. Raises OSError on an unreadable log."""

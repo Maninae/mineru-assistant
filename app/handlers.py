@@ -653,6 +653,8 @@ def handle_unlock(_match, _query, body: bytes, host: str = None) -> Tuple[int, D
     if body_was_valid and expected_hash is not None and compare_matched:
         token = unlock_gate.mint_and_store_token()
         unlock_gate.reset_lockout()
+        # Unlock outcomes are always logged, outside the cookie-less log budget (contract #15/#16); no secret.
+        logger.warning("passphrase-gate: unlock succeeded; a new device is remembered")
         body_bytes = json.dumps({"ok": True}).encode(DEFAULT_TEXT_ENCODING)
         headers = {
             "Content-Type": "application/json; charset=utf-8",
@@ -662,5 +664,8 @@ def handle_unlock(_match, _query, body: bytes, host: str = None) -> Tuple[int, D
         }
         return 200, apply_security_headers(headers), body_bytes
 
-    unlock_gate.record_failed_unlock()
+    failure_count, lockout_seconds = unlock_gate.record_failed_unlock()
+    logger.warning("passphrase-gate: failed unlock attempt (%d in a row)", failure_count)
+    if lockout_seconds > 0:
+        logger.warning("passphrase-gate: lockout started for %d s after %d failures", lockout_seconds, failure_count)
     return error_response(401, "incorrect")

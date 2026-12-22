@@ -118,7 +118,8 @@ def write_marker(key: str, client_msg_id: str, entry: Dict) -> None:
         logger.error("chat send: %s marker for seq=%d failed (%s)", key, entry["seq"], type(marker_error).__name__)
         return
     entry["marker_open"] = key == UNDELIVERED_KEY
-    LEDGER.put(client_msg_id, entry["seq"], spooled=entry["spooled"], marker_open=entry["marker_open"])
+    LEDGER.put(client_msg_id, entry["seq"], spooled=entry["spooled"], marker_open=entry["marker_open"],
+               text=entry.get("text"))
     logger.info("chat send: %s marker for seq=%d", key, entry["seq"])
 
 
@@ -157,11 +158,17 @@ def handle_chat_send(_match, _query, raw_body: bytes, **_kwargs) -> Response:
                 event = chat_event_log.append_event(
                     CHAT_DIR, "user_msg", EVENT_ORIGIN, body=text, meta={"client_msg_id": client_msg_id},
                 )
-                entry = {"seq": event["seq"], "spooled": False, "marker_open": False}
-                LEDGER.put(client_msg_id, entry["seq"], spooled=False)
+                entry = {"seq": event["seq"], "spooled": False, "marker_open": False, "text": text}
+                LEDGER.put(client_msg_id, entry["seq"], spooled=False, text=text)
             entry = dict(entry)
+            # A retry of a known id spools the text already logged for it, never the retry's text.
+            logged_text = entry.get("text")
+            if not isinstance(logged_text, str):
+                logger.error("chat send: no logged text for seq=%d; refusing the retry", entry["seq"])
+                return chat_error(500, "chat unavailable")
             try:
-                chat_spool.write_spool_item(CHAT_DIR, "text", client_msg_id, text=text, user_msg_seq=entry["seq"])
+                chat_spool.write_spool_item(CHAT_DIR, "text", client_msg_id, text=logged_text,
+                                            user_msg_seq=entry["seq"])
             except (OSError, chat_spool.ChatSpoolError) as spool_error:
                 logger.error("chat send: spool write for seq=%d failed (%s)", entry["seq"], type(spool_error).__name__)
                 if not entry.get("marker_open"):

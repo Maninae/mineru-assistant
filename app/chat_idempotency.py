@@ -25,7 +25,7 @@ Python 3.9, stdlib only.
 
 import collections
 from pathlib import Path
-from typing import Dict, Optional, Set
+from typing import Dict, List, Optional, Set
 
 import chat_delivery_markers
 import chat_spool
@@ -37,21 +37,26 @@ SPOOL_NAME_ID_SEPARATOR = "-"
 SPOOL_NAME_SUFFIX = ".json"
 
 
-def ids_with_pending_spool_files(chat_dir: Path) -> Set[str]:
-    """client_msg_ids that still have a file in `inbound/` (not yet consumed)."""
+def pending_spool_ids_in_order(chat_dir: Path) -> List[str]:
+    """client_msg_ids that still have a file in `inbound/` (not yet consumed), in arrival (name) order."""
     inbound_dir = Path(chat_dir) / chat_spool.INBOUND_DIRNAME
     try:
-        names = [entry.name for entry in inbound_dir.iterdir()]
+        names = sorted(entry.name for entry in inbound_dir.iterdir())
     except FileNotFoundError:
-        return set()
-    pending: Set[str] = set()
+        return []
+    pending: List[str] = []
     for name in names:
         if name.startswith(".") or not name.endswith(SPOOL_NAME_SUFFIX):
             continue
         _, _, client_msg_id = name[: -len(SPOOL_NAME_SUFFIX)].partition(SPOOL_NAME_ID_SEPARATOR)
         if chat_spool.is_valid_client_id(client_msg_id):
-            pending.add(client_msg_id)
+            pending.append(client_msg_id)
     return pending
+
+
+def ids_with_pending_spool_files(chat_dir: Path) -> Set[str]:
+    """The same ids as a set."""
+    return set(pending_spool_ids_in_order(chat_dir))
 
 
 class LogSeedScan:
@@ -60,15 +65,20 @@ class LogSeedScan:
     def __init__(self) -> None:
         self.recent_user_msgs: "collections.deque" = collections.deque(maxlen=IDEMPOTENCY_SEED_EVENTS)
         self.user_msg_ids: Set[str] = set()
-        self.acked_ids: Set[str] = set()
+        self.acked_ids: Dict[str, None] = {}   # ordered: oldest ack first
         self.latest_marker: Dict[str, str] = {}
         self.oldest_ephemeral_seq: Optional[int] = None
-        self.pending_ids: Set[str] = set()
+        self.pending_ids: List[str] = []       # ordered by spool name (arrival)
 
     @property
-    def spool_only_ids(self) -> Set[str]:
-        """Ids the daemon received or still has pending that belong to pause/unlock, not to a send."""
-        return (self.acked_ids | self.pending_ids) - self.user_msg_ids
+    def spool_only_ids(self) -> List[str]:
+        """Ids the daemon received or still has pending that belong to pause/unlock, not to a send; oldest first."""
+        ordered: Dict[str, None] = {}
+        for client_msg_id in list(self.acked_ids) + self.pending_ids:
+            if client_msg_id not in self.user_msg_ids:
+                ordered.pop(client_msg_id, None)
+                ordered[client_msg_id] = None
+        return list(ordered)
 
 
 def scan_log_for_seed(chat_dir: Path) -> LogSeedScan:
@@ -78,18 +88,21 @@ def scan_log_for_seed(chat_dir: Path) -> LogSeedScan:
         meta = event.get("meta") if isinstance(event.get("meta"), dict) else {}
         event_type = event.get("type")
         if event_type == "user_msg" and chat_spool.is_valid_client_id(meta.get("client_msg_id")):
-            scan.recent_user_msgs.append((meta["client_msg_id"], event["seq"]))
+            body = event.get("body") if isinstance(event.get("body"), str) else ""
+            scan.recent_user_msgs.append((meta["client_msg_id"], event["seq"], body))
             scan.user_msg_ids.add(meta["client_msg_id"])
         elif event_type in chat_event_log.EPHEMERAL_EVENT_TYPES:
             if scan.oldest_ephemeral_seq is None:
                 scan.oldest_ephemeral_seq = event["seq"]
             if event_type == "ack" and isinstance(meta.get("client_msg_ids"), list):
-                scan.acked_ids.update(str(acked) for acked in meta["client_msg_ids"])
+                for acked in meta["client_msg_ids"]:
+                    scan.acked_ids.pop(str(acked), None)
+                    scan.acked_ids[str(acked)] = None
         else:
             marker = chat_delivery_markers.marker_of_event(event)
             if marker is not None:
                 scan.latest_marker[marker[1]] = marker[0]
-    scan.pending_ids = ids_with_pending_spool_files(chat_dir)
+    scan.pending_ids = pending_spool_ids_in_order(chat_dir)
     return scan
 
 
@@ -103,9 +116,15 @@ class ChatIdempotencyLedger:
     def get(self, client_msg_id: str) -> Optional[Dict]:
         return self.entries.get(client_msg_id)
 
-    def put(self, client_msg_id: str, seq: Optional[int], spooled: bool, marker_open: bool = False) -> None:
-        """`marker_open`: an `undelivered` marker is in the log with no `delivered` after it."""
-        self.entries[client_msg_id] = {"seq": seq, "spooled": spooled, "marker_open": marker_open}
+    def put(self, client_msg_id: str, seq: Optional[int], spooled: bool, marker_open: bool = False,
+            text: Optional[str] = None) -> None:
+        """`marker_open`: an `undelivered` marker is in the log with no `delivered` after it.
+
+        `text`: the body logged for this id, kept only while it is not spooled (a retry spools
+        exactly that text, never the retry request's).
+        """
+        self.entries[client_msg_id] = {"seq": seq, "spooled": spooled, "marker_open": marker_open,
+                                       "text": None if spooled else text}
         self.entries.move_to_end(client_msg_id)
         while len(self.entries) > IDEMPOTENCY_LEDGER_MAX:
             self.entries.popitem(last=False)
@@ -121,23 +140,24 @@ class ChatIdempotencyLedger:
     def seed_from_scan(self, scan: LogSeedScan) -> int:
         """Send ledger: one entry per recent `user_msg`. Returns how many ids were seeded."""
         seeded_count = 0
-        for client_msg_id, seq in scan.recent_user_msgs:
+        pending_ids = set(scan.pending_ids)
+        for client_msg_id, seq, body in scan.recent_user_msgs:
             if client_msg_id in self.entries:
                 continue
-            received = client_msg_id in scan.acked_ids or client_msg_id in scan.pending_ids
+            received = client_msg_id in scan.acked_ids or client_msg_id in pending_ids
             marker_open = scan.latest_marker.get(client_msg_id) == chat_delivery_markers.UNDELIVERED_KEY
             # No ephemeral event at all means the daemon never consumed anything (every drain acks).
             history_may_be_compacted = scan.oldest_ephemeral_seq is not None and seq < scan.oldest_ephemeral_seq
             spooled = received or (history_may_be_compacted and not marker_open)
-            self.put(client_msg_id, seq, spooled=spooled, marker_open=marker_open)
+            self.put(client_msg_id, seq, spooled=spooled, marker_open=marker_open, text=body)
             seeded_count += 1
         self.seeded = True
         return seeded_count
 
-    def seed_spool_only(self, client_msg_ids: Set[str]) -> int:
-        """Pause/unlock ledger: mark ids the daemon already has as spooled. Returns how many."""
+    def seed_spool_only(self, client_msg_ids: List[str]) -> int:
+        """Pause/unlock ledger: mark ids the daemon already has as spooled (oldest first in, NEWEST kept)."""
         added = 0
-        for client_msg_id in sorted(client_msg_ids)[-IDEMPOTENCY_LEDGER_MAX:]:
+        for client_msg_id in client_msg_ids[-IDEMPOTENCY_LEDGER_MAX:]:
             if client_msg_id not in self.entries:
                 self.put(client_msg_id, None, spooled=True)
                 added += 1

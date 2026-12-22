@@ -11,27 +11,42 @@ at ~100 MB/s. Rules:
     (access lines, rejections, dropped connections) share one token bucket
     (burst ANONYMOUS_LOG_BURST, refill ANONYMOUS_LOG_LINES_PER_SECOND). A
     suppressed run is summarized in one line when logging resumes.
-  - Once the stderr log file is over LOG_FILE_SOFT_CAP_BYTES, cookie-less lines
-    stop entirely (one warning per hour) until the file is rotated. Nothing is
-    ever truncated: the owner's and the app's own lines keep flowing.
+  - `LOG_ROTATOR` (called from the serve loop's tick): once the regular file
+    behind stderr (launchd's StandardErrorPath) is over LOG_FILE_SOFT_CAP_BYTES,
+    it is renamed to `<path>.1` (replacing the previous `.1`) and a fresh file is
+    `dup2`'d onto fd 2 (and fd 1 when it is the same file). launchd only hands
+    the process an open fd at spawn, so its setup keeps working and the next
+    start appends to the new file. Disk use is bounded to about 2x the cap.
+  - If rotation is impossible (no path, rename refused) and the file stays over
+    the cap, cookie-less lines stop entirely (one warning per hour); the owner's
+    and the app's own lines (unlock outcomes included) keep flowing.
 
 Python 3.9, stdlib only.
 """
 
+import fcntl
 import logging
 import os
 import stat
 import sys
 import threading
 import time
+import traceback
 from typing import Callable, Optional
 
 MAX_LOGGED_VALUE_CHARS = 200
 ANONYMOUS_LOG_BURST = 100
 ANONYMOUS_LOG_LINES_PER_SECOND = 2.0
 LOG_FILE_SOFT_CAP_BYTES = 32 * 1024 * 1024
+# A crash line names at most this many innermost frames (file:line in function), never the exception text.
+CRASH_LOG_FRAMES = 4
 LOG_SIZE_CHECK_INTERVAL_SECONDS = 1.0
 OVER_CAP_WARNING_INTERVAL_SECONDS = 3600.0
+LOG_ROTATION_CHECK_INTERVAL_SECONDS = 1.0
+ROTATED_LOG_SUFFIX = ".1"
+ROTATED_LOG_FILE_MODE = 0o600
+F_GETPATH = getattr(fcntl, "F_GETPATH", 50)   # macOS: the path an fd was opened with
+F_GETPATH_BUFFER_BYTES = 1024
 
 # A raw ESC byte would reach the terminal of whoever reads the log.
 LOG_CONTROL_CHAR_ESCAPES = {code: "\\x%02x" % code for code in list(range(0x20)) + [0x7F]}
@@ -55,6 +70,14 @@ def loggable(value: object, limit: int = MAX_LOGGED_VALUE_CHARS) -> str:
     if len(escaped) > 2 * limit:
         escaped = escaped[: 2 * limit]
     return escaped + suffix
+
+
+def describe_crash(error: BaseException) -> str:
+    """`ClassName at file:line in func < ...`: bounded, and free of request-derived exception text."""
+    frames = traceback.extract_tb(error.__traceback__)[-CRASH_LOG_FRAMES:] if error is not None else []
+    where = " < ".join("%s:%d in %s" % (frame.filename.rsplit("/", 1)[-1], frame.lineno, frame.name)
+                       for frame in reversed(frames))
+    return "%s at %s" % (type(error).__name__, where or "?")
 
 
 def stderr_log_file_size() -> Optional[int]:
@@ -132,3 +155,80 @@ def log_for_request(target_logger: logging.Logger, is_owner: bool, level: int, m
         if dropped:
             target_logger.warning("%d log lines from cookie-less requests were suppressed (rate limit)", dropped)
     target_logger.log(level, message, *args)
+
+
+def path_of_fd(fd: int) -> Optional[str]:
+    """The path of the file open on `fd` (macOS F_GETPATH), or None."""
+    try:
+        raw = fcntl.fcntl(fd, F_GETPATH, bytes(F_GETPATH_BUFFER_BYTES))
+    except OSError:
+        return None
+    path = raw.split(b"\0", 1)[0].decode("utf-8", "replace")
+    return path or None
+
+
+def rotate_log_fd_if_over_cap(fd: int, cap_bytes: int, sibling_fds=(1,)) -> bool:
+    """Rename the regular file on `fd` to `<path>.1` and reopen `<path>` onto `fd` once it is over `cap_bytes`.
+
+    `sibling_fds` that refer to the same file are moved too. Returns True when it rotated.
+    """
+    try:
+        info = os.fstat(fd)
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_size <= cap_bytes:
+        return False
+    path = path_of_fd(fd)
+    if path is None:
+        return False
+    try:
+        if os.stat(path).st_ino != info.st_ino:
+            return False   # the path no longer names our file (rotated by someone else)
+        os.replace(path, path + ROTATED_LOG_SUFFIX)
+        new_fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, ROTATED_LOG_FILE_MODE)
+    except OSError:
+        return False
+    try:
+        same_file_siblings = []
+        for sibling in sibling_fds:
+            try:
+                if os.fstat(sibling).st_ino == info.st_ino:
+                    same_file_siblings.append(sibling)
+            except OSError:
+                continue
+        for target in [fd] + same_file_siblings:
+            os.dup2(new_fd, target)
+    finally:
+        os.close(new_fd)
+    return True
+
+
+class StderrLogRotator:
+    """Checks the stderr log file at most once per LOG_ROTATION_CHECK_INTERVAL_SECONDS (serve-loop tick)."""
+
+    def __init__(self, cap_bytes: int = LOG_FILE_SOFT_CAP_BYTES, clock: Callable[[], float] = time.monotonic) -> None:
+        self.cap_bytes = cap_bytes
+        self.clock = clock
+        self.checked_at: Optional[float] = None
+        self.lock = threading.Lock()
+
+    def maybe_rotate(self) -> bool:
+        with self.lock:
+            now = self.clock()
+            if self.checked_at is not None and now - self.checked_at < LOG_ROTATION_CHECK_INTERVAL_SECONDS:
+                return False
+            self.checked_at = now
+            try:
+                for stream in (sys.stdout, sys.stderr):
+                    stream.flush()
+                fd = sys.stderr.fileno()
+            except (AttributeError, OSError, ValueError):
+                return False
+            rotated = rotate_log_fd_if_over_cap(fd, self.cap_bytes)
+        if rotated:
+            logger.warning("log file passed %d MB; the previous one is kept as %s", self.cap_bytes // (1024 * 1024),
+                           ROTATED_LOG_SUFFIX)
+        return rotated
+
+
+LOG_ROTATOR = StderrLogRotator()

@@ -17,7 +17,8 @@ trickling body). Rules:
   - The dispatcher admits at most MAX_ANONYMOUS_BODY_READS concurrent body reads
     from requests without a valid cookie (`anonymous_body_slots`), taken only after
     the body's first byte arrived (request_body_reader.py).
-  - `handle_error`: connection resets and timeouts log one line, never a traceback.
+  - `handle_error`: one budgeted line per failure (request_log_guard), never a traceback.
+  - Eviction and refusal warnings: at most one per COUNT_WARNING_INTERVAL_SECONDS.
 
 Python 3.9, stdlib only.
 """
@@ -32,7 +33,8 @@ import time
 from typing import Callable, Dict, Optional
 
 from http_helpers import error_response
-from request_log_guard import log_for_request
+import request_log_guard
+from request_log_guard import describe_crash, log_for_request
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +51,32 @@ SERVE_POLL_INTERVAL_SECONDS = 0.25
 REFUSAL_SEND_TIMEOUT_SECONDS = 1.0
 REFUSAL_DRAIN_BYTES = 65536
 NETWORK_ERROR_TYPES = (ConnectionError, socket.timeout, TimeoutError)
+# Eviction / refusal warnings: at most one line per this many seconds, carrying the running count.
+COUNT_WARNING_INTERVAL_SECONDS = 60.0
+
+
+class IntervalCountWarning:
+    """A counter that logs a warning on the first event and then at most once per interval."""
+
+    def __init__(self, message: str, clock: Callable[[], float] = time.monotonic,
+                 interval_seconds: float = COUNT_WARNING_INTERVAL_SECONDS) -> None:
+        self.message = message   # formatted with (total, since the last line)
+        self.clock = clock
+        self.interval_seconds = interval_seconds
+        self.count = 0
+        self.reported_count = 0
+        self.reported_at: Optional[float] = None
+        self.lock = threading.Lock()
+
+    def note(self) -> int:
+        """Count one event; returns the running total."""
+        with self.lock:
+            self.count += 1
+            now = self.clock()
+            if self.reported_at is None or now - self.reported_at >= self.interval_seconds:
+                logger.warning(self.message, self.count, self.count - self.reported_count)
+                self.reported_at, self.reported_count = now, self.count
+            return self.count
 
 
 def build_refusal_bytes() -> bytes:
@@ -91,6 +119,8 @@ class ConnectionTracker:
         self.records: Dict[int, TrackedConnection] = {}
         self.lock = threading.Lock()
         self.evicted_count = 0
+        self.eviction_warning = IntervalCountWarning(
+            "connection table: %d unauthenticated or expired connections dropped so far (%d since the last line)", clock)
 
     def live_records(self):
         return [record for record in self.records.values() if not record.evicted]
@@ -111,10 +141,7 @@ class ConnectionTracker:
 
     def evict_locked(self, record: TrackedConnection) -> None:
         record.evicted = True
-        self.evicted_count += 1
-        if self.evicted_count == 1 or self.evicted_count % 100 == 0:
-            logger.warning("connection table: %d unauthenticated or expired connections dropped so far",
-                           self.evicted_count)
+        self.evicted_count = self.eviction_warning.note()
         shut_down_socket(record.sock)
 
     def record_for(self, sock) -> Optional[TrackedConnection]:
@@ -162,6 +189,8 @@ class ThreadingHttpServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self.connection_tracker = ConnectionTracker(self.max_concurrent_connections)
         self.anonymous_body_slots = threading.BoundedSemaphore(self.max_anonymous_body_reads)
         self.refused_connection_count = 0
+        self.refusal_warning = IntervalCountWarning(
+            "connection table full of owner connections; %d refused so far (%d since the last line)")
 
     def serve_forever(self, poll_interval: float = SERVE_POLL_INTERVAL_SECONDS) -> None:
         super().serve_forever(poll_interval)
@@ -169,6 +198,7 @@ class ThreadingHttpServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     def service_actions(self) -> None:
         super().service_actions()
         self.connection_tracker.reap_expired()
+        request_log_guard.LOG_ROTATOR.maybe_rotate()
 
     def process_request(self, request, client_address) -> None:
         if self.connection_tracker.admit(request) is None:
@@ -188,10 +218,7 @@ class ThreadingHttpServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
     def refuse_connection(self, request) -> None:
         """Answer 503 without reading the request, then close; never blocks the accept loop for long."""
-        self.refused_connection_count += 1
-        if self.refused_connection_count == 1 or self.refused_connection_count % 100 == 0:
-            logger.warning("connection table full of owner connections; %d refused so far",
-                           self.refused_connection_count)
+        self.refused_connection_count = self.refusal_warning.note()
         try:
             request.settimeout(REFUSAL_SEND_TIMEOUT_SECONDS)
             request.sendall(build_refusal_bytes())
@@ -203,12 +230,13 @@ class ThreadingHttpServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         self.shutdown_request(request)
 
     def handle_error(self, request, client_address) -> None:
-        """One line per failure; a traceback only for errors that are not plain network trouble."""
+        """One budgeted line per failure, never a traceback."""
         error = sys.exc_info()[1]
         peer = client_address[0] if client_address else "?"
         if isinstance(error, NETWORK_ERROR_TYPES):
             # Any peer can cause these at will: rate limited like other cookie-less lines.
             log_for_request(logger, False, logging.INFO, "connection from %s ended early (%s)", peer, type(error).__name__)
             return
-        logger.error("request from %s failed outside the dispatcher (%s)", peer, type(error).__name__,
-                     exc_info=not isinstance(error, OSError))
+        # Never a traceback: a peer can trigger these at will (e.g. a request target urlsplit refuses).
+        log_for_request(logger, False, logging.ERROR, "request from %s failed outside the dispatcher (%s)",
+                        peer, describe_crash(error))

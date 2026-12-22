@@ -9,20 +9,19 @@
  * - rowForUserMsg(): the user_msg echo moves the optimistic row into the log; a
  *   row settles only on its own POST's 200 (the echo alone proves nothing).
  * - applyMarker(): `meta.undelivered` names a user_msg the agent never got: its
- *   row shows "Not sent · Retry"; `meta.delivered` clears that.
- * - rearm(): after each event batch and on unlock, every undelivered message
- *   younger than AUTO_RESEND_MAX_AGE_SECONDS that no POST is handling is sent
- *   again with its ORIGINAL id and text (this is what survives a reload). Never
- *   while the session is locked.
- * - 423 on a message already in the transcript keeps its row ("Not sent · Retry",
- *   resent on unlock) instead of turning it back into a draft.
+ *   row shows "Not sent · Retry"; `meta.delivered` clears that. A message from
+ *   history (a reload, another device) is resent ONLY by a tap on Retry, with
+ *   its ORIGINAL id (contract 16); the server spools the text it logged.
+ * - Automatic retry is only for messages this page sent, and only while they
+ *   are under 2 minutes old (the outbox's backoff, and rearm() after an unlock).
+ * - 423 on a message already in the transcript keeps its row ("Not sent · Retry");
+ *   rearm() resends it once unlocked if it is still under 2 minutes old.
  */
 (function () {
   'use strict';
 
   const R = () => window.MineruChatRender;
   const SEND_PATH = '/api/chat/send';
-  const AUTO_RESEND_MAX_AGE_SECONDS = 24 * 3600;
   const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 
   function isClientId(value) {
@@ -35,6 +34,8 @@
     const echoed = new Set();      // ids whose user_msg echo is already in the log
     const logRows = new Map();     // id -> {row, text, ts} for every owner row in the log
     const undelivered = new Set(); // ids whose latest state is "the agent does not have it"
+    const sentHere = new Map();    // id -> ms when this page first sent it (the only auto-retry candidates)
+    const awaitingUnlock = new Set(); // ids this page sent that got a 423 after reaching the log
     let draft = null;              // {id, text}: the draft restored after a 423
     let outbox = null;
 
@@ -47,13 +48,17 @@
       echoed.delete(id);
     }
 
+    // An explicit tap, or an in-page auto retry (rearm). An id from history keeps its old
+    // first-sent time, so the outbox gives it one attempt and no automatic retries.
     function resend(id) {
       const known = logRows.get(id);
       if (!known) return;
+      awaitingUnlock.delete(id);
       if (outbox.has(id)) { outbox.retry(id); return; }
       ownerRows.set(id, known.row);
       echoed.add(id);
-      outbox.send(SEND_PATH, { client_msg_id: id, text: known.text });
+      outbox.send(SEND_PATH, { client_msg_id: id, text: known.text },
+        { firstSentAt: sentHere.get(id) || known.ts * 1000 });
     }
 
     function showNotSent(id) {
@@ -68,8 +73,9 @@
       const id = reuse || window.MineruChatOutbox.newClientMsgId();
       const row = R().buildOwnerRow(text, Date.now() / 1000);
       ownerRows.set(id, row);
+      sentHere.set(id, Date.now());   // a fresh explicit send (a restored draft included)
       deps.pendingEl.appendChild(row);
-      outbox.send(SEND_PATH, { client_msg_id: id, text: text });
+      outbox.send(SEND_PATH, { client_msg_id: id, text: text }, { firstSentAt: sentHere.get(id) });
     }
 
     function rowForUserMsg(event, ts) {
@@ -104,12 +110,13 @@
       }
     }
 
+    // After an unlock: resend what this page sent that a 423 stopped, if still under 2 minutes old.
     function rearm() {
       if (deps.isLocked()) return;
-      const now = Date.now() / 1000;
-      undelivered.forEach(function (id) {
-        const known = logRows.get(id);
-        if (known && !outbox.has(id) && now - known.ts < AUTO_RESEND_MAX_AGE_SECONDS) resend(id);
+      awaitingUnlock.forEach(function (id) {
+        const sentAt = sentHere.get(id);
+        if (!sentAt || Date.now() - sentAt >= outbox.AUTO_RETRY_MAX_AGE_MS) { awaitingUnlock.delete(id); return; }
+        if (logRows.has(id) && !outbox.has(id)) resend(id);
       });
     }
 
@@ -129,7 +136,8 @@
           // Already in the transcript: keep the row, resend it (same id) once unlocked.
           undelivered.add(id);
           showNotSent(id);
-          deps.onLocked('Locked. The message will be sent again once you unlock.');
+          if (sentHere.has(id)) awaitingUnlock.add(id);
+          deps.onLocked('Locked. Unlock, then the message is sent again (or tap Retry).');
           return;
         }
         // Never reached the log: back to the composer as a draft (never resent on its own,

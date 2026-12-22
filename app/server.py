@@ -28,7 +28,6 @@ import re
 import select
 import socket
 import sys
-import traceback
 import urllib.parse
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
@@ -52,7 +51,7 @@ import chat_stream
 import handlers
 import push_endpoints
 import request_body_reader
-from request_log_guard import escape_for_log, log_for_request, loggable  # noqa: F401  (escape_for_log re-exported)
+from request_log_guard import describe_crash, escape_for_log, log_for_request, loggable  # noqa: F401  (re-exported)
 import secret_store_endpoint
 import seen_ledger
 import unlock_gate
@@ -167,16 +166,12 @@ DISPATCHED_METHODS = frozenset({"GET", "POST"})
 # Socket timeout for reading the request line, headers and body (slowloris defense).
 # The SSE stream replaces it with chat_stream.STREAM_WRITE_TIMEOUT_SECONDS after its headers.
 REQUEST_READ_TIMEOUT_SECONDS = 15
-# A crash log line names at most this many innermost frames (file:line in function), never the exception text.
-CRASH_LOG_FRAMES = 4
-
-
-def describe_crash(error: BaseException) -> str:
-    """`ClassName at file:line in func < ...`: bounded, and free of request-derived exception text."""
-    frames = traceback.extract_tb(error.__traceback__)[-CRASH_LOG_FRAMES:]
-    where = " < ".join("%s:%d in %s" % (frame.filename.rsplit("/", 1)[-1], frame.lineno, frame.name)
-                       for frame in reversed(frames))
-    return "%s at %s" % (type(error).__name__, where or "?")
+def split_request_target(target: str) -> Optional[urllib.parse.SplitResult]:
+    """`urlsplit(target)`, or None for a target it refuses (a bad IPv6 literal raises ValueError)."""
+    try:
+        return urllib.parse.urlsplit(target)
+    except ValueError:
+        return None
 
 
 def header_value_is_safe(value: object) -> bool:
@@ -318,7 +313,11 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
             self.write_response(*error_response(405, "method not allowed"))
             return
 
-        split = urllib.parse.urlsplit(self.path)
+        split = split_request_target(self.path)
+        if split is None:   # e.g. `GET http://[x/`: urlsplit raises ValueError
+            self.close_connection = True
+            self.write_response(*error_response(400, "bad request target"))
+            return
 
         # Passphrase gate. Runs BEFORE route matching so no data handler can
         # be reached before the cookie is validated. If the gate is disabled
@@ -497,7 +496,8 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
         if not all(header_value_is_safe(key) and header_value_is_safe(value) for key, value in headers_out.items()):
             logger.error("response refused: header carried CR/LF (HeaderInjectionRefused)")
             status, headers_out, body = error_response(500, "internal error")
-        if urllib.parse.urlsplit(getattr(self, "path", "") or "").path.startswith(NO_STORE_PATH_PREFIX):
+        split = split_request_target(getattr(self, "path", "") or "")
+        if split is not None and split.path.startswith(NO_STORE_PATH_PREFIX):
             headers_out = dict(headers_out, **{"Cache-Control": "no-store"})
         try:
             self.send_response(status)

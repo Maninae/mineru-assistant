@@ -157,7 +157,7 @@
     const wasNearBottom = state.viewport.isNearBottom();
     let added = false;
     events.forEach(function (event) { if (applyEvent(event)) added = true; });
-    state.owner.rearm();   // after the whole batch, so a later `delivered` in it is already seen
+    state.owner.rearm();   // releases only what this page sent and a 423 held (never history)
     refreshTurnUi();
     if (options.initial) {
       $('chat-empty').hidden = $('chat-log').childElementCount > 0;

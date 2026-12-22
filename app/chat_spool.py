@@ -12,10 +12,12 @@ Shape (contract 3): {"v": 1, "kind": "text"|"pause"|"unlock", "client_msg_id",
 - `inbound/` and `.tmp/` are created 0700 and refused (PermissionError) when they
   are symlinks, owned by someone else, or grant group/other access.
 - An `unlock` file carries a passphrase: never log it, never echo it.
-- Names never collide: `SPOOL_WRITE_LOCK` (held only for the file write, never
-  across a log-lock wait) serializes writers, and a name already taken in
-  `inbound/` or `.tmp/` moves `received_at` on by 1 ms (`os.replace` would
-  otherwise overwrite an earlier item written in the same millisecond).
+- Names never collide and sort in arrival order: `SPOOL_WRITE_LOCK` (held only
+  for the file write, never across a log-lock wait) serializes writers;
+  `received_at` is taken inside it and is strictly increasing per process (a
+  second item in the same millisecond gets the next millisecond), and a name
+  still taken in `inbound/` or `.tmp/` moves on by 1 ms (`os.replace` would
+  otherwise overwrite an earlier item).
 
 Python 3.9, stdlib only.
 """
@@ -45,6 +47,7 @@ SPOOL_FILE_MODE = 0o600
 MAX_SPOOL_FILE_BYTES = 32 * 1024
 
 SPOOL_WRITE_LOCK = threading.Lock()
+LAST_SPOOL_NAME_MS = [0]   # guarded by SPOOL_WRITE_LOCK
 MAX_NAME_COLLISION_STEPS = 1000
 
 SPOOL_KINDS_WITH_TEXT = frozenset({"text", "unlock"})
@@ -80,7 +83,11 @@ def ensure_private_subdir(path: Path) -> Path:
 
 def build_spool_filename(client_msg_id: str, now_epoch: float) -> str:
     """`<13-digit epoch ms>-<client_msg_id>.json`, so a name sort is arrival order."""
-    return "%013d-%s.json" % (int(now_epoch * 1000), client_msg_id)
+    return spool_filename_for_ms(client_msg_id, int(now_epoch * 1000))
+
+
+def spool_filename_for_ms(client_msg_id: str, epoch_ms: int) -> str:
+    return "%013d-%s.json" % (epoch_ms, client_msg_id)
 
 
 def write_spool_item(
@@ -103,17 +110,24 @@ def write_spool_item(
         raise ChatSpoolError("bad client_msg_id")
     if (kind in SPOOL_KINDS_WITH_TEXT) != isinstance(text, str):
         raise ChatSpoolError("text required exactly for text and unlock")
-    received_at = time.time() if now_epoch is None else now_epoch
     with SPOOL_WRITE_LOCK:
+        if now_epoch is None:
+            # Taken under the lock and strictly increasing, so name order is arrival order.
+            name_ms = max(int(time.time() * 1000), LAST_SPOOL_NAME_MS[0] + 1)
+        else:
+            name_ms = int(round(now_epoch * 1000))   # explicit clock (tests): used as given
         inbound_dir = ensure_private_subdir(ensure_chat_dir(Path(chat_dir)) / INBOUND_DIRNAME)
         temp_dir = ensure_private_subdir(inbound_dir / TEMP_DIRNAME)
         for _ in range(MAX_NAME_COLLISION_STEPS):
-            filename = build_spool_filename(client_msg_id, received_at)
+            filename = spool_filename_for_ms(client_msg_id, name_ms)
             if not (inbound_dir / filename).exists() and not (temp_dir / filename).exists():
                 break
-            received_at += 0.001
+            name_ms += 1
         else:
             raise ChatSpoolError("no free spool name")
+        if now_epoch is None:
+            LAST_SPOOL_NAME_MS[0] = name_ms
+        received_at = name_ms / 1000.0
         record = {
             "v": SPOOL_FORMAT_VERSION,
             "kind": kind,
