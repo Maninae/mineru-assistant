@@ -125,8 +125,8 @@ def test_follower_survives_compaction_without_replay(tmp_path, monkeypatch):
 
 def test_archive_keeps_seq_monotonic(tmp_path, monkeypatch):
     monkeypatch.setattr(event_log, "COMPACT_THRESHOLD_BYTES", 1000)
-    monkeypatch.setattr(event_log, "ARCHIVE_THRESHOLD_BYTES", 1500)
-    monkeypatch.setattr(event_log, "ARCHIVE_KEEP_EVENTS", 5)
+    monkeypatch.setattr(event_log, "ARCHIVE_TRIGGER_BYTES", 500)
+    monkeypatch.setattr(event_log, "ARCHIVE_KEEP_BYTES", 250)
     chat_dir = tmp_path / "chat"
     for _ in range(30):
         event_log.append_event(chat_dir, "user_msg", "webchat", body="y" * 80)
