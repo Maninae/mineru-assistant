@@ -135,15 +135,20 @@ class R2S6DeadlineTest(Round2Base):
         self.addCleanup(lambda: [sock.close() for sock in held])
         for _ in range(bounded_http_server.MAX_ANONYMOUS_BODY_READS):
             sock = socket.create_connection(("127.0.0.1", self.fx.port), timeout=5)
-            sock.sendall(self.unlock_head())   # body never completes
+            sock.sendall(self.unlock_head())   # one byte in, body never completes: holds a slot
             held.append(sock)
         time.sleep(0.3)
-        status, headers, body = split_response(raw_exchange(self.fx.port, self.unlock_head(2, b"{}")))
+        # A complete cookie-less unlock body needs no slot: it is handled (401 here, no passphrase), never 503.
+        status, _, body = split_response(raw_exchange(self.fx.port, self.unlock_head(2, b"{}")))
+        self.assertEqual((status, json.loads(body)), (401, {"error": "incorrect"}))
+        self.assertEqual(unlock_gate.load_lockout_state()["fail_count"], 1.0)   # the stalled ones count nothing
+        # A 5th stalled cookie-less body still finds every slot taken.
+        status, headers, body = split_response(raw_exchange(self.fx.port, self.unlock_head()))
         self.assertEqual((status, json.loads(body)), (503, {"error": "server busy"}))
         self.assertEqual(headers["retry-after"], "1")
         self.publish_lock_state("unlocked")
         self.assertEqual(self.send("owner_msg_01", "still works")[0], 200)   # owner POST with a body
-        self.assertEqual(unlock_gate.load_lockout_state()["fail_count"], 0.0)
+        self.assertEqual(unlock_gate.load_lockout_state()["fail_count"], 1.0)
 
 
 class R2S6FloodTest(Round2Base):

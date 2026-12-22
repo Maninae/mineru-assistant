@@ -8,9 +8,11 @@
 - `read_request_body(handler, length)`: the declared body, or None when no
   handler may run (the response, if any, was already written):
     * A cookie-less body first waits up to BODY_FIRST_BYTE_SECONDS for its
-      first byte WITHOUT holding one of the MAX_ANONYMOUS_BODY_READS slots, so
-      sockets that declare a body and send nothing cannot starve the owner's
-      unlock. Only then is a slot taken (the 5th concurrent one gets 503).
+      first byte WITHOUT holding one of the MAX_ANONYMOUS_BODY_READS slots, then
+      takes what is already buffered; a body complete at that point never needs
+      a slot. Only a body still incomplete takes one (the 5th concurrent one
+      gets 503), so stalled sockets, silent or one byte in, cannot starve a
+      complete unlock.
     * The whole body must arrive within BODY_DEADLINE_SECONDS of starting to
       wait (the server's reaper shuts the socket down at the deadline).
     * A body cut by the deadline or a vanished client never reaches a handler
@@ -86,11 +88,16 @@ def read_request_body(handler, length: int) -> Optional[bytes]:
     if tracker is not None:
         tracker.set_deadline(connection_record, bounded_http_server.BODY_DEADLINE_SECONDS)
     anonymous_slots = None
+    first_chunk = b""
     try:
         if not is_owner:
             if not wait_for_first_body_byte(handler):
                 drop_connection(handler, "never started")
                 return None
+            # Already buffered (peek filled it): no socket wait. A body that is complete here needs no slot.
+            first_chunk = handler.rfile.read1(length)
+            if len(first_chunk) == length:
+                return first_chunk
             anonymous_slots = getattr(handler.server, "anonymous_body_slots", None)
             if anonymous_slots is not None and not anonymous_slots.acquire(blocking=False):
                 anonymous_slots = None
@@ -100,7 +107,7 @@ def read_request_body(handler, length: int) -> Optional[bytes]:
                 handler.write_response(status, headers_out, body)
                 return None
         try:
-            raw_body = handler.rfile.read(length)
+            raw_body = first_chunk + handler.rfile.read(length - len(first_chunk))
         except OSError:
             drop_connection(handler, "read timed out or failed")
             return None

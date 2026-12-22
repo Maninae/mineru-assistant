@@ -6,6 +6,7 @@
 - n22 a request target urlsplit refuses is a 400; handle_error writes one budgeted line, never
       a traceback.
 - n23 eviction warnings are rate limited in time.
+- stall: cookie-less bodies stalled one byte in cannot starve a complete unlock body.
 - Unverified list: a retry spools the LOGGED text; same-millisecond spool names keep arrival
   order; pause/unlock seeding keeps the newest ids; the log head notices truncate-and-regrow.
 
@@ -221,3 +222,17 @@ class R4LogHeadRegrowTest(Round3Base):
         self.assertGreater(os.stat(log_path).st_size, old_size)
         self.assertEqual(head.snapshot()["lock"], "locked")
         self.assertEqual(self.send("r4_regrow_01")[0], 423)
+
+
+class R4OneByteStallTest(Round3Base):
+    def test_r4_stall_one_byte_stalls_cannot_starve_a_complete_unlock(self):
+        held = []
+        self.addCleanup(lambda: [sock.close() for sock in held])
+        for _ in range(bounded_http_server.MAX_ANONYMOUS_BODY_READS + 4):
+            sock = socket.create_connection(("127.0.0.1", self.fx.port), timeout=5)
+            sock.sendall(self.unlock_head(64) + b"{")   # one byte of a 64-byte body, then nothing
+            held.append(sock)
+        time.sleep(0.4)
+        statuses = [split_response(raw_exchange(self.fx.port, self.unlock_head(2) + b"{}"))[0] for _ in range(3)]
+        self.assertEqual(statuses, [401, 401, 401])   # reached the handler every time
+        self.assertEqual(unlock_gate.load_lockout_state()["fail_count"], 3.0)
