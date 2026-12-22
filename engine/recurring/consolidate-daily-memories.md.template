@@ -45,7 +45,7 @@ YESTERDAY=$(date -v-1d '+%Y-%m-%d')
 python3 {{MINERU_HOME}}/scripts/extract-cc-sessions.py --since "$YESTERDAY"
 ```
 
-The scheduled trigger script has usually run this extraction already, so a re-run here printing `Skip ... (already extracted)` means the session files already exist, not that there are none. List the fragments on disk:
+The scheduled trigger script has usually run this extraction already. The extractor is incremental: per session it remembers the last turn it wrote (`cache/extract-cc-sessions-state.json`) and writes only newer turns, filed by the day of each turn's own timestamp, so a chat session that stays open for days gets that day's turns in its own fragment (`<day>_<time>_<session8>_cc.md`, split into parts on a busy day). A re-run here printing `Up to date ...` means its turns are already on disk. List the fragments:
 
 ```bash
 ls memory/daily/${YESTERDAY}_*.md 2>/dev/null | grep -v "_telegram.md"
@@ -55,23 +55,21 @@ ls memory/daily/${YESTERDAY}_*.md 2>/dev/null | grep -v "_telegram.md"
 
 **If files are listed**: Read each file, then proceed to Step 3.
 
-**Recover turns the fragments miss.** The extractor skips any session that already has a fragment, even if the conversation went on afterwards, so a long chat session can be cut off at an earlier run. Print the target day's turns for every skipped session straight from its transcript (a fragment does not prove the day is complete):
+**Backup only: recover turns straight from the transcripts.** This should rarely be needed. Use it only when the extraction step failed (the newest log in `logs/daily-consolidation/` shows `WARNING: CC session extraction failed`, or the extractor above errored), or when the fragments plainly miss a conversation you know happened that day (for example, the Telegram file below shows an exchange no fragment covers). It prints the target day's turns for every transcript in this workspace modified since that day:
 
 ```bash
 DAY="$YESTERDAY"   # set it to the literal target date: variables do not persist between commands
-python3 {{MINERU_HOME}}/scripts/extract-cc-sessions.py --since "$DAY" --dry-run \
-  | sed -n 's/^ *Skip \([0-9a-f-]*\)\.\.\. (already extracted).*/\1/p' | while read -r id; do
-  for f in "$HOME"/.claude/projects/*/"$id"*.jsonl; do
-    echo "=== $f"
-    jq -r --arg day "$DAY" 'select((.type=="user" or .type=="assistant") and (.isSidechain|not) and .timestamp)
-      | (.timestamp[:19]+"Z"|fromdate|strflocaltime("%Y-%m-%d %H:%M")) as $t | select($t|startswith($day))
-      | (.message.content | if type=="string" then . else ([.[]?|select(.type=="text").text]|join("\n")) end) as $x
-      | select($x|test("\\S")) | "[\($t)] \(.type): \($x[:3000])"' "$f"
-  done
+PROJECT_DIR="$HOME/.claude/projects/$(printf '%s' "{{MINERU_HOME}}" | tr '/.' '--')"   # this workspace's transcripts only
+find "$PROJECT_DIR" -maxdepth 1 -name '*.jsonl' -newermt "$DAY" | while read -r f; do
+  echo "=== $f"
+  jq -r --arg day "$DAY" 'select((.type=="user" or .type=="assistant") and (.isSidechain|not) and .timestamp)
+    | (.timestamp[:19]+"Z"|fromdate|strflocaltime("%Y-%m-%d %H:%M")) as $t | select($t|startswith($day))
+    | (.message.content | if type=="string" then . else ([.[]?|select(type=="object" and .type=="text").text]|join("\n")) end) as $x
+    | select($x|test("\\S")) | "[\($t)] \(.type): \($x[:3000])"' "$f"
 done
 ```
 
-Output can be long: redirect it to a scratch file and read that in full. Skip turns already covered by a fragment or by an earlier day's consolidated file. The Telegram file below cuts long messages short, so it does not replace this step.
+Output can be long: redirect it to a scratch file and read that in full. Skip turns already covered by a fragment or by an earlier day's consolidated file.
 
 **Also read the Telegram conversation file for yesterday, if it exists.** The Landline daemon writes `memory/daily/${YESTERDAY}_telegram.md` separately from CC sessions — it captures every Telegram exchange ({{USER_NAME}} ↔ {{PERSONA_NAME}}) for the day and is deleted by Step 7's cleanup. Read it now and fold its substance into the consolidated file in Step 3 (as its own section or merged into existing topics), otherwise that day's conversation is lost permanently:
 
@@ -215,7 +213,7 @@ for f in memory/daily/${YESTERDAY}_*.md; do
 done
 ```
 
-**1b. Sweep stragglers from earlier days.** Raw `_`-files can escape step 1 when a session's start-time date differs from the night it was extracted (e.g. a 1 AM session extracted during the previous day's run), or when a night's job failed entirely. Trash a straggler ONLY if its day's consolidated file exists:
+**1b. Sweep stragglers from earlier days.** Raw `_`-files dated today (turns after midnight, extracted by tonight's run) are expected: tomorrow's run reads them. Older ones are stragglers: a night's job failed, or a missed night's turns were caught up into their own day's fragment. Trash a straggler ONLY if its day's consolidated file exists:
 ```bash
 TODAY=$(date '+%Y-%m-%d')
 for f in memory/daily/*_*.md; do
