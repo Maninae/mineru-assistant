@@ -34,6 +34,7 @@ import time
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
+from http_helpers import contains_control_character
 from config import (
     FEED_BY_ID,
     FEED_PAGE_SIZE_DEFAULT,
@@ -516,11 +517,12 @@ def resolve_brief_path(feed_id: str, filename: str) -> Optional[Path]:
     Returns None if the feed is unknown, the file is missing, the resolved
     path escapes every backing dir for this feed (symlink-escape defense),
     or the filename is structurally impossible (e.g. a segment past NAME_MAX,
-    or embedded NUL bytes that Pathlib rejects with ValueError). Caller must
+    or embedded NUL bytes that Pathlib rejects with ValueError, or any control
+    character, which could otherwise reach a response header). Caller must
     still range-check against the global read allowlist.
     """
     dirs = feed_directories(feed_id)
-    if not dirs:
+    if not dirs or contains_control_character(filename):
         return None
     for feed_dir in dirs:
         try:

@@ -13,6 +13,7 @@ Python 3.9-compatible (system /usr/bin/python3). Stdlib only.
 
 import json
 import logging
+import urllib.parse
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
@@ -111,6 +112,29 @@ def apply_security_headers(headers: Dict[str, str]) -> Dict[str, str]:
     for key, value in BASE_SECURITY_HEADERS.items():
         merged[key] = value
     return merged
+
+
+# Characters below 0x20 and DEL: never valid in a served path (a CR/LF in a file name
+# would otherwise reach a response header).
+CONTROL_CHARACTERS = frozenset(chr(code) for code in list(range(0x20)) + [0x7F])
+# The plain `filename=` fallback keeps only these; the exact name rides in RFC 5987 `filename*`.
+SAFE_FILENAME_CHARACTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._- ")
+
+
+def contains_control_character(text: str) -> bool:
+    """True when `text` has any character below 0x20 or DEL (0x7F)."""
+    return any(char in CONTROL_CHARACTERS for char in text)
+
+
+def build_inline_content_disposition(filename: str) -> str:
+    """`inline; filename="<ascii fallback>"; filename*=UTF-8''<percent-encoded>` (RFC 6266 / RFC 5987).
+
+    The fallback replaces anything outside SAFE_FILENAME_CHARACTERS with `_`; the
+    percent-encoding leaves no CR, LF, quote or semicolon in the header.
+    """
+    fallback = "".join(char if char in SAFE_FILENAME_CHARACTERS else "_" for char in filename) or "file"
+    encoded = urllib.parse.quote(filename, safe="")
+    return "inline; filename=\"%s\"; filename*=UTF-8''%s" % (fallback, encoded)
 
 
 def is_utf8_encodable(text: str) -> bool:
@@ -236,7 +260,7 @@ def bytes_response(
         "Cache-Control": "private, max-age=30",
     }
     if filename:
-        headers["Content-Disposition"] = f'inline; filename="{filename}"'
+        headers["Content-Disposition"] = build_inline_content_disposition(filename)
     if extra_headers:
         headers.update(extra_headers)
     return 200, apply_security_headers(headers), body
@@ -283,7 +307,7 @@ def safe_serve_file(target_path: Path) -> Tuple[int, Dict[str, str], bytes]:
         "Content-Type": content_type,
         "Content-Length": str(len(body)),
         "Cache-Control": "private, max-age=30",
-        "Content-Disposition": f'inline; filename="{target_path.name}"',
+        "Content-Disposition": build_inline_content_disposition(target_path.name),
     }
     if extension in HTML_EXTENSIONS:
         # Only path where the strict-sandbox CSP takes effect. Everything

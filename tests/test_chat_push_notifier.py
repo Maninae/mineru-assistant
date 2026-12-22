@@ -206,5 +206,6 @@ def test_log_head_tracks_latest_lock_and_seq(tmp_path):
     chat_event_log.append_event(chat_dir, "notice", "webchat", body="plain", meta={"level": "info"})
     assert head.snapshot() == {"last_seq": 2, "lock": "locked"}
     chat_event_log.append_event(chat_dir, "bubble_final", "webchat", body="ok", meta={"lock": "unlocked"})
+    assert head.snapshot() == {"last_seq": 3, "lock": "unlocked"}
     chat_event_log.append_event(chat_dir, "notice", "webchat", meta={"lock": "bogus"})
-    assert head.snapshot() == {"last_seq": 4, "lock": "unlocked"}
+    assert head.snapshot() == {"last_seq": 4, "lock": "locked"}   # present but unknown fails closed (r2 n8)

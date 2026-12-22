@@ -74,6 +74,13 @@ def rate_limited(retry_after: int) -> Response:
     return status, headers, body
 
 
+def chat_busy() -> Response:
+    """503 for a log lock held past its wait deadline; the client retries with the same id."""
+    status, headers, body = chat_error(503, "chat busy")
+    headers["Retry-After"] = "1"
+    return status, headers, body
+
+
 def unknown_route() -> Response:
     """Byte-identical to the dispatcher's own 404 (gate off must look like no route)."""
     return error_response(404, "not found")
@@ -166,6 +173,9 @@ def handle_chat_send(_match, _query, raw_body: bytes, **_kwargs) -> Response:
                 entry = {"seq": event["seq"], "spooled": False}
                 LEDGER.put(client_msg_id, entry["seq"], spooled=False)
             chat_spool.write_spool_item(CHAT_DIR, "text", client_msg_id, text=text, user_msg_seq=entry["seq"])
+        except chat_event_log.ChatEventLogLockTimeout:
+            logger.warning("chat send: event log lock busy; asked the client to retry")
+            return chat_busy()
         except (OSError, chat_event_log.ChatEventLogError, chat_spool.ChatSpoolError) as write_error:
             logger.error("chat send failed (%s)", type(write_error).__name__)
             return chat_error(500, "chat unavailable")
@@ -184,6 +194,9 @@ def spool_without_event(kind: str, client_msg_id: str, text: Optional[str] = Non
             return chat_json_response({"ok": True, "duplicate": True})
         try:
             chat_spool.write_spool_item(CHAT_DIR, kind, client_msg_id, text=text)
+        except chat_event_log.ChatEventLogLockTimeout:   # spool-only today; kept so a future log write maps the same
+            logger.warning("chat %s: event log lock busy; asked the client to retry", kind)
+            return chat_busy()
         except (OSError, chat_spool.ChatSpoolError) as write_error:
             logger.error("chat %s failed (%s)", kind, type(write_error).__name__)
             return chat_error(500, "chat unavailable")

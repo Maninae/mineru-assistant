@@ -7,13 +7,17 @@ notifier's thread also calls `refresh()` each tick, so the head stays warm while
 the gate is on.
 
 Lock state (contract 13A) is the `meta.lock` of the latest event that carries
-one (`"locked"` / `"unlocked"`; the daemon publishes it on `notice` and on the
-UNLOCKED `bubble_final`), or None when the log has none (fresh log, or the last
-lock event was archived away; the daemon republishes on its own start).
+one (the daemon publishes it on `notice` and on the UNLOCKED `bubble_final`), or
+None when the log has none. A present `meta.lock` that is not exactly the string
+`"unlocked"` or `"locked"` counts as `"locked"` (fail closed).
+
+If the log is replaced by one whose highest seq is below what was already read
+(a reset, not an archive: archives keep seq monotonic), the head starts over.
 
 Python 3.9, stdlib only.
 """
 
+import os
 import threading
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -26,12 +30,12 @@ FOLLOWER_BATCH_EVENTS = 500
 
 
 def lock_state_of_event(event: Dict) -> Optional[str]:
-    """The event's `meta.lock` when it is a known lock state, else None."""
+    """None when the event carries no `meta.lock`; its value when it is a known state; else "locked"."""
     meta = event.get("meta")
-    if not isinstance(meta, dict):
+    if not isinstance(meta, dict) or "lock" not in meta:
         return None
-    lock = meta.get("lock")
-    return lock if lock in LOCK_STATES else None
+    lock = meta["lock"]
+    return lock if isinstance(lock, str) and lock in LOCK_STATES else "locked"
 
 
 class ChatLogHead:
@@ -41,11 +45,26 @@ class ChatLogHead:
         self.chat_dir = Path(chat_dir)
         self.follower = chat_event_log.EventLogFollower(self.chat_dir, 0)
         self.lock_state: Optional[str] = None
+        self.log_inode: Optional[int] = None
         self.lock = threading.Lock()
+
+    def restart_if_log_rolled_back(self) -> None:
+        """Caller holds the lock. On a new log inode whose highest seq is below ours, start over from 0."""
+        try:
+            inode = os.stat(self.chat_dir / chat_event_log.LOG_FILENAME).st_ino
+        except FileNotFoundError:
+            inode = None
+        if inode == self.log_inode:
+            return
+        self.log_inode = inode
+        if self.follower.last_seq and chat_event_log.current_seq(self.chat_dir) < self.follower.last_seq:
+            self.follower = chat_event_log.EventLogFollower(self.chat_dir, 0)
+            self.lock_state = None
 
     def refresh(self) -> None:
         """Consume everything appended since the last call. Raises OSError on an unreadable log."""
         with self.lock:
+            self.restart_if_log_rolled_back()
             while True:
                 events: List[Dict] = self.follower.poll(FOLLOWER_BATCH_EVENTS)
                 for event in events:

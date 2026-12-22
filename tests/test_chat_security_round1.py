@@ -159,38 +159,48 @@ class R1S2ConnectionTest(ChatHttpTestBase):
         time.sleep(0.2)
         self.assertEqual(unlock_gate.load_lockout_state()["fail_count"], 0.0)
 
-    def test_r1_s2_connections_past_the_cap_get_a_503(self):
+    def start_capped_server(self, cap):
         capped = server_module.ThreadingHttpServer(("127.0.0.1", 0), server_module.MineruRequestHandler)
-        capped.connection_slots = threading.BoundedSemaphore(3)
+        capped.connection_tracker.max_connections = cap
         port = capped.server_address[1]
         server_module.MineruRequestHandler.allowed_hosts = server_module.MineruRequestHandler.allowed_hosts | {
             "127.0.0.1:%d" % port}
-        thread = threading.Thread(target=capped.serve_forever, daemon=True)
-        thread.start()
-        idle_sockets = []
+        threading.Thread(target=capped.serve_forever, daemon=True).start()
+        self.addCleanup(capped.server_close)
+        self.addCleanup(capped.shutdown)
+        return capped, port
+
+    def test_r1_s2_full_table_of_anonymous_sockets_evicts_the_oldest(self):
+        # Since r2 S6: a full table no longer refuses newcomers; it drops the oldest unauthenticated socket.
+        _, port = self.start_capped_server(3)
+        idle_sockets = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(3)]
+        self.addCleanup(lambda: [idle.close() for idle in idle_sockets])
+        time.sleep(0.2)
+        status, _, _ = split_response(raw_exchange(port, b"GET /api/x HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n" % port))
+        self.assertNotEqual(status, 503)
+        self.assertEqual(idle_sockets[0].recv(10), b"")   # the oldest was shut down
+
+    def test_r1_s2_table_full_of_owner_connections_gets_a_503(self):
+        capped, port = self.start_capped_server(2)
+        streams = []
+        for _ in range(2):
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            connection.request("GET", "/api/chat/stream", headers={"Host": "127.0.0.1:%d" % port, "Cookie": self.cookie})
+            response = connection.getresponse()
+            response.fp.readline()
+            streams.append((connection, response))
         try:
-            for _ in range(3):
-                idle_sockets.append(socket.create_connection(("127.0.0.1", port), timeout=5))
-            time.sleep(0.2)
             status, headers, body = split_response(raw_exchange(port, b"GET /lock HTTP/1.1\r\nHost: x\r\n\r\n"))
             self.assertEqual(status, 503)
             self.assertEqual(json.loads(body), {"error": "server busy"})
             self.assertEqual(headers["x-content-type-options"], "nosniff")
-            for idle in idle_sockets:
-                idle.close()
-            idle_sockets = []
-            deadline = time.monotonic() + 3
-            while time.monotonic() < deadline:
-                status, _, _ = split_response(raw_exchange(port, b"GET /api/x HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n" % port))
-                if status != 503:
-                    break
-                time.sleep(0.1)
-            self.assertNotEqual(status, 503)
         finally:
-            for idle in idle_sockets:
-                idle.close()
-            capped.shutdown()
-            capped.server_close()
+            for connection, response in streams:
+                response.close()
+                connection.close()
+        deadline = time.monotonic() + 3
+        while chat_stream.STREAM_SLOTS.active_count and time.monotonic() < deadline:
+            time.sleep(0.05)
 
 
 class R1S3StreamDisconnectTest(ChatHttpTestBase):

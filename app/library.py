@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 from config import ALLOWED_EXTENSIONS, EXTENSION_KIND, LIBRARY_SOURCES
+from http_helpers import contains_control_character
 
 
 logger = logging.getLogger(__name__)
@@ -160,6 +161,7 @@ def resolve_library_path(source: str, relpath: str) -> Path:
       - unknown source
       - absolute relpath
       - `..` traversal
+      - any character below 0x20 or DEL (it could reach a response header)
       - symlink or resolved path escaping the source root
     Does NOT enforce the extension allowlist; that check lives at the file-
     serving boundary so directory listings still work.
@@ -172,6 +174,8 @@ def resolve_library_path(source: str, relpath: str) -> Path:
     relpath = (relpath or "").strip().lstrip("/")
     if not relpath:
         return source_root
+    if contains_control_character(relpath):
+        raise ValueError("control character in path")
 
     candidate_raw = Path(relpath)
     if candidate_raw.is_absolute():

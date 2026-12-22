@@ -1,10 +1,22 @@
-"""The web app's threaded HTTP server, with a cap on concurrent connections.
+"""The web app's threaded HTTP server: connection admission, request deadlines, quiet errors.
 
-One thread per connection (a slow file read must not wedge the sidebar), but at
-most MAX_CONCURRENT_CONNECTIONS at once: past that, a new connection gets an
-immediate `503` (security headers included) and is closed, so a flood of idle
-sockets cannot exhaust threads or file descriptors. Idle sockets that are
-admitted are dropped by the handler's read timeout (`server.MineruRequestHandler.timeout`).
+Threat: a peer that reaches the port without the unlock cookie must not be able to
+lock the owner out by holding connections open (idle, trickling headers, or a
+trickling body). Rules:
+  - At most MAX_CONCURRENT_CONNECTIONS live connections. When full, a new
+    connection EVICTS the oldest live connection that has not proved the unlock
+    cookie (its socket is shut down, which wakes its blocked thread). A fresh
+    owner connection sends its headers within milliseconds, so it is never the
+    oldest; it is marked owner once the dispatcher validates its cookie and is
+    then never evicted. Only when every live connection is the owner's does a new
+    one get an immediate `503` (security headers included).
+  - Whole-phase deadlines, not per-recv: request line + headers within
+    HEADER_DEADLINE_SECONDS of accept, a request body within BODY_DEADLINE_SECONDS
+    of starting to read it. `service_actions` (the serve loop's tick) reaps
+    connections past their deadline.
+  - The dispatcher admits at most MAX_ANONYMOUS_BODY_READS concurrent body reads
+    from requests without a valid cookie (`anonymous_body_slots`).
+  - `handle_error`: connection resets and timeouts log one line, never a traceback.
 
 Python 3.9, stdlib only.
 """
@@ -13,7 +25,10 @@ import http.server
 import logging
 import socket
 import socketserver
+import sys
 import threading
+import time
+from typing import Callable, Dict, Optional
 
 from http_helpers import error_response
 
@@ -22,8 +37,14 @@ logger = logging.getLogger(__name__)
 # Comfortably above real use (a few devices, 8 chat streams) and far below the
 # default 256 open-file limit of a launchd job.
 MAX_CONCURRENT_CONNECTIONS = 64
+MAX_ANONYMOUS_BODY_READS = 4
+HEADER_DEADLINE_SECONDS = 3.0
+BODY_DEADLINE_SECONDS = 5.0
+# How often the serve loop wakes to reap expired connections.
+SERVE_POLL_INTERVAL_SECONDS = 0.25
 REFUSAL_SEND_TIMEOUT_SECONDS = 1.0
 REFUSAL_DRAIN_BYTES = 65536
+NETWORK_ERROR_TYPES = (ConnectionError, socket.timeout, TimeoutError)
 
 
 def build_refusal_bytes() -> bytes:
@@ -36,39 +57,137 @@ def build_refusal_bytes() -> bytes:
     return (head + "\r\n").encode("latin-1") + body
 
 
+def shut_down_socket(sock) -> None:
+    """Wake whatever thread is blocked on `sock`; never raises."""
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+class TrackedConnection:
+    """One accepted connection: when it opened, its current phase deadline, whether it is the owner's."""
+
+    __slots__ = ("sock", "opened_at", "deadline", "is_owner", "evicted")
+
+    def __init__(self, sock, opened_at: float, deadline: Optional[float]) -> None:
+        self.sock = sock
+        self.opened_at = opened_at
+        self.deadline = deadline
+        self.is_owner = False
+        self.evicted = False
+
+
+class ConnectionTracker:
+    """Live connections, eviction of the oldest non-owner when full, deadline reaping."""
+
+    def __init__(self, max_connections: int, clock: Callable[[], float] = time.monotonic) -> None:
+        self.max_connections = max_connections
+        self.clock = clock
+        self.records: Dict[int, TrackedConnection] = {}
+        self.lock = threading.Lock()
+        self.evicted_count = 0
+
+    def live_records(self):
+        return [record for record in self.records.values() if not record.evicted]
+
+    def admit(self, sock) -> Optional[TrackedConnection]:
+        """Track `sock` (evicting the oldest non-owner if full); None when only owner connections are live."""
+        with self.lock:
+            live = self.live_records()
+            if len(live) >= self.max_connections:
+                candidates = [record for record in live if not record.is_owner]
+                if not candidates:
+                    return None
+                self.evict_locked(min(candidates, key=lambda record: record.opened_at))
+            now = self.clock()
+            record = TrackedConnection(sock, now, now + HEADER_DEADLINE_SECONDS)
+            self.records[id(sock)] = record
+            return record
+
+    def evict_locked(self, record: TrackedConnection) -> None:
+        record.evicted = True
+        self.evicted_count += 1
+        if self.evicted_count == 1 or self.evicted_count % 100 == 0:
+            logger.warning("connection table: %d unauthenticated or expired connections dropped so far",
+                           self.evicted_count)
+        shut_down_socket(record.sock)
+
+    def record_for(self, sock) -> Optional[TrackedConnection]:
+        with self.lock:
+            return self.records.get(id(sock))
+
+    def set_deadline(self, record: Optional[TrackedConnection], seconds_from_now: Optional[float]) -> None:
+        """Start a phase deadline, or clear it with None."""
+        if record is None:
+            return
+        with self.lock:
+            record.deadline = None if seconds_from_now is None else self.clock() + seconds_from_now
+
+    def mark_owner(self, record: Optional[TrackedConnection]) -> None:
+        if record is None:
+            return
+        with self.lock:
+            record.is_owner = True
+
+    def release(self, sock) -> None:
+        with self.lock:
+            self.records.pop(id(sock), None)
+
+    def reap_expired(self) -> int:
+        """Shut down every live connection past its deadline; returns how many."""
+        with self.lock:
+            now = self.clock()
+            expired = [record for record in self.live_records()
+                       if record.deadline is not None and now > record.deadline]
+            for record in expired:
+                self.evict_locked(record)
+            return len(expired)
+
+
 class ThreadingHttpServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
-    """Threaded HTTP server that refuses connections past `max_concurrent_connections`."""
+    """Threaded HTTP server with the admission and deadline rules in the module docstring."""
 
     daemon_threads = True
     allow_reuse_address = True
     max_concurrent_connections = MAX_CONCURRENT_CONNECTIONS
+    max_anonymous_body_reads = MAX_ANONYMOUS_BODY_READS
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self.connection_slots = threading.BoundedSemaphore(self.max_concurrent_connections)
+        self.connection_tracker = ConnectionTracker(self.max_concurrent_connections)
+        self.anonymous_body_slots = threading.BoundedSemaphore(self.max_anonymous_body_reads)
         self.refused_connection_count = 0
 
+    def serve_forever(self, poll_interval: float = SERVE_POLL_INTERVAL_SECONDS) -> None:
+        super().serve_forever(poll_interval)
+
+    def service_actions(self) -> None:
+        super().service_actions()
+        self.connection_tracker.reap_expired()
+
     def process_request(self, request, client_address) -> None:
-        if not self.connection_slots.acquire(blocking=False):
+        if self.connection_tracker.admit(request) is None:
             self.refuse_connection(request)
             return
         try:
             super().process_request(request, client_address)
         except BaseException:
-            self.connection_slots.release()
+            self.connection_tracker.release(request)
             raise
 
     def process_request_thread(self, request, client_address) -> None:
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self.connection_slots.release()
+            self.connection_tracker.release(request)
 
     def refuse_connection(self, request) -> None:
         """Answer 503 without reading the request, then close; never blocks the accept loop for long."""
         self.refused_connection_count += 1
         if self.refused_connection_count == 1 or self.refused_connection_count % 100 == 0:
-            logger.warning("connection cap reached; %d connections refused so far", self.refused_connection_count)
+            logger.warning("connection table full of owner connections; %d refused so far",
+                           self.refused_connection_count)
         try:
             request.settimeout(REFUSAL_SEND_TIMEOUT_SECONDS)
             request.sendall(build_refusal_bytes())
@@ -78,3 +197,13 @@ class ThreadingHttpServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
         except OSError:
             pass
         self.shutdown_request(request)
+
+    def handle_error(self, request, client_address) -> None:
+        """One line per failure; a traceback only for errors that are not plain network trouble."""
+        error = sys.exc_info()[1]
+        peer = client_address[0] if client_address else "?"
+        if isinstance(error, NETWORK_ERROR_TYPES):
+            logger.info("connection from %s ended early (%s)", peer, type(error).__name__)
+            return
+        logger.error("request from %s failed outside the dispatcher (%s)", peer, type(error).__name__,
+                     exc_info=not isinstance(error, OSError))

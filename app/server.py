@@ -42,6 +42,7 @@ from config import (
     build_allowed_origins,
 )
 import brief_answer_endpoint
+import bounded_http_server
 from bounded_http_server import ThreadingHttpServer  # noqa: F401  (re-exported: tests and main use server.ThreadingHttpServer)
 import chat_endpoints
 import chat_presence
@@ -163,6 +164,19 @@ DISPATCHED_METHODS = frozenset({"GET", "POST"})
 # Socket timeout for reading the request line, headers and body (slowloris defense).
 # The SSE stream replaces it with chat_stream.STREAM_WRITE_TIMEOUT_SECONDS after its headers.
 REQUEST_READ_TIMEOUT_SECONDS = 15
+# Request-line logging escapes these (a raw ESC byte would reach the terminal reading the log).
+LOG_CONTROL_CHAR_ESCAPES = {code: "\\x%02x" % code for code in list(range(0x20)) + [0x7F]}
+
+
+def escape_for_log(text: str) -> str:
+    """Control characters as \\xNN and non-ASCII as backslash escapes: a log line stays one printable line."""
+    return text.translate(LOG_CONTROL_CHAR_ESCAPES).encode("ascii", "backslashreplace").decode("ascii")
+
+
+def header_value_is_safe(value: object) -> bool:
+    """False for any header name or value carrying CR or LF (response splitting)."""
+    text = str(value)
+    return "\r" not in text and "\n" not in text
 
 
 # --- HTTP handler -------------------------------------------------------------
@@ -192,7 +206,33 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args) -> None:
         # Paths and counts only, per SECURITY: no brief bodies land in logs.
-        logger.info("%s - %s", self.client_address[0], format % args)
+        logger.info("%s - %s", self.client_address[0], escape_for_log(format % args))
+
+    def parse_request(self) -> bool:
+        """The stdlib parser, minus HTTP/0.9: a two-word request line is a 400 (0.9 replies carry no headers).
+
+        Checked on the raw line BEFORE the stdlib parses it: Python 3.9 would otherwise go
+        on to wait for headers a 0.9 client never sends.
+        """
+        request_line = str(self.raw_requestline, "iso-8859-1").rstrip("\r\n")
+        if len(request_line.split()) == 2:
+            self.requestline = request_line
+            self.command = None
+            self.request_version = "HTTP/0.9"
+            self.close_connection = True
+            self.send_error(400)
+            return False
+        if not super().parse_request():
+            return False
+        if self.request_version == "HTTP/0.9":
+            self.send_error(400)
+            return False
+        return True
+
+    def tracked_connection(self):
+        """This connection's admission record (bounded_http_server), or None outside that server."""
+        tracker = getattr(self.server, "connection_tracker", None)
+        return (tracker, tracker.record_for(self.request)) if tracker is not None else (None, None)
 
     def do_GET(self) -> None:
         self.dispatch("GET")
@@ -240,6 +280,10 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
         self.write_response(status, headers_out, body)
 
     def dispatch(self, method: str) -> None:
+        # Headers are in: the connection's header deadline is met.
+        tracker, connection_record = self.tracked_connection()
+        if tracker is not None:
+            tracker.set_deadline(connection_record, None)
         # Host allowlist — first line of defense against DNS rebinding. A
         # missing Host header is HTTP/1.1-illegal; reject with 400 like a
         # forged one.
@@ -268,9 +312,14 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
         # gate but still runs the dispatcher's Content-Type / Origin write-
         # guards (wants_body=True), so a CSRF or wrong-origin POST is 415/403
         # before it can spend hash-compare compute.
+        # Owner = a valid unlock cookie (only meaningful with the gate on). Owner connections are
+        # never evicted from the connection table and skip the anonymous body-read cap.
+        self.request_is_owner = unlock_gate.is_gate_enabled() and unlock_gate.request_has_valid_unlock_cookie(self.headers)
+        if self.request_is_owner and tracker is not None:
+            tracker.mark_owner(connection_record)
         if unlock_gate.is_gate_enabled():
             if not is_request_exempt_when_locked(method, split.path):
-                if not unlock_gate.request_has_valid_unlock_cookie(self.headers):
+                if not self.request_is_owner:
                     if request_accepts_html(self.headers) and method in ("GET", "HEAD"):
                         status, headers_out, body = handlers.handle_lock_screen(None, None)
                     else:
@@ -338,19 +387,38 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
         self.write_response(status, headers_out, body)
 
     def read_request_body(self, length: int) -> Optional[bytes]:
-        """The declared body, possibly short if the client closed early; None on a read timeout/error.
+        """The declared body, possibly short if the client closed early; None when it was not read.
 
-        A body that never fully arrives must never reach a handler (an unlock attempt
-        would otherwise count as a failed passphrase).
+        - A body that never fully arrives must never reach a handler (an unlock attempt
+          would otherwise count as a failed passphrase).
+        - The whole body must arrive within BODY_DEADLINE_SECONDS (the server reaps it).
+        - Without a valid cookie, at most MAX_ANONYMOUS_BODY_READS bodies are read at once;
+          past that the request gets 503 + Retry-After and None is returned.
         """
         if not length:
             return b""
+        anonymous_slots = None if getattr(self, "request_is_owner", False) else getattr(
+            self.server, "anonymous_body_slots", None)
+        if anonymous_slots is not None and not anonymous_slots.acquire(blocking=False):
+            self.close_connection = True
+            status, headers_out, body = error_response(503, "server busy")
+            headers_out["Retry-After"] = "1"
+            self.write_response(status, headers_out, body)
+            return None
+        tracker, connection_record = self.tracked_connection()
         try:
+            if tracker is not None:
+                tracker.set_deadline(connection_record, bounded_http_server.BODY_DEADLINE_SECONDS)
             return self.rfile.read(length)
         except OSError:
             self.close_connection = True
             logger.info("request body read timed out or failed; connection dropped")
             return None
+        finally:
+            if tracker is not None:
+                tracker.set_deadline(connection_record, None)
+            if anonymous_slots is not None:
+                anonymous_slots.release()
 
     def client_has_disconnected(self) -> bool:
         """True once the peer closed its side (readable socket that peeks zero bytes). Never blocks."""
@@ -419,8 +487,13 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
         """
         try:
             self.close_connection = True
+            stream_headers = apply_security_headers(response.headers)
+            if not all(header_value_is_safe(key) and header_value_is_safe(value) for key, value in stream_headers.items()):
+                logger.error("stream response refused: header carried CR/LF (HeaderInjectionRefused)")
+                self.write_response(*error_response(500, "internal error"))
+                return
             self.send_response(response.status)
-            for key, value in apply_security_headers(response.headers).items():
+            for key, value in stream_headers.items():
                 self.send_header(key, value)
             self.end_headers()
             if self.command == "HEAD":
@@ -438,6 +511,11 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
             response.release()
 
     def write_response(self, status: int, headers_out: Dict[str, str], body: bytes) -> None:
+        # Response splitting guard: a CR or LF in any header (e.g. a file name in
+        # Content-Disposition) refuses the whole response.
+        if not all(header_value_is_safe(key) and header_value_is_safe(value) for key, value in headers_out.items()):
+            logger.error("response refused: header carried CR/LF (HeaderInjectionRefused)")
+            status, headers_out, body = error_response(500, "internal error")
         if urllib.parse.urlsplit(getattr(self, "path", "") or "").path.startswith(NO_STORE_PATH_PREFIX):
             headers_out = dict(headers_out, **{"Cache-Control": "no-store"})
         self.send_response(status)
