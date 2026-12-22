@@ -70,8 +70,11 @@
       if (fresh.length || (options && options.initial)) callbacks.onEvents(fresh, options || {});
     }
 
+    // A successful response that carries `lock` is a report: null (nothing published yet) or any
+    // unknown value counts as locked, as the server does (it answers 423 to a send).
     function reportLock(data) {
-      if (data && (data.lock === 'locked' || data.lock === 'unlocked')) callbacks.onLock(data.lock);
+      if (!data || typeof data !== 'object' || !('lock' in data)) return;
+      callbacks.onLock(data.lock === 'unlocked' ? 'unlocked' : 'locked', { unknown: data.lock !== 'locked' && data.lock !== 'unlocked' });
     }
 
     async function loadTail() {

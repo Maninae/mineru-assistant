@@ -34,7 +34,7 @@
     let locked = false;
     let turnActive = false;
     let stopping = false;
-    let switchedAt = 0;   // ms of the last lock-mode switch (0: none yet)
+    let switchedAt = 0;   // performance.now() of the last lock-mode switch (0: none yet)
     let guardTimer = null;
     let lockKnown = false;   // set by the first lock report
     let focusWanted = false; // focusIfDesktop() asked before the first report
@@ -43,7 +43,8 @@
     pass.disabled = true;
 
     function inSwitchGuard() {
-      return switchedAt !== 0 && Date.now() - switchedAt < MODE_SWITCH_GUARD_MS;
+      // Monotonic: a wall clock stepped back inside the guard must not leave Send stuck.
+      return switchedAt !== 0 && performance.now() - switchedAt < MODE_SWITCH_GUARD_MS;
     }
 
     function fineKeyboard() {
@@ -70,13 +71,13 @@
     }
 
     function submit() {
-      if (!lockKnown) return;
-      if (!locked && button.classList.contains('stop')) {   // Stop passes the guard
+      if (!locked && button.classList.contains('stop')) {   // Stop passes the guard and needs no lock report
         stopping = true;
         refreshButton();
         callbacks.onStop();
         return;
       }
+      if (!lockKnown) return;
       if (inSwitchGuard()) return;   // the mode just changed under the owner's fingers
       if (locked) {
         const passphrase = pass.value;
@@ -154,7 +155,7 @@
       showMode();
       guardHint = locked ? 'Locked. The passphrase field opens in a moment.' : 'Unlocked. The message field opens in a moment.';
       showHint(guardHint);
-      switchedAt = Date.now();
+      switchedAt = performance.now() || 1;
       window.clearTimeout(guardTimer);
       guardTimer = window.setTimeout(endGuard, MODE_SWITCH_GUARD_MS + 50);
       refreshButton();

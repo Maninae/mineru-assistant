@@ -33,6 +33,7 @@
     locked: false,
     last: { dayKey: null, side: null, ts: 0, row: null },
     presence: null, typingRow: null, unlockTimer: null, lastAppended: null,
+    initialBatch: false, initialBatchLock: null,
   };
 
   // Chat chrome nodes are captured once in init(), before any bubble exists, so a
@@ -84,7 +85,7 @@
       case 'bubble_final':
         appendRow(R().buildAssistantRow(event.body || '', ts), ts, 'assistant');
         if (event.turn_id) turnFor(event.turn_id, ts);
-        if (meta.lock === 'unlocked') setLocked(false, { verdict: true });
+        if (meta.lock === 'unlocked') applyLockEvent(false);
         return true;
       case 'delivery':
         if (event.body) appendRow(R().buildAssistantRow(event.body, ts), ts, 'assistant');
@@ -94,7 +95,7 @@
         const text = typeof event.body === 'string' ? event.body.trim() : '';
         state.owner.applyMarker(meta);
         if (text) appendRow(R().buildNoticeRow(event.body, meta.level), ts, null);
-        if (meta.lock === 'locked' || meta.lock === 'unlocked') setLocked(meta.lock === 'locked', { verdict: true });
+        if (meta.lock === 'locked' || meta.lock === 'unlocked') applyLockEvent(meta.lock === 'locked');
         return !!text;
       }
       case 'media':
@@ -153,10 +154,26 @@
     state.composer.setTurnActive(live);
   }
 
+  // A lock event in the page-load batch is history: only the batch's final state is applied,
+  // once, after it (so a log holding both states is not a switch on load).
+  function applyLockEvent(locked) {
+    if (state.initialBatch) { state.initialBatchLock = locked; return; }
+    setLocked(locked, { verdict: true });
+  }
+
   function onStreamEvents(events, options) {
     const wasNearBottom = state.viewport.isNearBottom();
     let added = false;
-    events.forEach(function (event) { if (applyEvent(event)) added = true; });
+    state.initialBatch = !!options.initial;
+    state.initialBatchLock = null;
+    events.forEach(function (event) {
+      // One malformed event must not hide the rest of the batch.
+      try {
+        if (applyEvent(event)) added = true;
+      } catch (_) { /* skipped */ }
+    });
+    state.initialBatch = false;
+    if (state.initialBatchLock !== null) setLocked(state.initialBatchLock, { verdict: true });
     state.owner.rearm();   // releases only what this page sent and a 423 held (never history)
     refreshTurnUi();
     if (options.initial) {
@@ -281,7 +298,14 @@
     state.owner.attachOutbox(state.outbox);
     state.stream = window.MineruChatStream.create({
       onEvents: onStreamEvents, onConnection: onConnection, onFatal: onFatal,
-      onLock: function (lock) { setLocked(lock === 'locked'); },
+      onLock: function (lock, info) {
+        const firstReport = !state.composer.lockKnown();
+        setLocked(lock === 'locked');
+        // Nothing published yet (lock null): treated as locked, like the server; say why.
+        if (firstReport && info && info.unknown) {
+          state.composer.showHint('The assistant has not reported its lock state yet. Unlock to continue.');
+        }
+      },
     });
     $('chat-jump').addEventListener('click', function () {
       $('chat-jump').hidden = true;

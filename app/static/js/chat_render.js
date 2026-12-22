@@ -146,8 +146,13 @@
     return details;
   }
 
+  // Status lines come from the log: only real strings/numbers are used (an object with a
+  // broken toString would otherwise throw and hide every later event in the batch).
+  function textField(value) { return typeof value === 'string' ? value : ''; }
+  function countField(value) { return typeof value === 'number' && isFinite(value) ? value : 1; }
+
   function isToolLine(line) {
-    return String(line.kind || '').toLowerCase() === 'tool';
+    return textField(line.kind).toLowerCase() === 'tool';
   }
 
   function toolLinesOnly(lines) {
@@ -162,9 +167,9 @@
       if (!line || typeof line !== 'object') return;
       group._lines.push(line);
       const item = el('li', 'chat-status-item' + (isToolLine(line) ? '' : ' notice'));
-      item.appendChild(el('span', 'chat-status-label', String(line.label || '')));
-      if (line.code) item.appendChild(el('code', 'chat-status-code', String(line.code)));
-      const repeat = Number(line.repeat_count || 1);
+      item.appendChild(el('span', 'chat-status-label', textField(line.label)));
+      if (textField(line.code)) item.appendChild(el('code', 'chat-status-code', textField(line.code)));
+      const repeat = countField(line.repeat_count);
       if (repeat > 1) item.appendChild(el('span', 'chat-status-repeat', '×' + repeat));
       list.appendChild(item);
     });
@@ -176,8 +181,8 @@
     const labels = [];
     lines.forEach(function (line) {
       if (!isToolLine(line)) return;
-      steps += Math.max(1, Number(line.repeat_count || 1));
-      const label = String(line.label || '').trim();
+      steps += Math.max(1, countField(line.repeat_count));
+      const label = textField(line.label).trim();
       if (label && labels.indexOf(label) === -1) labels.push(label);
     });
     const shown = labels.slice(0, 3).join(', ') + (labels.length > 3 ? ', …' : '');

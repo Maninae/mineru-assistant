@@ -539,23 +539,38 @@ def verify_passphrase(submitted_passphrase: str, expected_hash_hex: str) -> bool
 # A failure whose write to unlock-lockout.json failed: still counted (fail closed), merged into
 # every read until a later write lands. Guarded by GATE_LOCK.
 UNSAVED_LOCKOUT_STATE: Optional[Dict[str, float]] = None
-UNSAVED_LOCKOUT_RECORDED_AT = 0.0   # time.time() when UNSAVED_LOCKOUT_STATE was last set
+# The lockout file as it was when the floor was recorded: None (absent) or its mtime.
+UNSAVED_LOCKOUT_FILE_SEEN: Optional[float] = None
 # A lockout file that exists but cannot be read answers 429 with this Retry-After (fail closed).
 LOCKOUT_UNREADABLE_RETRY_SECONDS = 5
+
+
+def lockout_file_mtime() -> Optional[float]:
+    """The lockout file's mtime, or None when it does not exist (or cannot be stat'ed)."""
+    try:
+        return os.stat(str(UNLOCK_LOCKOUT_PATH)).st_mtime
+    except OSError:
+        return None
+
+
+def remember_unsaved_lockout(state: Dict[str, float]) -> None:
+    """Caller holds GATE_LOCK. Keep `state` in memory, with the file as it is right now."""
+    global UNSAVED_LOCKOUT_STATE, UNSAVED_LOCKOUT_FILE_SEEN
+    UNSAVED_LOCKOUT_STATE, UNSAVED_LOCKOUT_FILE_SEEN = state, lockout_file_mtime()
 
 
 def drop_expired_floor_after_operator_reset(file_mtime: Optional[float]) -> None:
     """Caller holds GATE_LOCK and has just read the file cleanly (`file_mtime` None: no file).
 
-    The in-memory floor goes once its window has expired AND the operator reset or edited the
-    file after it was recorded (deleted it, or wrote it since). An old file left in place by a
-    state dir that still refuses writes keeps the floor, so a read-only dir never re-opens the
-    free attempts.
+    The in-memory floor goes once its window has expired AND the file changed since the floor was
+    recorded (it appeared, disappeared, or was rewritten: the operator's reset). A file that is
+    exactly as it was (absent, or the same old mtime) because writes still fail keeps the floor,
+    so failures keep accumulating and opening windows.
     """
     global UNSAVED_LOCKOUT_STATE
     if UNSAVED_LOCKOUT_STATE is None or UNSAVED_LOCKOUT_STATE.get("locked_until", 0.0) > time.time():
         return
-    if file_mtime is None or file_mtime > UNSAVED_LOCKOUT_RECORDED_AT:
+    if file_mtime != UNSAVED_LOCKOUT_FILE_SEEN:
         UNSAVED_LOCKOUT_STATE = None
 
 
@@ -676,7 +691,7 @@ def record_failed_unlock() -> Tuple[int, int]:
     Returns (new_fail_count, applied_lockout_seconds). `applied_lockout_seconds`
     is 0 during the grace period (attempts 1..N), positive once backoff kicks in.
     """
-    global UNSAVED_LOCKOUT_STATE, UNSAVED_LOCKOUT_RECORDED_AT
+    global UNSAVED_LOCKOUT_STATE
     with GATE_LOCK:
         loaded = load_lockout_state()
         state = {"fail_count": loaded.get("fail_count", 0.0), "locked_until": loaded.get("locked_until", 0.0)}
@@ -688,14 +703,14 @@ def record_failed_unlock() -> Tuple[int, int]:
         if loaded.get("unreadable"):
             # The file's real count is unknown: never overwrite it with a lower one. Count in memory.
             logger.error("unlock-lockout.json unreadable; failure counted in memory, file left as is")
-            UNSAVED_LOCKOUT_STATE, UNSAVED_LOCKOUT_RECORDED_AT = state, time.time()
+            remember_unsaved_lockout(state)
             return new_count, lockout_seconds
         try:
             save_lockout_state(state)
         except OSError as write_error:
             # Still counted: kept in memory and merged into every read until a write lands.
             logger.error("unlock-lockout.json write failed (%s); failure counted in memory", type(write_error).__name__)
-            UNSAVED_LOCKOUT_STATE, UNSAVED_LOCKOUT_RECORDED_AT = state, time.time()
+            remember_unsaved_lockout(state)
         else:
             UNSAVED_LOCKOUT_STATE = None
         return new_count, lockout_seconds
