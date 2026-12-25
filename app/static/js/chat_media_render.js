@@ -13,7 +13,14 @@
  *   lands on the voice row with that id (applyTranscript). It may arrive before the
  *   row is built (a reload's batch keeps log order, but a resend can race), so it is
  *   kept in a map either way. A voice row without one says "Transcribing…" only while
- *   it is recent; old history rows simply show nothing.
+ *   it is recent; old history rows simply show nothing. A long transcript is clamped to
+ *   TRANSCRIPT_CLAMP_LINES with a more / less button (a sibling, so the slot's text stays
+ *   exactly the transcript).
+ * - Long-press and reply swipe (chat_bubble_actions.js) work on media rows because the
+ *   photo grid and the video wrapper carry `.chat-bubble chat-media-bubble`. Each media
+ *   bubble sets mineruCopySource (the caption, or '' so Copy is hidden) and
+ *   mineruQuoteSource ("Photo" / "3 photos" / "Video", plus the caption). The engaged
+ *   long-press cancels the follow-up click, so the viewer does not also open.
  */
 (function () {
   'use strict';
@@ -24,6 +31,7 @@
   const TRANSCRIBING_WINDOW_SECONDS = 10 * 60;
   const DEFAULT_PHOTO_ASPECT = 4 / 3;
   const SCRUBBER_STEPS = 1000;
+  const TRANSCRIPT_CLAMP_LINES = 4;   // mirrored by -webkit-line-clamp in chat_media.css
 
   const transcripts = new Map();   // client_msg_id -> {text, failed}
   const transcriptSlots = new Map(); // client_msg_id -> element under the voice bubble
@@ -86,7 +94,7 @@
 
   function buildPhotoGrid(photos) {
     const count = Math.min(photos.length, 10);
-    const grid = el('div', 'chat-photo-grid');
+    const grid = el('div', 'chat-bubble chat-media-bubble chat-photo-grid');
     grid.dataset.count = String(count);
     const sources = photos.slice(0, count).map(sourceFor);
     photos.slice(0, count).forEach(function (photo, index) {
@@ -127,7 +135,7 @@
   // ---- video ---------------------------------------------------------------
 
   function buildVideo(item) {
-    const wrap = el('div', 'chat-video');
+    const wrap = el('div', 'chat-bubble chat-media-bubble chat-video');
     if (item.width && item.height) wrap.style.aspectRatio = String(item.width / item.height);
     const video = el('video', 'chat-video-el');
     video.controls = true;
@@ -226,8 +234,10 @@
   }
 
   function paintTranscript(slot, entry, recent) {
-    slot.classList.remove('pending', 'failed');
-    if (entry && typeof entry.text === 'string' && entry.text.trim()) {
+    slot.classList.remove('pending', 'failed', 'expanded');
+    const hasText = !!(entry && typeof entry.text === 'string' && entry.text.trim());
+    if (slot.mineruVoiceBubble) setVoiceActionSources(slot.mineruVoiceBubble, hasText ? entry.text : '');
+    if (hasText) {
       slot.textContent = entry.text;
       slot.hidden = false;
     } else if (entry && entry.failed) {
@@ -241,10 +251,46 @@
     } else {
       slot.hidden = true;
     }
+    if (slot.mineruToggle) refreshTranscriptToggle(slot);
   }
 
-  function buildTranscriptSlot(clientMsgId, tsSeconds) {
+  // Shows "more" only while the clamped text actually overflows its 4 lines.
+  function refreshTranscriptToggle(slot) {
+    const toggle = slot.mineruToggle;
+    const expanded = slot.classList.contains('expanded');
+    const clampable = !slot.hidden && !slot.classList.contains('pending') && !slot.classList.contains('failed');
+    slot.classList.toggle('clamped', clampable && !expanded);
+    const overflows = clampable && (expanded || slot.scrollHeight > slot.clientHeight + 1);
+    toggle.hidden = !overflows;
+    toggle.textContent = expanded ? 'less' : 'more';
+    toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+  }
+
+  function buildTranscriptToggle(slot) {
+    const toggle = el('button', 'chat-transcript-toggle', 'more');
+    toggle.type = 'button';
+    toggle.hidden = true;
+    toggle.addEventListener('click', function () {
+      slot.classList.toggle('expanded');
+      refreshTranscriptToggle(slot);
+    });
+    slot.mineruToggle = toggle;
+    // Layout (first attach, width change, font load) decides whether the text overflows.
+    if (window.ResizeObserver) new ResizeObserver(function () { refreshTranscriptToggle(slot); }).observe(slot);
+    return toggle;
+  }
+
+  // Long-press Copy / Quote for a voice bubble: the transcript when there is one.
+  function setVoiceActionSources(bubble, transcriptText) {
+    bubble.mineruSelectable = false;
+    bubble.mineruCopySource = transcriptText;
+    bubble.mineruQuoteSource = transcriptText ? 'Voice message: ' + transcriptText : 'Voice message';
+  }
+
+  function buildTranscriptSlot(clientMsgId, tsSeconds, voiceBubble) {
     const slot = el('div', 'chat-transcript');
+    slot.setAttribute('aria-label', 'Transcript');
+    slot.mineruVoiceBubble = voiceBubble;
     const recent = Date.now() / 1000 - (tsSeconds || 0) < TRANSCRIBING_WINDOW_SECONDS;
     if (clientMsgId) transcriptSlots.set(clientMsgId, slot);
     paintTranscript(slot, clientMsgId ? transcripts.get(clientMsgId) : null, recent);
@@ -271,17 +317,37 @@
     return bubble;
   }
 
+  // Long-press Copy copies the caption (Copy hidden without one); Quote names the media.
+  function setMediaActionSources(bubble, label, caption) {
+    bubble.mineruSelectable = false;   // no text of its own; the caption bubble offers Select text
+    const text = typeof caption === 'string' && caption.trim() ? caption : '';
+    bubble.mineruCopySource = text;
+    bubble.mineruQuoteSource = text ? label + ': ' + text : label;
+  }
+
+  function photoLabel(count) { return count > 1 ? count + ' photos' : 'Photo'; }
+
   // Owner row for a message with attachments (all one kind; only photos come in more than one).
   function buildOwnerMediaRow(text, tsSeconds, rawAttachments, clientMsgId) {
     const attachments = normalizeAttachments(rawAttachments);
     const row = el('div', 'chat-row owner has-media');
     const kind = attachments.length ? attachments[0].kind : null;
-    if (kind === 'photo') row.appendChild(buildPhotoGrid(attachments.filter(function (a) { return a.kind === 'photo'; })));
-    else if (kind === 'video') row.appendChild(buildVideo(attachments[0]));
-    else if (kind === 'document') row.appendChild(buildDocument(attachments[0]));
+    if (kind === 'photo') {
+      const grid = buildPhotoGrid(attachments.filter(function (a) { return a.kind === 'photo'; }));
+      setMediaActionSources(grid, photoLabel(Number(grid.dataset.count)), text);
+      row.appendChild(grid);
+    } else if (kind === 'video') {
+      const video = buildVideo(attachments[0]);
+      setMediaActionSources(video, 'Video', text);
+      row.appendChild(video);
+    } else if (kind === 'document') row.appendChild(buildDocument(attachments[0]));
     else if (kind === 'voice') {
-      row.appendChild(buildVoice(attachments[0]));
-      row.appendChild(buildTranscriptSlot(clientMsgId, tsSeconds));
+      const voice = buildVoice(attachments[0]);
+      setVoiceActionSources(voice, '');
+      const slot = buildTranscriptSlot(clientMsgId, tsSeconds, voice);
+      row.appendChild(voice);
+      row.appendChild(slot);
+      row.appendChild(buildTranscriptToggle(slot));
     }
     if (text && text.trim()) row.appendChild(buildCaption(text, 'owner'));
     row.appendChild(R().buildMeta(tsSeconds));
@@ -296,10 +362,10 @@
       size: meta.size }])[0];
     if (!item || (item.kind !== 'photo' && item.kind !== 'video')) {
       row.appendChild(buildExpired('Attachment unavailable'));
-    } else if (item.kind === 'photo') {
-      row.appendChild(buildPhotoGrid([item]));
     } else {
-      row.appendChild(buildVideo(item));
+      const media = item.kind === 'photo' ? buildPhotoGrid([item]) : buildVideo(item);
+      setMediaActionSources(media, item.kind === 'photo' ? 'Photo' : 'Video', event.body);
+      row.appendChild(media);
     }
     if (typeof event.body === 'string' && event.body.trim()) row.appendChild(buildCaption(event.body, 'assistant'));
     row.appendChild(R().buildMeta(tsSeconds));

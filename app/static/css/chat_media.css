@@ -301,6 +301,8 @@
 
 .chat-row.has-media > .chat-photo-grid,
 .chat-row.has-media > .chat-video { width: min(74vw, 300px); }
+/* The grid / video is a .chat-bubble only for the long-press and swipe hooks: no bubble padding or text styles. */
+.chat-bubble.chat-media-bubble { padding: 0; max-width: none; white-space: normal; }
 .chat-row.has-media > .chat-caption { margin-top: 3px; }
 .chat-row.owner.has-media > .chat-caption { border-top-right-radius: 6px; }
 .chat-row.assistant.has-media > .chat-caption { border-top-left-radius: 6px; white-space: pre-wrap; }
@@ -486,6 +488,26 @@
   user-select: text;
 }
 .chat-transcript[hidden] { display: none; }
+/* Long transcripts: 4 lines (TRANSCRIPT_CLAMP_LINES in chat_media_render.js), then the more / less button. */
+.chat-transcript.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
+}
+.chat-transcript-toggle {
+  min-height: 32px;
+  padding: 2px 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.chat-transcript-toggle[hidden] { display: none; }
+.chat-transcript-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 .chat-transcript.pending,
 .chat-transcript.failed { color: var(--text-muted); font-style: italic; }
 

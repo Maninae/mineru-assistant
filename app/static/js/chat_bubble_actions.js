@@ -25,6 +25,9 @@
  * - Quote writes #chat-input and dispatches `input`, the same path as typing,
  *   so the composer's own grow / Send-button logic runs; nothing is sent.
  *   With the composer locked (passphrase mode) Quote is not offered.
+ * - Media hook (set by chat_media_render.js on photo grids, videos, voice notes):
+ *   mineruCopySource '' hides Copy, mineruQuoteSource is what Quote and the swipe
+ *   quote, mineruSelectable === false hides Select text.
  */
 (function () {
   'use strict';
@@ -60,6 +63,12 @@
     const selection = window.getSelection ? window.getSelection() : null;
     if (!selection || selection.isCollapsed || !bubble.contains(selection.anchorNode)) return '';
     return selection.toString();
+  }
+
+  // What Quote and the reply swipe quote: a media bubble names itself, text bubbles quote their text.
+  function quoteSource(bubble) {
+    if (typeof bubble.mineruQuoteSource === 'string') return bubble.mineruQuoteSource;
+    return bubble.innerText;
   }
 
   function buildQuote(text) {
@@ -183,7 +192,9 @@
       closeMenu();
       const code = pressTarget.closest('pre');
       const link = pressTarget.closest('a[href]');
-      const items = [menuItem('Copy', function () { copyAndConfirm(messageSource(bubble)); })];
+      const items = [];
+      const source = messageSource(bubble);
+      if (source.trim()) items.push(menuItem('Copy', function () { copyAndConfirm(source); }));
       if (code && bubble.contains(code)) {
         items.push(menuItem('Copy code', function () { copyAndConfirm(code.innerText); }));
       }
@@ -191,9 +202,10 @@
         items.push(menuItem('Copy link', function () { copyAndConfirm(link.href); }));
       }
       if (composerAcceptsQuote()) {
-        items.push(menuItem('Quote', function () { quoteIntoComposer(bubble.innerText); }));
+        items.push(menuItem('Quote', function () { quoteIntoComposer(quoteSource(bubble)); }));
       }
-      items.push(menuItem('Select text', function () { startSelecting(bubble); }));
+      if (bubble.mineruSelectable !== false) items.push(menuItem('Select text', function () { startSelecting(bubble); }));
+      if (!items.length) return;
 
       backdrop = document.createElement('div');
       backdrop.className = 'chat-action-backdrop';
@@ -327,7 +339,7 @@
       event.preventDefault();
       const replied = current.dx <= -SWIPE_REPLY_MIN_PX;
       endSwipe(current);
-      if (replied) quoteIntoComposer(current.bubble.innerText);
+      if (replied) quoteIntoComposer(quoteSource(current.bubble));
     }, { passive: false });
 
     scroller.addEventListener('touchcancel', cancelPress, { passive: true });
