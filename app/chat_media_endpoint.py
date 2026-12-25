@@ -9,8 +9,9 @@
   whole in memory, with the SIDECAR's mime (never re-derived), `inline`,
   `no-store`, nosniff, and `Content-Security-Policy: default-src 'none'; sandbox` on
   top of the base headers (the media CSP replaces the shell CSP on this response).
-- One `Range: bytes=a-b | a- | -n` gives 206 + Content-Range; several ranges, a
-  malformed unit or an unsatisfiable range is 416 with `Content-Range: bytes */size`.
+- One `Range: bytes=a-b | a- | -n` gives 206 + Content-Range; several ranges (in one
+  header or repeated headers), a malformed unit or an unsatisfiable range is 416 with
+  `Content-Range: bytes */size`.
 
 Python 3.9, stdlib only.
 """
@@ -85,7 +86,11 @@ def handle_chat_media(match, _query, headers=None, **_kwargs):
         fd, size = chat_media_store.open_content(CHAT_DIR, sidecar)
     except (OSError, PermissionError):
         return not_found()
-    outcome, byte_range = parse_single_range(headers.get("Range") if headers is not None else None, size)
+    range_values = headers.get_all("Range") if headers is not None else None
+    if range_values and len(range_values) > 1:
+        outcome, byte_range = "unsatisfiable", None   # repeated Range headers: as a multi-range request
+    else:
+        outcome, byte_range = parse_single_range(range_values[0] if range_values else None, size)
     if outcome == "unsatisfiable":
         os.close(fd)
         status, response_headers, body = error_response(416, "range not satisfiable")

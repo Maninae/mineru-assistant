@@ -142,6 +142,10 @@ DRAIN_MAX_BYTES = 8 * 1024 * 1024
 DRAIN_MAX_SECONDS = 2.0
 
 
+class StreamWriteFailed(OSError):
+    """Writing a streamed body to its destination fd failed (the server's fault, not the client's)."""
+
+
 class StreamedRequestBody:
     """A request body the handler reads itself, straight to disk, never whole in memory.
 
@@ -163,7 +167,11 @@ class StreamedRequestBody:
 
     def read_into(self, fd: int, per_read_timeout: Optional[float] = None,
                   overall_seconds: Optional[float] = None) -> bool:
-        """Copy the whole body into `fd`; False when the client stalled, vanished or ran past the deadline."""
+        """Copy the whole body into `fd`; False when the client stalled, vanished or ran past the deadline.
+
+        A failed WRITE to `fd` (disk full, I/O error) is not the client's doing: it raises
+        `StreamWriteFailed` (an OSError) so the handler can answer 500.
+        """
         per_read_timeout = STREAM_PER_READ_TIMEOUT_SECONDS if per_read_timeout is None else per_read_timeout
         overall_seconds = STREAM_OVERALL_DEADLINE_SECONDS if overall_seconds is None else overall_seconds
         tracker, connection_record = self.handler.tracked_connection()
@@ -173,20 +181,27 @@ class StreamedRequestBody:
         previous_timeout = connection.gettimeout()
         deadline = self.clock() + overall_seconds
         try:
-            connection.settimeout(per_read_timeout)
+            try:
+                connection.settimeout(per_read_timeout)
+            except OSError:
+                return False   # the socket is already gone
             while self.received < self.length:
                 if self.clock() > deadline:
                     return False
-                chunk = self.handler.rfile.read1(min(STREAM_CHUNK_BYTES, self.length - self.received))
+                try:
+                    chunk = self.handler.rfile.read1(min(STREAM_CHUNK_BYTES, self.length - self.received))
+                except OSError:
+                    return False
                 if not chunk:
                     return False
-                view = memoryview(chunk)
-                while view:
-                    view = view[os.write(fd, view):]
                 self.received += len(chunk)
+                view = memoryview(chunk)
+                try:
+                    while view:
+                        view = view[os.write(fd, view):]
+                except OSError as write_error:
+                    raise StreamWriteFailed(write_error.errno, "body write failed")
             return True
-        except OSError:
-            return False
         finally:
             if tracker is not None:
                 tracker.set_deadline(connection_record, None)

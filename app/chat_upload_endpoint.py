@@ -10,7 +10,8 @@ Refusals before a single body byte is read, in this order:
   423 session not `unlocked` (same fail-closed rule as send),
   503 + Retry-After 2 when 2 uploads are already in flight,
   429 + Retry-After over 60 uploads in 10 minutes, 507 under 5 GiB free.
-Then: client gone mid-body -> no response (temp removed); content rejected ->
+Then: client gone mid-body -> no response (temp removed); a failed disk write -> 500
+(temp removed; the dispatcher closes the connection); content rejected ->
 400 {"error":"unsupported","reason":...}; 200 with the sidecar's public fields.
 
 Logs carry kind, a size bucket, the outcome and at most a 6-char id prefix: never names, bytes or captions.

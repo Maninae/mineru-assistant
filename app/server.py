@@ -438,14 +438,23 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
             guard_response = error_response(411, "content-length required")
         length = request_body_reader.parse_content_length(self.headers) or 0
         streamed_body = request_body_reader.StreamedRequestBody(self, length)
+        crashed = False
         if guard_response is not None:
             result = guard_response
         else:
-            result = handler(match, query, body=streamed_body, host=host_header)
+            try:
+                result = handler(match, query, body=streamed_body, host=host_header)
+            except Exception as unexpected_error:
+                logger.error("handler crashed on POST %s (%s)", loggable(handler.__name__),
+                             describe_crash(unexpected_error))
+                crashed = True
+                result = error_response(500, "internal error")
             if result is None:
                 self.close_connection = True
                 return
-        if not streamed_body.fully_read:
+        # A refusal before the body was read, or a crash, must never leave body bytes to be parsed
+        # as the next request: close (after a bounded drain, so the client can read the answer).
+        if crashed or not streamed_body.fully_read:
             self.close_connection = True
         self.write_response(*result)
         if not streamed_body.fully_read:
@@ -587,6 +596,19 @@ def parse_cli_port(argv: List[str]) -> int:
     return port
 
 
+def start_gate_only_services(gate_enabled: bool) -> bool:
+    """Web chat's background work, only with the gate on (contract #19): idempotency seed, push, media retention.
+
+    Returns whether anything was started.
+    """
+    if not gate_enabled:
+        return False
+    chat_endpoints.seed_idempotency_ledger()
+    chat_push_notifier.start_chat_push_notifier(CHAT_DIR, chat_presence.PRESENCE, CHAT_PUSH_TITLE)
+    chat_media_retention.start_media_retention(CHAT_DIR)
+    return True
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """Bind and serve forever."""
     argv = argv if argv is not None else sys.argv[1:]
@@ -604,12 +626,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # you can trust it for the rest of this process's lifetime.
     gate_enabled = unlock_gate.probe_gate_at_startup()
 
-    # Web chat needs the gate (contract #19): only then seed the send-idempotency
-    # ledger and start the away-push thread.
-    if gate_enabled:
-        chat_endpoints.seed_idempotency_ledger()
-        chat_push_notifier.start_chat_push_notifier(CHAT_DIR, chat_presence.PRESENCE, CHAT_PUSH_TITLE)
-        chat_media_retention.start_media_retention(CHAT_DIR)
+    start_gate_only_services(gate_enabled)
 
     # Tailnet exposure is a security boundary: the served ts.net name must be in
     # the Host allowlist. Unset means loopback-only — legitimate for local dev,

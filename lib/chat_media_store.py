@@ -13,7 +13,7 @@ Kinds (decided from bytes, never from a header or a name):
   - photo: JPEG kept; PNG/GIF/WebP/HEIC converted to JPEG by sips; final JPEG <= 20 MiB.
   - voice: ISO-BMFF with an audio track and no video track (brand fallback when the
     box tree cannot be walked); 0 < duration <= 185 s (box durations first, client hint last).
-  - video: ISO-BMFF; brand `qt  ` -> .mov, else .mp4.
+  - video: ISO-BMFF (not a HEIF major brand); brand `qt  ` -> .mov, else .mp4.
   - document: by the sanitized name's extension, with a content check.
 Rejections carry a short machine reason; nothing here logs names, captions or bytes.
 
@@ -37,7 +37,7 @@ from lib.chat_media_sidecar import (  # noqa: F401  (re-exported public API)
     new_sidecar_record, open_owned_regular_file, read_sidecar, temp_dir_of, write_sidecar,
 )
 from lib.chat_media_sniff import (
-    DOCUMENT_MIME_BY_EXT, QUICKTIME_BRAND, VOICE_FALLBACK_BRANDS, DocumentRejected, check_document,
+    DOCUMENT_MIME_BY_EXT, HEIF_BRANDS, QUICKTIME_BRAND, VOICE_FALLBACK_BRANDS, DocumentRejected, check_document,
     detect_image_format, image_dimensions, is_heif_brand_set, sanitize_document_name,
 )
 from lib.chat_media_sweep import sweep_media  # noqa: F401  (re-exported)
@@ -151,7 +151,7 @@ def sniff_voice(path: Path, size: int, duration_hint: Optional[float]) -> SniffR
 
 def sniff_video(path: Path, size: int) -> SniffResult:
     brands = ftyp_brands(path, size)
-    if brands is None:
+    if brands is None or brands[0] in HEIF_BRANDS:   # a HEIC/HEIF still is ISO-BMFF too, never a video
         raise MediaRejected("not_a_video")
     if brands[0] == QUICKTIME_BRAND:
         mime, ext = "video/quicktime", ".mov"
