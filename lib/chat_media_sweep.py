@@ -4,17 +4,22 @@ Rules, each counted in the returned dict:
   - `tmp`: entries in `.tmp/` older than 1 h (an upload in flight is younger than its 600 s deadline).
   - `pending`: uploads never sent, older than 2 h.
   - `expired`: sent uploads and outbound items older than 30 days.
-  - `over_budget`: first, while pending uploads exceed PENDING_BUDGET_BYTES (1 GiB), the
-    oldest pending ones; then, while the store's content (pending included) exceeds
-    2 GiB, pending uploads first and then sent/outbound items, oldest first.
+  - `over_budget`: two separate budgets. While pending uploads exceed PENDING_BUDGET_BYTES
+    (1 GiB), the oldest pending ones past their grace; while sent and outbound content
+    exceeds STORE_BUDGET_BYTES (2 GiB), the oldest evictable sent/outbound items. Pending
+    bytes never count against the sent budget, so an unsent upload cannot push delivered
+    history out (audit r2 n8).
   - `orphans`: content files with no valid sidecar, and invalid sidecars, older than 1 h.
+  - `protection_lapsed`: sent items that were protected only by a waiting spool file and
+    whose sidecar was last written over PROTECTED_MAX_SECONDS (24 h) ago; they become
+    evictable again (audit r2 n10). The retention thread logs this count as a warning.
 Never evicted for budget (audit r1 S3): a sent item whose `client_msg_id` still has a
 spool file in `<chat_dir>/inbound/` (the daemon has not fetched it; an unreadable
-`inbound/` protects every sent item), any sent/outbound item whose sidecar was written
-less than YOUNG_ITEM_SECONDS ago, and a pending upload younger than PENDING_GRACE_SECONDS.
-So the store can sit above budget for a while; it never loses a message the daemon has
-not read. The upload route also refuses new bytes past the pending budget
-(`pending_upload_bytes`).
+`inbound/` protects every sent item), for at most 24 h; any sent/outbound item whose
+sidecar was written less than YOUNG_ITEM_SECONDS ago; a pending upload younger than
+PENDING_GRACE_SECONDS. So the store can sit above budget for a while, bounded: the upload
+route refuses new bytes past the pending budget and past STORE_HARD_CEILING_BYTES
+(`lib/chat_media_admission.py`).
 Removing an item is content first, then sidecar (a sidecar means "content complete"); a
 pending item is re-read under SIDECAR_LOCK first, so a send marking it `sent` wins.
 
@@ -46,7 +51,11 @@ PENDING_BUDGET_BYTES = 1024 * 1024 * 1024
 # A sent item this fresh may still be on its way into a spool file; the daemon fetches well inside this.
 YOUNG_ITEM_SECONDS = 1 * HOUR
 # A pending upload this fresh is probably about to be sent (the owner is still typing the caption).
-PENDING_GRACE_SECONDS = 15 * 60.0
+PENDING_GRACE_SECONDS = 10 * 60.0
+# A waiting spool file protects its media this long at most (the daemon fetches within seconds when it runs).
+PROTECTED_MAX_SECONDS = 24 * HOUR
+# Upload-time ceiling on everything in the store, protected items included (n10).
+STORE_HARD_CEILING_BYTES = 8 * 1024 * 1024 * 1024
 STORE_NAME_PATTERN = re.compile(r"([0-9a-f]{24})(\.meta\.json|\.[a-z0-9]{2,5})")
 INBOUND_DIRNAME = "inbound"
 # `<epoch_ms>-<client_msg_id>.json`, the web app's spool name (app/chat_spool.py).
@@ -155,7 +164,7 @@ class BudgetCandidates:
         self.pending: List[Tuple[float, int, Dict]] = []
         self.sent: List[Tuple[float, int, Dict]] = []
         self.pending_bytes = 0
-        self.total_bytes = 0
+        self.sent_bytes = 0
 
 
 def evict_over_budget(chat_dir: Path, candidates: BudgetCandidates) -> int:
@@ -166,25 +175,19 @@ def evict_over_budget(chat_dir: Path, candidates: BudgetCandidates) -> int:
         _, size, sidecar = pending.pop(0)
         if remove_if_still_pending(chat_dir, sidecar["media_id"]):
             candidates.pending_bytes -= size
-            candidates.total_bytes -= size
-            evicted += 1
-    while candidates.total_bytes > STORE_BUDGET_BYTES and pending:
-        _, size, sidecar = pending.pop(0)
-        if remove_if_still_pending(chat_dir, sidecar["media_id"]):
-            candidates.total_bytes -= size
             evicted += 1
     for _, size, sidecar in sorted(candidates.sent, key=lambda item: item[0]):
-        if candidates.total_bytes <= STORE_BUDGET_BYTES:
+        if candidates.sent_bytes <= STORE_BUDGET_BYTES:
             break
         remove_item(chat_dir, sidecar)
-        candidates.total_bytes -= size
+        candidates.sent_bytes -= size
         evicted += 1
     return evicted
 
 
 def sweep_media(chat_dir: Path, now: float) -> Dict[str, int]:
     """One retention pass (rules in the module docstring); a missing store is a no-op."""
-    counts = {"tmp": 0, "pending": 0, "expired": 0, "over_budget": 0, "orphans": 0}
+    counts = {"tmp": 0, "pending": 0, "expired": 0, "over_budget": 0, "orphans": 0, "protection_lapsed": 0}
     chat_dir = Path(chat_dir)
     media_dir = media_dir_of(chat_dir)
     try:
@@ -219,7 +222,6 @@ def sweep_media(chat_dir: Path, now: float) -> Dict[str, int]:
                     counts["pending"] += 1
                 continue
             candidates.pending_bytes += size
-            candidates.total_bytes += size
             if age > PENDING_GRACE_SECONDS:
                 candidates.pending.append((sidecar["created"], size, sidecar))
             continue
@@ -227,12 +229,17 @@ def sweep_media(chat_dir: Path, now: float) -> Dict[str, int]:
             remove_item(chat_dir, sidecar)
             counts["expired"] += 1
             continue
-        candidates.total_bytes += size
+        candidates.sent_bytes += size
         # Last write of the sidecar (mark_sent rewrites it), so a just-sent old upload counts as young.
         sidecar_stat = files.get(SIDECAR_SUFFIX)
         last_written = max(sidecar["created"], sidecar_stat.st_mtime if sidecar_stat is not None else now)
+        if now - last_written <= YOUNG_ITEM_SECONDS:
+            continue
         waiting_in_spool = spooled_ids is None or sidecar["client_msg_id"] in spooled_ids
-        if not waiting_in_spool and now - last_written > YOUNG_ITEM_SECONDS:
-            candidates.sent.append((sidecar["created"], size, sidecar))
+        if waiting_in_spool:
+            if now - last_written <= PROTECTED_MAX_SECONDS:
+                continue
+            counts["protection_lapsed"] += 1
+        candidates.sent.append((sidecar["created"], size, sidecar))
     counts["over_budget"] = evict_over_budget(chat_dir, candidates)
     return counts

@@ -11,7 +11,10 @@ then scan data (SOS) or EOI, all inside the first JPEG_SCAN_MAX_BYTES. Anything 
 - Extraneous bytes between segments are skipped to the next 0xFF (`bytes.find`), as
   libjpeg does ("Corrupt JPEG data: N extraneous bytes before marker"), so a sloppy
   but decodable file still passes; what must be there is SOF and then SOS or EOI.
-- At most MAX_SEGMENTS segments before the scan (real files carry a few dozen).
+- At most MAX_SEGMENTS markers before the scan, counting every marker the loop meets
+  (standalone RST/TEM markers and junk-skipped ones included; real files carry a few
+  dozen), so no byte pattern makes the walk cost more than 1024 steps (audit r2 n2:
+  2M x `FF D0` used to take 0.59 s).
 
 Python 3.9, stdlib only.
 """
@@ -41,6 +44,9 @@ def walk_jpeg_segments(data: bytes) -> Optional[Tuple[int, int]]:
         return None
     position, segments, dimensions = 2, 0, None
     while position < len(data):
+        segments += 1
+        if segments > MAX_SEGMENTS:
+            return None
         if data[position] != 0xFF:
             position = data.find(b"\xff", position)
             if position < 0:
@@ -68,9 +74,6 @@ def walk_jpeg_segments(data: bytes) -> Optional[Tuple[int, int]]:
                 return None
             dimensions = (width, height)
         position += length
-        segments += 1
-        if segments > MAX_SEGMENTS:
-            return None
     return None
 
 

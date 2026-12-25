@@ -45,7 +45,8 @@ from lib.chat_media_sniff import (  # noqa: F401  (sanitize_document_name re-exp
     DOCUMENT_MIME_BY_EXT, HEIF_BRANDS, QUICKTIME_BRAND, DocumentRejected, check_document, detect_image_format,
     sanitize_document_name,
 )
-from lib.chat_media_sweep import PENDING_BUDGET_BYTES, pending_upload_bytes, sweep_media  # noqa: F401  (re-exported)
+from lib.chat_media_sweep import PENDING_BUDGET_BYTES, STORE_HARD_CEILING_BYTES, pending_upload_bytes, sweep_media  # noqa: F401  (re-exported)
+from lib.chat_media_admission import admit_upload  # noqa: F401,E402  (re-exported)
 from lib.chat_media_types import MediaRejected, SniffResult  # noqa: F401  (re-exported)
 from lib.chat_media_voice import VOICE_MAX_DURATION_SECONDS, sniff_voice  # noqa: F401  (re-exported)
 

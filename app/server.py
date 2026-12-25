@@ -188,19 +188,24 @@ REDACTED_QUERY_PATH_PREFIXES = ("/api/chat/upload",)
 def redact_request_line(request_line: str) -> str:
     """The request line with the query of a REDACTED_QUERY_PATH_PREFIXES path cut to `?...`.
 
-    Decided on `split_request_target(...).path`, the value the router matches, so an
-    absolute-form target (`POST http://host/api/chat/upload?name=...`) is redacted too
-    (logged as its path), and so is a percent-encoded spelling of the path (it 404s, but its
-    query still carries a name). A target urlsplit refuses loses its whole query.
+    - Split exactly as the stdlib parser splits it (`str.split()`: any whitespace, so a
+      double space, a tab or 0x1c cannot hide the target, audit r2 n4); every word with a
+      query is checked, and the words are re-joined with single spaces.
+    - Decided on `split_request_target(word).path`, the value the router matches, so an
+      absolute-form target (`POST http://host/api/chat/upload?name=...`) and a
+      percent-encoded spelling of the path are redacted too. A word urlsplit refuses loses
+      its whole query.
     """
-    parts = request_line.split(" ")
-    if len(parts) >= 2 and "?" in parts[1]:
-        split = split_request_target(parts[1])
+    words = request_line.split()
+    for index, word in enumerate(words):
+        if "?" not in word:
+            continue
+        split = split_request_target(word)
         if split is None:
-            parts[1] = parts[1].partition("?")[0] + "?..."
+            words[index] = word.partition("?")[0] + "?..."
         elif urllib.parse.unquote(split.path).startswith(REDACTED_QUERY_PATH_PREFIXES):
-            parts[1] = split.path + "?..."
-    return " ".join(parts)
+            words[index] = split.path + "?..."
+    return " ".join(words)
 
 
 def header_value_is_safe(value: object) -> bool:

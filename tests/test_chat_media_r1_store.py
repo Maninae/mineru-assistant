@@ -275,13 +275,16 @@ def test_r1_s3_unreadable_inbound_protects_every_sent_item(chat_dir):
     assert alive(chat_dir, item)
 
 
-def test_r1_s3_abandoned_pending_uploads_are_evicted_before_history(chat_dir):
+def test_r1_s3_abandoned_pending_uploads_never_cost_history(chat_dir):
+    """Restated for audit r2 n8: pending bytes count only against the pending ceiling, never the history budget."""
+    size = len(make_jpeg_header())
     history = sent_item(chat_dir, "message_0001", 5, 5)
     abandoned = [pending_item(chat_dir, 30) for _ in range(3)]
     fresh = pending_item(chat_dir, 1)
-    counts = sweep_with_budget(chat_dir, 3)   # 5 items held, 3 allowed
+    with mock.patch.object(chat_media_sweep, "PENDING_BUDGET_BYTES", 2 * size):
+        counts = sweep_with_budget(chat_dir, 1)   # history exactly at its budget, 4 pending with room for 2
     assert alive(chat_dir, history) and alive(chat_dir, fresh)
-    assert sum(alive(chat_dir, record) for record in abandoned) == 1
+    assert sum(alive(chat_dir, record) for record in abandoned) == 1   # oldest first, the fresh one in grace
     assert counts["over_budget"] == 2
 
 

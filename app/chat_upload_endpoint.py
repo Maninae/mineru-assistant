@@ -10,7 +10,10 @@ Refusals before a single body byte is read, in this order:
   423 session not `unlocked` (same fail-closed rule as send),
   503 + Retry-After 2 when 2 uploads are already in flight,
   429 + Retry-After over 60 uploads in 10 minutes, 507 under 5 GiB free,
-  507 when never-sent uploads already hold PENDING_BUDGET_BYTES (1 GiB) with this one.
+  507 `{"error":"too many unsent uploads"}` when never-sent uploads would hold more than
+  PENDING_BUDGET_BYTES (1 GiB) with this one, after the oldest ones past a 10-minute grace
+  were reclaimed; 507 `{"error":"media store full"}` past STORE_HARD_CEILING_BYTES (8 GiB)
+  for the whole store (`lib/chat_media_admission.py`).
 Then: client gone mid-body -> no response (temp removed); a failed disk write -> 500
 (temp removed; the dispatcher closes the connection); content rejected ->
 400 {"error":"unsupported","reason":...}; 200 with the sidecar's public fields.
@@ -94,12 +97,22 @@ def parse_upload_query(query: Dict):
     return kind, name, duration_hint
 
 
-def pending_budget_is_full(incoming_bytes: int) -> bool:
-    try:
-        held = chat_media_store.pending_upload_bytes(CHAT_DIR, time.time())
-    except OSError:
-        return True
-    return held + incoming_bytes > chat_media_store.PENDING_BUDGET_BYTES
+ROOM_REFUSALS = {
+    "pending_full": ("unsent uploads at their byte ceiling", "too many unsent uploads"),
+    "store_full": ("media store at its hard ceiling", "media store full"),
+}
+
+
+def room_refusal(incoming_bytes: int) -> Optional[Response]:
+    """A 507 when the store has no room for `incoming_bytes` (reclaiming stale pending uploads first), else None."""
+    verdict = chat_media_store.admit_upload(CHAT_DIR, incoming_bytes, time.time(),
+                                            chat_media_store.PENDING_BUDGET_BYTES,
+                                            chat_media_store.STORE_HARD_CEILING_BYTES)
+    if verdict is None:
+        return None
+    log_text, error = ROOM_REFUSALS[verdict]
+    logger.warning("chat upload refused: %s", log_text)
+    return chat_error(507, error)
 
 
 def free_space_is_low() -> bool:
@@ -138,9 +151,9 @@ def handle_chat_upload(_match, query: Dict, body=None, **_kwargs) -> Optional[Re
         if free_space_is_low():
             logger.warning("chat upload refused: low disk space")
             return chat_error(507, "insufficient storage")
-        if pending_budget_is_full(body.length):
-            logger.warning("chat upload refused: unsent uploads at their byte ceiling")
-            return chat_error(507, "insufficient storage")
+        refusal = room_refusal(body.length)
+        if refusal is not None:
+            return refusal
         return receive_and_finalize(body, kind, name, duration_hint)
     finally:
         UPLOAD_SLOTS.release()

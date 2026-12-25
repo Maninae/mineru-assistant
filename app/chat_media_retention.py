@@ -37,6 +37,9 @@ class MediaRetentionThread:
         except Exception as sweep_error:
             logger.warning("chat media sweep failed (%s)", type(sweep_error).__name__)
             return None
+        if counts.get("protection_lapsed"):
+            # The daemon left spool files unread for over a day; their media is no longer kept past the budget.
+            logger.warning("chat media sweep: %d sent items waited over 24 h for the daemon", counts["protection_lapsed"])
         if any(counts.values()):
             logger.info("chat media sweep: %s", " ".join("%s=%d" % item for item in sorted(counts.items())))
         return counts

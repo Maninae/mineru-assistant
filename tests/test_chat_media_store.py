@@ -472,7 +472,7 @@ def test_sweep_rules(chat_dir, tmp_path):
     age(foreign_name, 9 * 86400)
 
     counts = chat_media_store.sweep_media(chat_dir, time.time())
-    assert counts == {"tmp": 1, "pending": 1, "expired": 1, "over_budget": 0, "orphans": 2}
+    assert counts == {"tmp": 1, "pending": 1, "expired": 1, "over_budget": 0, "orphans": 2, "protection_lapsed": 0}
     assert chat_media_store.read_sidecar(chat_dir, fresh_pending["media_id"]) is not None
     assert chat_media_store.read_sidecar(chat_dir, sent_recent["media_id"]) is not None
     for gone in (old_pending, sent_old):
