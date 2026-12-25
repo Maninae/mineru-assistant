@@ -42,6 +42,18 @@ class ChatMobileLayoutTests(unittest.TestCase):
         outer_js = (STATIC_DIR / "js" / "chat_outer_pane.js").read_text()
         self.assertTrue(re.search(r"isStandaloneApp\(\) && touch\.clientX <= EDGE_ZONE_PX", outer_js))
 
+    def test_list_drag_or_tap_dismisses_keyboard(self):
+        viewport_js = (STATIC_DIR / "js" / "chat_viewport.js").read_text()
+        self.assertIn("attachKeyboardDismiss(scroller,", viewport_js)
+        dismiss_body = viewport_js.split("function attachKeyboardDismiss", 1)[1].split("\n  }\n", 1)[0]
+        # Downward finger drag only (towards older messages).
+        self.assertIn("dy >= DISMISS_DRAG_MIN_PX", dismiss_body)
+        # Passive listeners only: native scrolling, links and buttons keep working.
+        self.assertNotIn(".preventDefault(", dismiss_body)
+        self.assertEqual(dismiss_body.count("{ passive: true }"), dismiss_body.count("addEventListener("))
+        # Taps on controls keep their meaning; the tap that stops a flick never dismisses.
+        self.assertIn("'button, a, summary", viewport_js)
+        self.assertIn("SCROLL_STOP_WINDOW_MS", dismiss_body)
 
 if __name__ == "__main__":
     unittest.main()
