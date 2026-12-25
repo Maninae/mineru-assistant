@@ -188,8 +188,10 @@ REDACTED_QUERY_PATH_PREFIXES = ("/api/chat/upload",)
 def redact_request_line(request_line: str) -> str:
     """The request line with the query of a REDACTED_QUERY_PATH_PREFIXES path cut to `?...`.
 
+    The fallback for lines the dispatcher never routed; a routed request is logged from
+    the path the router matched (`access_line_for_routed_request`).
     - Split exactly as the stdlib parser splits it (`str.split()`: any whitespace, so a
-      double space, a tab or 0x1c cannot hide the target, audit r2 n4); every word with a
+      double space, a tab or 0x1c cannot hide the target); every word with a
       query is checked, and the words are re-joined with single spaces.
     - Decided on `split_request_target(word).path`, the value the router matches, so an
       absolute-form target (`POST http://host/api/chat/upload?name=...`) and a
@@ -206,6 +208,19 @@ def redact_request_line(request_line: str) -> str:
         elif urllib.parse.unquote(split.path).startswith(REDACTED_QUERY_PATH_PREFIXES):
             words[index] = split.path + "?..."
     return " ".join(words)
+
+
+def access_line_for_routed_request(command: str, routed: urllib.parse.SplitResult, version: str) -> str:
+    """`METHOD path[?query] VERSION` rebuilt from what the router matched, query cut on a redacted path.
+
+    The stdlib rewrites `//api/...` to `/api/...` before routing while the raw request line
+    keeps the `//`, so re-parsing the raw line can miss a path the router served.
+    """
+    target = routed.path
+    if routed.query:
+        redacted = urllib.parse.unquote(routed.path).startswith(REDACTED_QUERY_PATH_PREFIXES)
+        target += "?..." if redacted else "?" + routed.query
+    return "%s %s %s" % (command, target, version)
 
 
 def header_value_is_safe(value: object) -> bool:
@@ -249,8 +264,12 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
         """The access line, with the request line cut to ~200 characters (a 64 KB line must not reach the log)."""
         if isinstance(code, http.HTTPStatus):
             code = code.value
-        self.log_message('"%s" %s %s', loggable(redact_request_line(getattr(self, "requestline", ""))),
-                         str(code), str(size))
+        routed = getattr(self, "routed_target", None)
+        if routed is not None and self.command:
+            line = access_line_for_routed_request(self.command, routed, self.request_version)
+        else:
+            line = redact_request_line(getattr(self, "requestline", ""))
+        self.log_message('"%s" %s %s', loggable(line), str(code), str(size))
 
     def parse_request(self) -> bool:
         """The stdlib parser, minus HTTP/0.9: a two-word request line is a 400 (0.9 replies carry no headers).
@@ -258,6 +277,7 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
         Checked on the raw line BEFORE the stdlib parses it: Python 3.9 would otherwise go
         on to wait for headers a 0.9 client never sends.
         """
+        self.routed_target = None   # one handler serves every request on a keep-alive connection
         request_line = str(self.raw_requestline, "iso-8859-1").rstrip("\r\n")
         if len(request_line.split()) == 2:
             self.requestline = request_line
@@ -353,6 +373,7 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             self.write_response(*error_response(400, "bad request target"))
             return
+        self.routed_target = split   # the access line is built from this, not from the raw line
 
         # Passphrase gate. Runs BEFORE route matching so no data handler can
         # be reached before the cookie is validated. If the gate is disabled
