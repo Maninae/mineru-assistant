@@ -43,8 +43,19 @@ def hdlr(handler_type: bytes) -> bytes:
     return full_box(b"hdlr", b"\x00" * 4 + handler_type + b"\x00" * 12 + b"h\x00")
 
 
-def trak(track_id: int, handler_type: bytes, timescale: int = 48000, width: int = 0, height: int = 0) -> bytes:
-    mdia = box(b"mdia", mdhd(timescale) + hdlr(handler_type) + box(b"minf", b""))
+def audio_stbl(sample_rate: int, sample_count: int, sample_delta: int = 1024, codec: bytes = b"mp4a") -> bytes:
+    """An `stbl` with one sound sample entry (no esds: the entry's rate is used), one stts entry and an stsz."""
+    entry_fields = b"\x00" * 6 + struct.pack(">H", 1) + b"\x00" * 8 + struct.pack(">HHHH", 1, 16, 0, 0)
+    entry = box(codec, entry_fields + struct.pack(">I", sample_rate << 16))
+    stsd = full_box(b"stsd", struct.pack(">I", 1) + entry)
+    stts = full_box(b"stts", struct.pack(">III", 1, sample_count, sample_delta) if sample_count else struct.pack(">I", 0))
+    stsz = full_box(b"stsz", struct.pack(">II", 100, sample_count))
+    return box(b"stbl", stsd + stts + stsz)
+
+
+def trak(track_id: int, handler_type: bytes, timescale: int = 48000, width: int = 0, height: int = 0,
+         stbl: bytes = b"") -> bytes:
+    mdia = box(b"mdia", mdhd(timescale) + hdlr(handler_type) + box(b"minf", stbl))
     return box(b"trak", tkhd(track_id, width, height) + mdia)
 
 
@@ -61,14 +72,15 @@ def fragment(track_id: int, sample_durations: List[int]) -> bytes:
 
 def make_m4a(seconds: float = 3.0, fragmented: bool = False, with_video: bool = False,
              major: bytes = b"M4A ", timescale: int = 48000) -> bytes:
-    """A minimal M4A: mvhd duration, or (fragmented) mvhd 0 + trex + moof/trun samples."""
-    tracks = trak(1, b"soun", timescale)
+    """A minimal AAC M4A of round(seconds) worth of 1024-frame samples: mvhd + stts/stsz, or
+    (fragmented) mvhd 0, empty tables, trex + moof/trun samples. Not decodable (no real audio)."""
+    samples = int(round(seconds * timescale / 1024))
+    tracks = trak(1, b"soun", timescale, stbl=audio_stbl(timescale, 0 if fragmented else samples))
     if with_video:
         tracks += trak(2, b"vide", 600, 640, 480)
     if not fragmented:
         return ftyp(major) + box(b"moov", mvhd(1000, int(seconds * 1000)) + tracks) + box(b"mdat", b"\x00" * 64)
     moov = box(b"moov", mvhd(1000, 0) + tracks + box(b"mvex", trex(1, 1024)))
-    samples = int(seconds * timescale / 1024)
     return ftyp(b"iso5", [b"iso6", b"mp41"]) + moov + fragment(1, [1024] * samples)
 
 

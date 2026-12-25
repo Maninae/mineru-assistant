@@ -1,7 +1,10 @@
 /*
  * Voice notes from the composer: the mic button, the recording bar, the mic-permission sheet.
  *
- * - Offered only where MediaRecorder records 'audio/mp4' (iOS Safari 14.5+, Chromium 126+);
+ * - Offered only where MediaRecorder records MP4 audio (iOS Safari 14.5+, Chromium 126+). AAC
+ *   ('audio/mp4;codecs=mp4a.40.2') is asked for first: bare 'audio/mp4' makes Chromium write
+ *   Opus, which the server still measures correctly but which fewer players handle. Bare
+ *   'audio/mp4' is the fallback only where the AAC form is unsupported (recordingMime()).
  *   the mic shows only while the composer is empty, unlocked and has no chips (deps.canOffer()).
  * - Tap the mic: getUserMedia({audio: true}) from that tap (a home-screen app may ask
  *   again after every cold launch), then record. Tap again: stop and hand the clip to
@@ -20,17 +23,26 @@
 (function () {
   'use strict';
 
-  const RECORDING_MIME = 'audio/mp4';
+  const RECORDING_MIME_PREFERENCE = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4'];
+  const RECORDING_BLOB_TYPE = 'audio/mp4';
   const MAX_RECORDING_SECONDS = 180;
   const MIN_RECORDING_SECONDS = 0.6;
   const TIMER_TICK_MS = 250;
   const SLIDE_CANCEL_PX = 90;
   const PERMISSION_ERRORS = ['NotAllowedError', 'SecurityError', 'PermissionDeniedError'];
 
+  // The first MP4 audio type this browser's MediaRecorder accepts, or null.
+  function recordingMime() {
+    if (typeof window.MediaRecorder !== 'function' || typeof MediaRecorder.isTypeSupported !== 'function') return null;
+    for (const mime of RECORDING_MIME_PREFERENCE) {
+      if (MediaRecorder.isTypeSupported(mime)) return mime;
+    }
+    return null;
+  }
+
   function isSupported() {
-    return typeof window.MediaRecorder === 'function' && !!navigator.mediaDevices
-      && typeof navigator.mediaDevices.getUserMedia === 'function'
-      && typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(RECORDING_MIME);
+    return !!navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function'
+      && recordingMime() !== null;
   }
 
   function attach(deps) {
@@ -78,7 +90,7 @@
       const activeRecorder = recorder;
       activeRecorder.onstop = function () {
         stopTracks();
-        const blob = new Blob(chunks, { type: RECORDING_MIME });
+        const blob = new Blob(chunks, { type: RECORDING_BLOB_TYPE });
         chunks = [];
         recorder = null;
         startedAt = 0;
@@ -111,7 +123,7 @@
       if (phase !== 'starting') { stopTracks(); return; }   // cancelled (view left) while asking
       refusals = 0;
       try {
-        recorder = new MediaRecorder(stream, { mimeType: RECORDING_MIME });
+        recorder = new MediaRecorder(stream, { mimeType: recordingMime() });
         chunks = [];
         recorder.ondataavailable = function (event) { if (event.data && event.data.size) chunks.push(event.data); };
         recorder.start();
@@ -243,5 +255,5 @@
     };
   }
 
-  window.MineruChatVoice = { attach, isSupported, MAX_RECORDING_SECONDS };
+  window.MineruChatVoice = { attach, isSupported, recordingMime, MAX_RECORDING_SECONDS };
 })();

@@ -169,8 +169,8 @@ def test_r1_n1_voice_cap_is_180_seconds(chat_dir):
     assert 169.0 < kept["duration_s"] < 181.0
 
 
-def test_r1_n1_a_synthetic_m4a_afinfo_cannot_read_has_no_duration(chat_dir):
-    assert rejection_reason(chat_dir, make_m4a(3.0), "voice", 3.0) == "no_duration"
+def test_r1_n1_a_sound_track_without_samples_has_no_duration(chat_dir):
+    assert rejection_reason(chat_dir, make_m4a(0.0), "voice", 3.0) == "no_duration"
 
 
 # --- n3: document names ------------------------------------------------------------------

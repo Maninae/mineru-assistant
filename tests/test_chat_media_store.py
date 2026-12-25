@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _app_test_setup  # noqa: E402,F401
 
 from lib import (  # noqa: E402
-    chat_event_log, chat_media_convert, chat_media_isobmff, chat_media_store, chat_media_sweep, chat_media_voice,
+    chat_event_log, chat_media_convert, chat_media_isobmff, chat_media_store, chat_media_sweep,
 )
 from lib.chat_media_sniff import sanitize_document_name  # noqa: E402
 from test_chat_media_helpers import (  # noqa: E402
@@ -180,49 +180,42 @@ def test_real_sips_heic_to_jpeg(chat_dir, tmp_path):
 
 # --- voice / ISO-BMFF -------------------------------------------------------------
 
-def afinfo_says(seconds):
-    """Stand in for afinfo on a synthetic (undecodable) M4A whose box tree is what the test is about."""
-    return mock.patch.object(chat_media_voice, "probe_audio_duration", return_value=seconds)
-
-
-def test_voice_duration_from_mvhd(chat_dir):
-    with afinfo_says(4.4):
-        sidecar = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_m4a(4.5)), "voice", None, 3.0)
-    assert (sidecar["mime"], sidecar["ext"], sidecar["duration_s"]) == ("audio/mp4", ".m4a", 4.5)
+def test_voice_duration_from_sample_tables(chat_dir):
+    sidecar = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_m4a(4.5)), "voice", None, 3.0)
+    assert (sidecar["mime"], sidecar["ext"]) == ("audio/mp4", ".m4a")
+    assert abs(sidecar["duration_s"] - 4.5) < 0.03
 
 
 def test_voice_duration_from_fragments(chat_dir):
-    with afinfo_says(1.0):
-        sidecar = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_m4a(6.0, fragmented=True)), "voice", None, None)
+    sidecar = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_m4a(6.0, fragmented=True)), "voice", None, None)
     assert abs(sidecar["duration_s"] - 6.0) < 0.05
 
 
-def test_voice_real_file_duration_from_afinfo(chat_dir):
+def test_voice_real_file_duration_from_its_samples(chat_dir):
     sidecar = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_real_m4a(3.0)), "voice", None, None)
-    assert abs(sidecar["duration_s"] - 3.0) < 0.2   # mvhd includes the AAC priming frames
+    assert abs(sidecar["duration_s"] - 3.0) < 0.2   # the tables include the AAC priming frames
 
 
 def test_voice_with_video_track_rejected(chat_dir):
-    with afinfo_says(3.0), pytest.raises(chat_media_store.MediaRejected) as rejected:
+    with pytest.raises(chat_media_store.MediaRejected) as rejected:
         chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_m4a(with_video=True)), "voice", None, 3.0)
     assert rejected.value.reason == "voice_has_video"
 
 
 def test_voice_too_long_and_zero_rejected(chat_dir):
-    for data, afinfo_seconds, hint, reason in ((make_m4a(181.0), 181.0, None, "too_long"),
-                                               (make_m4a(0.0), None, 2.0, "no_duration"),
-                                               (make_m4a(0.0), 3.0, 190.0, "too_long")):
-        with afinfo_says(afinfo_seconds), pytest.raises(chat_media_store.MediaRejected) as rejected:
+    for data, hint, reason in ((make_m4a(182.0), None, "too_long"),
+                               (make_m4a(0.0), 2.0, "no_duration"),
+                               (make_m4a(3.0), 190.0, "too_long")):
+        with pytest.raises(chat_media_store.MediaRejected) as rejected:
             chat_media_store.finalize_upload(chat_dir, stage(chat_dir, data), "voice", None, hint)
         assert rejected.value.reason == reason
 
 
 def test_voice_cap_is_int_of_duration_at_most_180(chat_dir):
-    with afinfo_says(180.999):
-        sidecar = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_m4a(180.5)), "voice", None, None)
-    assert sidecar["duration_s"] == 180.999
-    with afinfo_says(181.0), pytest.raises(chat_media_store.MediaRejected) as rejected:
-        chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_m4a(180.5)), "voice", None, None)
+    sidecar = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_m4a(180.5)), "voice", None, None)
+    assert 180.0 <= sidecar["duration_s"] < 181.0
+    with pytest.raises(chat_media_store.MediaRejected) as rejected:
+        chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_m4a(180.5)), "voice", None, 181.0)
     assert rejected.value.reason == "too_long"
 
 
@@ -230,7 +223,7 @@ def test_voice_unwalkable_tree_is_rejected(chat_dir):
     broken = ftyp(b"M4A ") + b"\x00\x00\xff\xffmoov" + b"\x00" * 20   # moov claims more than the file
     unknown_brand = ftyp(b"zzzz", [b"zzzz"]) + b"\x00\x00\xff\xffmoov"
     for data in (broken, unknown_brand):
-        with afinfo_says(2.5), pytest.raises(chat_media_store.MediaRejected) as rejected:
+        with pytest.raises(chat_media_store.MediaRejected) as rejected:
             chat_media_store.finalize_upload(chat_dir, stage(chat_dir, data), "voice", None, 2.5)
         assert rejected.value.reason == "not_mp4_audio"
 

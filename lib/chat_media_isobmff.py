@@ -7,7 +7,11 @@ What it answers for an untrusted file, without ever trusting a box size:
     else the sum of fragment sample durations (`moof/traf/tfhd` + `trun`, with
     `trex` defaults and the track's `mdhd` timescale; Safari's MediaRecorder
     writes fragmented MP4 whose mvhd duration is 0),
-  - the first video track's display width/height (`tkhd`, 16.16 fixed point).
+  - the first video track's display width/height (`tkhd`, 16.16 fixed point),
+  - per track: the sample entry (`stsd`, via `lib/chat_media_audio_tables.py`), the
+    `stts` sample count and ticks, the `stsz` sample count, and the `mdhd` duration;
+    per fragmented track: the `trun` sample count. The voice rule
+    (`lib/chat_media_voice.py`) decides the length from these, never from one header.
 
 Hostile-input rules (every one is a test):
   - A box must be >= 8 bytes (16 with a 64-bit size) and end inside its parent;
@@ -22,6 +26,9 @@ Python 3.9, stdlib only.
 import struct
 from typing import BinaryIO, Dict, List, Optional, Set, Tuple
 
+from lib.chat_media_audio_tables import (AudioSampleEntry, IsoBmffMalformed, parse_audio_sample_entry,
+                                         parse_stsz_count, parse_stts)
+
 MAX_BOXES = 20000
 MAX_DEPTH = 8
 MAX_PAYLOAD_READ = 4 * 1024 * 1024
@@ -29,12 +36,10 @@ MAX_TRUN_SAMPLES = 2000000
 FTYP_MAX_BYTES = 4096
 
 CONTAINER_BOXES = frozenset({b"moov", b"trak", b"mdia", b"minf", b"mvex", b"moof", b"traf", b"edts", b"dinf"})
+# Walked only when the caller asks for sample tables (voice); video uploads never descend into `stbl`.
+SAMPLE_TABLE_BOXES = frozenset({b"stsd", b"stts", b"stsz"})
 # Boxes whose payload this module parses (everything else is skipped by size).
 PARSED_LEAF_BOXES = frozenset({b"mvhd", b"mehd", b"tkhd", b"mdhd", b"hdlr", b"trex", b"tfhd", b"trun"})
-
-
-class IsoBmffMalformed(Exception):
-    """The box tree is truncated, inconsistent, or exceeds a walk bound."""
 
 
 def read_ftyp_brands(handle: BinaryIO, file_size: int) -> Optional[List[bytes]]:
@@ -58,7 +63,8 @@ def read_ftyp_brands(handle: BinaryIO, file_size: int) -> Optional[List[bytes]]:
 class TrackInfo:
     """What one `trak` told us."""
 
-    __slots__ = ("track_id", "handler", "timescale", "width", "height")
+    __slots__ = ("track_id", "handler", "timescale", "width", "height", "media_duration",
+                 "sample_entry", "stts_samples", "stts_ticks", "stsz_samples")
 
     def __init__(self) -> None:
         self.track_id: Optional[int] = None
@@ -66,6 +72,11 @@ class TrackInfo:
         self.timescale: Optional[int] = None
         self.width: Optional[int] = None
         self.height: Optional[int] = None
+        self.media_duration: Optional[int] = None          # mdhd, in `timescale` ticks
+        self.sample_entry: Optional[AudioSampleEntry] = None
+        self.stts_samples: Optional[int] = None
+        self.stts_ticks: Optional[int] = None
+        self.stsz_samples: Optional[int] = None
 
 
 class IsoBmffSummary:
@@ -79,6 +90,7 @@ class IsoBmffSummary:
         self.fragment_duration: Optional[int] = None
         self.trex_default_duration: Dict[int, int] = {}
         self.fragment_ticks_by_track: Dict[int, int] = {}
+        self.fragment_samples_by_track: Dict[int, int] = {}
         self.trun_samples = 0
 
     @property
@@ -111,8 +123,9 @@ class IsoBmffSummary:
 class BoxWalker:
     """Depth-first walk over [start, end) of `handle`, filling an IsoBmffSummary."""
 
-    def __init__(self, handle: BinaryIO, file_size: int) -> None:
+    def __init__(self, handle: BinaryIO, file_size: int, sample_tables: bool = False) -> None:
         self.handle = handle
+        self.sample_tables = sample_tables
         self.file_size = file_size
         self.summary = IsoBmffSummary()
         self.box_count = 0
@@ -164,10 +177,10 @@ class BoxWalker:
             self.current_fragment_track, self.current_fragment_default = None, None
             self.walk(payload_start, payload_end, depth + 1, box_type)
             return
-        if box_type in CONTAINER_BOXES:
+        if box_type in CONTAINER_BOXES or (box_type == b"stbl" and self.sample_tables):
             self.walk(payload_start, payload_end, depth + 1, box_type)
             return
-        if box_type not in PARSED_LEAF_BOXES:
+        if box_type not in PARSED_LEAF_BOXES and not (box_type in SAMPLE_TABLE_BOXES and parent == b"stbl"):
             return
         length = payload_end - payload_start
         if length > MAX_PAYLOAD_READ:
@@ -222,9 +235,24 @@ class BoxWalker:
             return
         version, _ = self.full_box_header(payload, 4)
         offset = 20 if version == 1 else 12
-        if len(payload) < offset + 4:
+        duration_format = ">Q" if version == 1 else ">I"
+        if len(payload) < offset + 4 + struct.calcsize(duration_format):
             raise IsoBmffMalformed("mdhd short")
         self.current_track.timescale = struct.unpack(">I", payload[offset:offset + 4])[0] or None
+        duration = struct.unpack(duration_format, payload[offset + 4:offset + 4 + struct.calcsize(duration_format)])[0]
+        self.current_track.media_duration = None if duration in (0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF) else duration
+
+    def parse_stsd(self, payload: bytes, parent: bytes) -> None:
+        if self.current_track is not None and self.current_track.handler == b"soun":
+            self.current_track.sample_entry = parse_audio_sample_entry(payload)
+
+    def parse_stts(self, payload: bytes, parent: bytes) -> None:
+        if self.current_track is not None:
+            self.current_track.stts_samples, self.current_track.stts_ticks = parse_stts(payload)
+
+    def parse_stsz(self, payload: bytes, parent: bytes) -> None:
+        if self.current_track is not None:
+            self.current_track.stsz_samples = parse_stsz_count(payload)
 
     def parse_hdlr(self, payload: bytes, parent: bytes) -> None:
         if self.current_track is None or parent != b"mdia":
@@ -278,10 +306,13 @@ class BoxWalker:
             total = default * sample_count
         ticks = self.summary.fragment_ticks_by_track
         ticks[track_id] = ticks.get(track_id, 0) + total
+        counts = self.summary.fragment_samples_by_track
+        counts[track_id] = counts.get(track_id, 0) + sample_count
 
 
-def summarize_isobmff(handle: BinaryIO, file_size: int) -> IsoBmffSummary:
-    """Walk the whole file. Raises IsoBmffMalformed on any bound or consistency failure."""
-    walker = BoxWalker(handle, file_size)
+def summarize_isobmff(handle: BinaryIO, file_size: int, sample_tables: bool = False) -> IsoBmffSummary:
+    """Walk the whole file (with `sample_tables`, also each track's `stbl`). Raises IsoBmffMalformed
+    on any bound or consistency failure."""
+    walker = BoxWalker(handle, file_size, sample_tables)
     walker.walk(0, file_size, 0, b"")
     return walker.summary
