@@ -26,7 +26,7 @@
   'use strict';
 
   const MAX_TEXT_CHARS = 8000;
-  const MAX_FIELD_HEIGHT_PX = 168;
+  const MAX_FIELD_HEIGHT_PX = 126;   // 5 lines of 22px plus padding, then the field scrolls
   const MODE_SWITCH_GUARD_MS = 2000;
 
   function attach(nodes, callbacks) {

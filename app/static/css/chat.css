@@ -2,9 +2,10 @@
  * Chat view (chat.js + helpers). Uses the theme tokens from tokens.css only.
  *
  * Desktop (>=900px): the chat spans the list + reader columns of the shell grid.
- * Mobile (<900px):   the chat is a fixed full-height view above the tab bar.
- *   While the iOS keyboard is up, chat_viewport.js sizes it to the visual
- *   viewport inline and sets html.chat-kb (tab bar hidden, no bottom inset).
+ * Mobile (<900px):   the chat is a fixed full-screen view with NO tab bar (the
+ *   header's "<" opens the folder pane instead, chat_outer_pane.js). While the
+ *   composer is focused, chat_viewport.js sizes it to the visual viewport inline;
+ *   html.chat-kb (keyboard really up) drops the composer's bottom safe-area pad.
  *
  * Reading order: the newest message sits right above the composer.
  * Message rows and bubbles: chat_messages.css.
@@ -54,13 +55,13 @@ html.chat-open body {
     top: 0;
     left: 0;
     right: 0;
-    bottom: calc(var(--tabbar-height) + env(safe-area-inset-bottom, 0px));
+    bottom: 0;
     z-index: 5;
     will-change: transform;
   }
-  /* Keyboard up: chat_viewport.js sets height + transform inline. */
+  html.chat-open .mobile-tabbar { display: none; }
+  /* Composer focused: chat_viewport.js sets height + transform inline. */
   html.chat-kb .chat-view { bottom: auto; }
-  html.chat-kb .mobile-tabbar { display: none; }
 }
 
 /* ---- header: a compact messenger bar (avatar + name), no page title ---- */
@@ -81,12 +82,51 @@ html.chat-open body {
   border-radius: 999px;
   flex-shrink: 0;
 }
+/* Fixed height, so the "typing" line appearing under the name never moves the list. */
+.chat-header-text {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
 .chat-header-title {
   font-size: 17px;
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 20px;
   color: var(--text-primary);
-  flex: 1;
+}
+.chat-header-typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  line-height: 16px;
+  color: var(--accent);
+}
+.chat-header-typing[hidden] { display: none; }
+.chat-header-dots { display: inline-flex; gap: 2px; }
+.chat-header-dots .chat-typing-dot { width: 4px; height: 4px; background: currentColor; }
+/* Mobile only: back to the folder pane (Inbox / Library / Pulse). */
+.chat-menu {
+  display: none;
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  margin: 0 -10px 0 -12px;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+}
+.chat-menu svg {
+  width: 26px;
+  height: 26px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .chat-conn {
   font-size: var(--font-size-caption);
@@ -150,6 +190,10 @@ html.chat-open body {
   padding-right: calc(16px + env(safe-area-inset-right, 0px));
 }
 
+.chat-empty { display: flex; flex-direction: column; gap: 6px; max-width: 300px; }
+.chat-empty[hidden] { display: none; }
+.chat-empty-title { color: var(--text-primary); font-weight: 600; font-size: 17px; }
+.chat-empty-sub { font-size: 14px; line-height: 1.5; }
 .chat-empty,
 .chat-unavailable {
   margin: auto;
@@ -202,7 +246,7 @@ html.chat-open body {
   flex: 1;
   min-width: 0;
   min-height: 36px;
-  max-height: 168px;
+  max-height: 126px;
   padding: 7px 4px 7px 12px;
   border: 0;
   border-radius: 18px;
@@ -240,6 +284,11 @@ html.chat-open body {
 .chat-send.stop .chat-stop-icon { display: block; }
 
 @media (max-width: 899px) {
+  .chat-menu { display: inline-flex; }
+  /* Here, after the base .chat-composer rule, so it wins: clear the home indicator
+     while the keyboard is down; on the keyboard itself no inset is needed. */
+  .chat-composer { padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
+  html.chat-kb .chat-composer { padding-bottom: 8px; }
   .chat-header {
     padding-left: calc(14px + env(safe-area-inset-left, 0px));
     padding-right: calc(14px + env(safe-area-inset-right, 0px));

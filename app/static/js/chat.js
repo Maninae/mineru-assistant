@@ -9,8 +9,9 @@
  *   chat_viewport.js  iOS keyboard sync and bottom anchoring
  *   chat_banner.js    the notifications banner
  *   chat_presence.js  the visible-heartbeat POSTs
+ *   chat_outer_pane.js mobile: header back button + edge swipe to the folder pane
  *
- * State lives here: the live turns (typing indicator + Stop), the lock mode
+ * State lives here: the live turns (header "typing" line, live step line, Stop), the lock mode
  * (latest event carrying meta.lock), row grouping. Owner rows live in chat_owner_rows.js.
  * Event meanings are pinned in the phase-2 contract (§2 table, §11, §15).
  *
@@ -29,11 +30,11 @@
 
   const state = {
     initialized: false, active: false, fatal: null,
-    stream: null, outbox: null, owner: null, composer: null, viewport: null,
+    stream: null, outbox: null, owner: null, composer: null, viewport: null, outerPane: null,
     turns: new Map(),          // turn_id -> {lastTs, ended, statusEl}
     locked: false,
     last: { dayKey: null, side: null, ts: 0, row: null },
-    presence: null, typingRow: null, unlockTimer: null, lastAppended: null,
+    presence: null, unlockTimer: null, lastAppended: null,
     initialBatch: false, initialBatchLock: null,
   };
 
@@ -41,7 +42,7 @@
   // later lookup can never resolve to an element injected inside rendered content.
   const CHROME_IDS = [
     'app-shell', 'chat-view', 'chat-conn', 'chat-banner', 'chat-scroll', 'chat-empty', 'chat-unavailable',
-    'chat-log', 'chat-pending', 'chat-typing-slot', 'chat-jump', 'chat-composer', 'chat-input', 'chat-pass',
+    'chat-log', 'chat-pending', 'chat-header-typing', 'chat-menu', 'sidebar', 'chat-jump', 'chat-composer', 'chat-input', 'chat-pass',
     'chat-send', 'chat-hint',
   ];
   const nodes = {};
@@ -130,28 +131,24 @@
     }
   }
 
-  function turnIsLive() {
+  // One pass over the turns: drops ended ones, marks each turn's step line live or settled,
+  // and reports whether any real turn is still running.
+  function sweepTurns() {
     const now = Date.now() / 1000;
     let live = false;
     state.turns.forEach(function (turn, key) {
-      if (turn.ended || now - turn.lastTs > STALE_TURN_SECONDS) {
-        if (turn.ended && key !== 'none') state.turns.delete(key);
-        return;
-      }
-      if (key !== 'none') live = true;
+      const running = !turn.ended && now - turn.lastTs <= STALE_TURN_SECONDS && key !== 'none';
+      if (turn.statusEl) R().setStatusLive(turn.statusEl, running);
+      if (turn.ended && key !== 'none') state.turns.delete(key);
+      if (running) live = true;
     });
     return live;
   }
 
   function refreshTurnUi() {
-    const live = turnIsLive();
-    if (live && !state.typingRow) {
-      state.typingRow = R().buildTypingRow();
-      $('chat-typing-slot').appendChild(state.typingRow);
-    } else if (!live && state.typingRow) {
-      state.typingRow.remove();
-      state.typingRow = null;
-    }
+    const live = sweepTurns();
+    const typing = $('chat-header-typing');
+    if (typing.hidden === live) typing.hidden = !live;
     state.composer.setTurnActive(live);
   }
 
@@ -216,6 +213,7 @@
     state.stream.stop();
     stopPresence();
     state.composer.setEnabled(false);
+    $('chat-header-typing').hidden = true;
     $('chat-conn').hidden = true;
     $('chat-banner').dataset.disabled = '1';
     $('chat-banner').hidden = true;
@@ -311,6 +309,10 @@
         }
       },
     });
+    state.outerPane = window.MineruChatOuterPane.attach({
+      menuButton: $('chat-menu'), chatView: $('chat-view'), sidebar: $('sidebar'), shell: $('app-shell'),
+      composer: $('chat-composer'), onOpen: openOuterPane,
+    });
     $('chat-jump').addEventListener('click', function () {
       $('chat-jump').hidden = true;
       $('chat-scroll').scrollTo({ top: $('chat-scroll').scrollHeight, behavior: 'smooth' });
@@ -330,6 +332,7 @@
     shell.classList.add('chat-active');
     document.documentElement.classList.add('chat-open');
     $('chat-view').hidden = false;
+    state.outerPane.chatEntered();
     if (state.active) return;
     state.active = true;
     if (state.fatal) return;
@@ -345,13 +348,28 @@
     state.active = false;
     $('app-shell').classList.remove('chat-active');
     document.documentElement.classList.remove('chat-open');
-    $('chat-view').hidden = true;
+    // Blur before hiding, so the field's blur (the viewport's "focused" flag) always fires.
     if (document.activeElement && $('chat-view').contains(document.activeElement)) document.activeElement.blur();
+    $('chat-view').hidden = true;
+    // An unsent passphrase never outlives the view.
+    if ($('chat-pass').value) {
+      $('chat-pass').value = '';
+      $('chat-pass').dispatchEvent(new Event('input'));
+    }
     state.viewport.reset();
     if (state.fatal) return;
     state.stream.stop();
     stopPresence();
   }
 
-  window.MineruChat = { enter, leave };
+  // Mobile: the folder pane (sidebar, stack level 0) is the way to Inbox / Library / Pulse,
+  // since the chat has no tab bar. Through the shell (it calls leave()), so its tab state
+  // stays true; no history push, like the Inbox list's back button, so #chat stays the reload target.
+  function openOuterPane() {
+    if (!state.active) return;
+    window.MineruShell.switchTab('inbox', { fromHistory: true, skipEnter: true });
+    window.MineruShell.setStackLevel(0);
+  }
+
+  window.MineruChat = { enter, leave, openOuterPane };
 })();

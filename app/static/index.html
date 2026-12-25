@@ -96,22 +96,30 @@
     <!-- Chat view (chat.js). Replaces the list + reader columns while the chat tab is active. -->
     <section class="chat-view" id="chat-view" aria-label="Chat" hidden>
       <header class="chat-header">
+        <button class="chat-menu" id="chat-menu" type="button" aria-label="Menu: Inbox, Library, Pulse">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5" /></svg>
+        </button>
         <img class="chat-header-avatar" src="/static/icons/icon-192.png" alt="" width="30" height="30" />
-        <span class="chat-header-title">Mineru</span>
+        <div class="chat-header-text">
+          <span class="chat-header-title">Mineru</span>
+          <span class="chat-header-typing" id="chat-header-typing" role="status" hidden><span class="chat-header-dots" aria-hidden="true"><span class="chat-typing-dot"></span><span class="chat-typing-dot"></span><span class="chat-typing-dot"></span></span>typing</span>
+        </div>
         <span class="chat-conn" id="chat-conn" role="status" hidden></span>
       </header>
       <div class="chat-banner" id="chat-banner" hidden></div>
       <div class="chat-stage">
       <div class="chat-scroll" id="chat-scroll">
         <div class="chat-thread">
-          <div class="chat-empty" id="chat-empty" hidden>No messages yet.</div>
+          <div class="chat-empty" id="chat-empty" hidden>
+            <span class="chat-empty-title">Say hi to Mineru</span>
+            <span class="chat-empty-sub">Messages you send here start a fresh thread. Your Telegram chat stays in Telegram.</span>
+          </div>
           <div class="chat-unavailable" id="chat-unavailable" hidden>
             <span class="chat-unavailable-title">Chat needs the web app passphrase</span>
             <span class="chat-unavailable-sub">Turn on the passphrase gate to chat here. Other chat channels keep working.</span>
           </div>
           <div class="chat-log" id="chat-log" role="log" aria-live="polite"></div>
           <div class="chat-pending" id="chat-pending"></div>
-          <div class="chat-typing-slot" id="chat-typing-slot"></div>
         </div>
       </div>
       <button class="chat-jump" id="chat-jump" type="button" aria-label="Jump to latest" hidden>
@@ -173,6 +181,7 @@
   <script src="/static/js/chat_viewport.js"></script>
   <script src="/static/js/chat_banner.js"></script>
   <script src="/static/js/chat_presence.js"></script>
+  <script src="/static/js/chat_outer_pane.js"></script>
   <script src="/static/js/chat.js"></script>
   <script src="/static/js/app.js"></script>
 </body>

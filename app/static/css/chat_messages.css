@@ -196,11 +196,20 @@
 }
 .chat-notice.warning { color: var(--tag-alert-text); }
 
-.chat-typing-bubble {
-  display: inline-flex;
-  gap: 4px;
-  padding: 12px 14px;
+/* The running turn's step line: the current step with a pulsing dot, near the composer. */
+.chat-status.live > .chat-status-summary { color: var(--text-secondary); max-width: 100%; min-width: 0; }
+.chat-status.live > .chat-status-summary::before {
+  transform: none;
+  transition: none;
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  animation: chat-typing 1.2s ease-in-out infinite;
 }
+.chat-status-live-label { font-weight: 600; flex-shrink: 0; white-space: nowrap; }
+
 .chat-typing-dot {
   width: 7px;
   height: 7px;
@@ -238,6 +247,7 @@
 .chat-jump svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 
 @media (prefers-reduced-motion: reduce) {
-  .chat-typing-dot { animation: none; opacity: 0.6; }
+  .chat-typing-dot,
+  .chat-status.live > .chat-status-summary::before { animation: none; opacity: 0.6; }
   .chat-row.pending .chat-send-state { animation: none; opacity: 1; }
 }

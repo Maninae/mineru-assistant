@@ -8,7 +8,8 @@
  * - Assistant markdown goes through MineruApi.renderMarkdownSafe (DOMPurify),
  *   then tables are wrapped so they scroll sideways inside the bubble.
  * - Status lines arrive as incremental batches (one `status` event per
- *   send_status call), so a turn's status group accumulates lines.
+ *   send_status call), so a turn's status group accumulates lines; while the
+ *   turn runs the group shows its latest step (setStatusLive).
  */
 (function () {
   'use strict';
@@ -173,7 +174,35 @@
       if (repeat > 1) item.appendChild(el('span', 'chat-status-repeat', '×' + repeat));
       list.appendChild(item);
     });
-    group.querySelector('.chat-status-summary').textContent = summarizeStatus(group._lines);
+    refreshStatusSummary(group);
+  }
+
+  // While its turn runs the group reads as the current step ("Shell git status"), like a
+  // messenger's live status; once the turn ends it settles to "3 steps: Shell, Read".
+  function setStatusLive(group, live) {
+    if (group._live === live) return;
+    group._live = live;
+    group.classList.toggle('live', live);
+    refreshStatusSummary(group);
+  }
+
+  function refreshStatusSummary(group) {
+    const summary = group.querySelector('.chat-status-summary');
+    const latest = group._live ? latestToolLine(group._lines) : null;
+    if (!latest) {
+      summary.textContent = summarizeStatus(group._lines);
+      return;
+    }
+    summary.textContent = '';
+    summary.appendChild(el('span', 'chat-status-live-label', textField(latest.label).trim() || 'Working'));
+    if (textField(latest.code)) summary.appendChild(el('code', 'chat-status-code', textField(latest.code)));
+  }
+
+  function latestToolLine(lines) {
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      if (isToolLine(lines[i])) return lines[i];
+    }
+    return null;
   }
 
   function summarizeStatus(lines) {
@@ -189,18 +218,9 @@
     return steps + (steps === 1 ? ' step' : ' steps') + (shown ? ': ' + shown : '');
   }
 
-  function buildTypingRow() {
-    const row = el('div', 'chat-row assistant chat-typing');
-    row.setAttribute('aria-label', 'Assistant is working');
-    const bubble = el('div', 'chat-bubble assistant-bubble chat-typing-bubble');
-    for (let i = 0; i < 3; i += 1) bubble.appendChild(el('span', 'chat-typing-dot'));
-    row.appendChild(bubble);
-    return row;
-  }
-
   window.MineruChatRender = {
     el, dayKey, buildDaySeparator, buildOwnerRow, setOwnerRowState,
-    buildAssistantRow, buildNoticeRow, buildStatusGroup, appendStatusLines, toolLinesOnly,
-    buildTypingRow, copyText,
+    buildAssistantRow, buildNoticeRow, buildStatusGroup, appendStatusLines, setStatusLive, toolLinesOnly,
+    copyText,
   };
 })();
