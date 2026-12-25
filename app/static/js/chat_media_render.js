@@ -5,8 +5,9 @@
  * - Every attachment is re-validated here (media_id regex, kind from a fixed set,
  *   finite numbers), whether it came from the log or from this page's own upload.
  * - Media load from /api/chat/media/<id>; an optimistic row uses its local blob URL.
- *   A load error (the server answers 404 once an item expired) swaps in an
- *   "Expired" placeholder.
+ *   A load error is retried twice (the server answers 503 while its media-stream cap
+ *   is full, and an element cannot tell that from a 404); after that the item swaps in
+ *   an "Expired" placeholder (the server answers 404 once an item expired).
  * - Captions, file names and transcripts go in via textContent only.
  * - Transcripts: a `notice` with meta.transcript {client_msg_id, text | null, failed}
  *   lands on the voice row with that id (applyTranscript). It may arrive before the
@@ -57,6 +58,24 @@
 
   function sourceFor(item) { return item.previewUrl || mediaUrl(item.media_id); }
 
+  const MEDIA_RETRY_DELAYS_MS = [1200, 3500];
+  const MEDIA_RETRY_JITTER_MS = 600;
+
+  // Sets `src + suffix`; a server URL that fails is retried with a fresh query, then onGiveUp runs once.
+  function loadMedia(mediaEl, src, suffix, onGiveUp) {
+    let attempt = 0;
+    mediaEl.addEventListener('error', function () {
+      if (src.indexOf('/api/') === 0 && attempt < MEDIA_RETRY_DELAYS_MS.length) {
+        const delay = MEDIA_RETRY_DELAYS_MS[attempt] + Math.random() * MEDIA_RETRY_JITTER_MS;
+        attempt += 1;
+        setTimeout(function () { mediaEl.src = src + '?retry=' + attempt + suffix; }, delay);
+        return;
+      }
+      onGiveUp();
+    });
+    mediaEl.src = src + suffix;
+  }
+
   function buildExpired(label) {
     const box = el('div', 'chat-media-expired');
     box.appendChild(el('span', 'chat-media-expired-label', label || 'Expired'));
@@ -82,13 +101,12 @@
       img.alt = '';
       img.decoding = 'async';
       img.draggable = false;
-      img.addEventListener('error', function () {
+      loadMedia(img, sources[index], '', function () {
         tile.classList.add('expired');
         tile.disabled = true;
         img.remove();
         tile.appendChild(buildExpired());
       });
-      img.src = sources[index];
       tile.appendChild(img);
       tile.addEventListener('click', function () {
         if (tile.classList.contains('expired')) return;
@@ -118,13 +136,12 @@
     video.addEventListener('loadedmetadata', function () {
       if (video.videoWidth && video.videoHeight) wrap.style.aspectRatio = String(video.videoWidth / video.videoHeight);
     });
-    video.addEventListener('error', function () {
+    // The #t fragment (never sent to the server) makes iOS paint the first frame instead of black.
+    loadMedia(video, sourceFor(item), '#t=0.1', function () {
       video.remove();
       wrap.classList.add('expired');
       wrap.appendChild(buildExpired());
     });
-    // The #t fragment (never sent to the server) makes iOS paint the first frame instead of black.
-    video.src = sourceFor(item) + '#t=0.1';
     wrap.appendChild(video);
     return wrap;
   }
@@ -194,12 +211,11 @@
       audio.addEventListener(name, paint);
     });
     audio.addEventListener('ended', function () { audio.currentTime = 0; paint(); });
-    audio.addEventListener('error', function () {
+    loadMedia(audio, sourceFor(item), '', function () {
       bubble.classList.add('expired');
       scrubber.disabled = true;
       time.textContent = 'Expired';
     });
-    audio.src = sourceFor(item);
     players.add(audio);
     bubble.appendChild(play);
     bubble.appendChild(scrubber);

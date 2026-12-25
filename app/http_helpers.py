@@ -158,17 +158,22 @@ class StreamingResponse:
         content_security_policy: when set, replaces the shell CSP after the security headers
             are re-applied (only the chat media route uses it, for the stricter
             `default-src 'none'; sandbox`; never pass anything looser than DEFAULT_CSP).
+        deadline_seconds: when set, the whole response must finish within this many seconds of
+            its headers: the connection tracker's reaper shuts the socket down at the deadline
+            (the chat media route uses it so a slow reader cannot hold a stream for hours).
     - The connection closes when `produce` returns (a Content-Length, if set, is the route's).
     """
 
     def __init__(self, status: int, headers: Dict[str, str],
                  produce: Callable[[Callable[[bytes], None], Callable[[], bool]], None],
-                 release: Callable[[], None], content_security_policy: Optional[str] = None) -> None:
+                 release: Callable[[], None], content_security_policy: Optional[str] = None,
+                 deadline_seconds: Optional[float] = None) -> None:
         self.status = status
         self.headers = headers
         self.produce = produce
         self.release = release
         self.content_security_policy = content_security_policy
+        self.deadline_seconds = deadline_seconds
 
 
 def json_response(payload: Dict, status: int = 200, cache_seconds: int = 5) -> Tuple[int, Dict[str, str], bytes]:

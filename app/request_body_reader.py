@@ -19,8 +19,11 @@
       and logs one budgeted line, never a traceback. A client that closed
       early with a short body gets `400 incomplete body`.
 - `StreamedRequestBody`: for handlers marked `streams_body` (the chat upload): the
-  handler copies the body to disk itself with a 30 s per-read timeout and a 600 s
-  overall deadline; `drain_after_response` lets a client read an early refusal.
+  handler copies the body to disk itself with a 30 s per-read timeout, a 600 s
+  overall deadline, and a minimum-progress floor (at least 30 KiB in every 30 s
+  window, i.e. 1 KiB/s, far below any real phone link), so a trickling client is
+  cut within about a minute instead of holding an upload slot for 600 s;
+  `drain_after_response` lets a client read an early refusal.
 
 Python 3.9, stdlib only.
 """
@@ -137,6 +140,9 @@ def read_request_body(handler, length: int) -> Optional[bytes]:
 STREAM_CHUNK_BYTES = 64 * 1024
 STREAM_PER_READ_TIMEOUT_SECONDS = 30.0
 STREAM_OVERALL_DEADLINE_SECONDS = 600.0
+# Minimum progress: fewer than this many bytes in one window aborts the upload (1 KiB/s).
+STREAM_PROGRESS_WINDOW_SECONDS = 30.0
+STREAM_PROGRESS_MIN_BYTES = 30 * 1024
 # After an early refusal (413/423/...), read and discard this much so the client sees the response.
 DRAIN_MAX_BYTES = 8 * 1024 * 1024
 DRAIN_MAX_SECONDS = 2.0
@@ -167,7 +173,7 @@ class StreamedRequestBody:
 
     def read_into(self, fd: int, per_read_timeout: Optional[float] = None,
                   overall_seconds: Optional[float] = None) -> bool:
-        """Copy the whole body into `fd`; False when the client stalled, vanished or ran past the deadline.
+        """Copy the whole body into `fd`; False when the client stalled, trickled, vanished or ran past the deadline.
 
         A failed WRITE to `fd` (disk full, I/O error) is not the client's doing: it raises
         `StreamWriteFailed` (an OSError) so the handler can answer 500.
@@ -180,6 +186,7 @@ class StreamedRequestBody:
         connection = self.handler.connection
         previous_timeout = connection.gettimeout()
         deadline = self.clock() + overall_seconds
+        window_started_at, window_start_bytes = self.clock(), 0
         try:
             try:
                 connection.settimeout(per_read_timeout)
@@ -195,6 +202,10 @@ class StreamedRequestBody:
                 if not chunk:
                     return False
                 self.received += len(chunk)
+                if self.received < self.length and self.clock() - window_started_at >= STREAM_PROGRESS_WINDOW_SECONDS:
+                    if self.received - window_start_bytes < STREAM_PROGRESS_MIN_BYTES:
+                        return False   # trickling: under the progress floor for a whole window
+                    window_started_at, window_start_bytes = self.clock(), self.received
                 view = memoryview(chunk)
                 try:
                     while view:

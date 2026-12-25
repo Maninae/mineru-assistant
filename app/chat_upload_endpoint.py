@@ -9,7 +9,8 @@ Refusals before a single body byte is read, in this order:
   400 bad query, 400 empty body, 413 declared length over the kind's cap,
   423 session not `unlocked` (same fail-closed rule as send),
   503 + Retry-After 2 when 2 uploads are already in flight,
-  429 + Retry-After over 60 uploads in 10 minutes, 507 under 5 GiB free.
+  429 + Retry-After over 60 uploads in 10 minutes, 507 under 5 GiB free,
+  507 when never-sent uploads already hold PENDING_BUDGET_BYTES (1 GiB) with this one.
 Then: client gone mid-body -> no response (temp removed); a failed disk write -> 500
 (temp removed; the dispatcher closes the connection); content rejected ->
 400 {"error":"unsupported","reason":...}; 200 with the sidecar's public fields.
@@ -20,10 +21,11 @@ Python 3.9, stdlib only.
 """
 
 import logging
-import math
 import os
+import re
 import secrets
 import threading
+import time
 from typing import Dict, Optional
 
 import chat_spool  # noqa: F401  (anchors `lib/` on sys.path)
@@ -43,6 +45,8 @@ UPLOAD_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_UPLOADS)
 CONCURRENCY_RETRY_AFTER_SECONDS = 2
 MIN_FREE_BYTES = 5 * 1024 * 1024 * 1024
 MAX_DURATION_HINT_SECONDS = 24 * 3600.0
+# ASCII digits with an optional fraction: no exponents, `_` separators, signs or non-ASCII digits.
+DURATION_HINT_PATTERN = re.compile(r"[0-9]{1,6}(\.[0-9]{1,6})?")
 MAX_NAME_PARAM_CHARS = 1024
 SIZE_BUCKETS = ((64 * 1024, "<64K"), (1024 * 1024, "<1M"), (10 * 1024 * 1024, "<10M"), (100 * 1024 * 1024, "<100M"))
 PUBLIC_FIELDS = ("media_id", "kind", "mime", "size", "width", "height", "duration_s", "name")
@@ -81,13 +85,21 @@ def parse_upload_query(query: Dict):
         return None
     duration_hint = None
     if duration_text is not None:
-        try:
-            duration_hint = float(duration_text)
-        except ValueError:
+        if DURATION_HINT_PATTERN.fullmatch(duration_text) is None:
             return None
-        if not math.isfinite(duration_hint) or not 0 < duration_hint <= MAX_DURATION_HINT_SECONDS:
+        duration_hint = float(duration_text)
+        # The stored value is rounded to 3 places: anything that rounds to 0 is no duration at all.
+        if not 0 < round(duration_hint, 3) <= MAX_DURATION_HINT_SECONDS:
             return None
     return kind, name, duration_hint
+
+
+def pending_budget_is_full(incoming_bytes: int) -> bool:
+    try:
+        held = chat_media_store.pending_upload_bytes(CHAT_DIR, time.time())
+    except OSError:
+        return True
+    return held + incoming_bytes > chat_media_store.PENDING_BUDGET_BYTES
 
 
 def free_space_is_low() -> bool:
@@ -126,6 +138,9 @@ def handle_chat_upload(_match, query: Dict, body=None, **_kwargs) -> Optional[Re
         if free_space_is_low():
             logger.warning("chat upload refused: low disk space")
             return chat_error(507, "insufficient storage")
+        if pending_budget_is_full(body.length):
+            logger.warning("chat upload refused: unsent uploads at their byte ceiling")
+            return chat_error(507, "insufficient storage")
         return receive_and_finalize(body, kind, name, duration_hint)
     finally:
         UPLOAD_SLOTS.release()
@@ -143,6 +158,8 @@ def receive_and_finalize(body, kind: str, name: Optional[str], duration_hint: Op
         try:
             os.fchmod(fd, 0o600)
             complete = body.read_into(fd)
+            if complete:
+                os.fsync(fd)   # durable before finalize_upload writes the sidecar that vouches for it
         finally:
             os.close(fd)
         if not complete:

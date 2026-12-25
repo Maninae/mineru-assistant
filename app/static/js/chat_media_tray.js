@@ -68,7 +68,7 @@
   const REJECTION_TEXT = {
     too_large: 'Too large to send',
     empty: 'The file is empty',
-    voice_too_long: 'Longer than 3 minutes',
+    too_long: 'Longer than 3 minutes',
     voice_no_audio: 'Not a playable recording',
     voice_has_video: 'Not a playable recording',
     not_mp4_audio: 'Not a playable recording',

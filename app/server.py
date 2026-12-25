@@ -186,12 +186,20 @@ REDACTED_QUERY_PATH_PREFIXES = ("/api/chat/upload",)
 
 
 def redact_request_line(request_line: str) -> str:
-    """The request line with the query of a REDACTED_QUERY_PATH_PREFIXES path cut to `?...`."""
+    """The request line with the query of a REDACTED_QUERY_PATH_PREFIXES path cut to `?...`.
+
+    Decided on `split_request_target(...).path`, the value the router matches, so an
+    absolute-form target (`POST http://host/api/chat/upload?name=...`) is redacted too
+    (logged as its path), and so is a percent-encoded spelling of the path (it 404s, but its
+    query still carries a name). A target urlsplit refuses loses its whole query.
+    """
     parts = request_line.split(" ")
     if len(parts) >= 2 and "?" in parts[1]:
-        path, _, _ = parts[1].partition("?")
-        if path.startswith(REDACTED_QUERY_PATH_PREFIXES):
-            parts[1] = path + "?..."
+        split = split_request_target(parts[1])
+        if split is None:
+            parts[1] = parts[1].partition("?")[0] + "?..."
+        elif urllib.parse.unquote(split.path).startswith(REDACTED_QUERY_PATH_PREFIXES):
+            parts[1] = split.path + "?..."
     return " ".join(parts)
 
 
@@ -530,10 +538,14 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
         """Send headers (security headers re-imposed), then stream until the producer returns.
 
         The connection always closes afterwards; a disconnect or write timeout ends it
-        quietly; `release` runs exactly once (HEAD included).
+        quietly; `release` runs exactly once (HEAD included). A `deadline_seconds` response is
+        handed to the connection reaper, which cuts the socket when it runs out.
         """
+        tracker, connection_record = self.tracked_connection()
         try:
             self.close_connection = True
+            if response.deadline_seconds is not None and tracker is not None:
+                tracker.set_deadline(connection_record, response.deadline_seconds)
             stream_headers = apply_security_headers(response.headers)
             if response.content_security_policy:
                 stream_headers["Content-Security-Policy"] = response.content_security_policy
