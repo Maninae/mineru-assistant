@@ -80,6 +80,7 @@
     const row = el('div', 'chat-row owner');
     const bubble = el('div', 'chat-bubble owner-bubble');
     bubble.textContent = text;
+    bubble.mineruCopySource = text;   // long-press Copy: exactly what was sent
     row.appendChild(bubble);
     row.appendChild(buildMeta(tsSeconds));
     return row;
@@ -113,6 +114,7 @@
     const row = el('div', 'chat-row assistant');
     const bubble = el('div', 'chat-bubble assistant-bubble chat-markdown');
     bubble.innerHTML = renderMarkdownSafe(markdown || '');
+    bubble.mineruCopySource = markdown || '';   // the long-press Copy copies the source, like the Copy button
     decorateReaderLinks(bubble);
     wrapTables(bubble);
     row.appendChild(bubble);

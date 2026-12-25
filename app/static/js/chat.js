@@ -10,6 +10,7 @@
  *   chat_banner.js    the notifications banner
  *   chat_presence.js  the visible-heartbeat POSTs
  *   chat_outer_pane.js mobile: header back button + edge swipe to the folder pane
+ *   chat_bubble_actions.js touch: long-press menu (Copy / Quote / Select) and swipe-to-quote
  *
  * State lives here: the live turns (header "typing" line, live step line, Stop), the lock mode
  * (latest event carrying meta.lock), row grouping. Owner rows live in chat_owner_rows.js.
@@ -30,7 +31,7 @@
 
   const state = {
     initialized: false, active: false, fatal: null,
-    stream: null, outbox: null, owner: null, composer: null, viewport: null, outerPane: null,
+    stream: null, outbox: null, owner: null, composer: null, viewport: null, outerPane: null, bubbleActions: null,
     turns: new Map(),          // turn_id -> {lastTs, ended, statusEl}
     locked: false,
     last: { dayKey: null, side: null, ts: 0, row: null },
@@ -313,6 +314,15 @@
       menuButton: $('chat-menu'), chatView: $('chat-view'), sidebar: $('sidebar'), shell: $('app-shell'),
       composer: $('chat-composer'), onOpen: openOuterPane,
     });
+    state.bubbleActions = window.MineruChatBubbleActions.attach({
+      scroller: $('chat-scroll'), input: $('chat-input'), copyText: R().copyText,
+    });
+    // iOS's status-bar tap only scrolls the page, never this inner list: the header title stands in.
+    $('chat-view').querySelector('.chat-header').addEventListener('click', function (event) {
+      if (event.target.closest('button')) return;   // the "<" keeps its own meaning
+      if (!window.matchMedia('(hover: none) and (pointer: coarse)').matches) return;   // desktop: select the name
+      $('chat-scroll').scrollTo({ top: 0, behavior: 'smooth' });
+    });
     $('chat-jump').addEventListener('click', function () {
       $('chat-jump').hidden = true;
       $('chat-scroll').scrollTo({ top: $('chat-scroll').scrollHeight, behavior: 'smooth' });
@@ -357,6 +367,7 @@
       $('chat-pass').dispatchEvent(new Event('input'));
     }
     state.viewport.reset();
+    state.bubbleActions.close();
     if (state.fatal) return;
     state.stream.stop();
     stopPresence();
