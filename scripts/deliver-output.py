@@ -442,7 +442,7 @@ LANDLINE_CONFIG_FILENAME = "landline.json"
 WEBCHAT_TRANSPORT_NAME = "webchat"
 
 
-def resolve_webchat_dir(workspace: Path = None) -> Optional[Path]:
+def resolve_webchat_dir(workspace: Optional[Path] = None) -> Optional[Path]:
     """The chat dir when `<workspace>/landline.json` enables web chat, else None.
 
     Enabled means: `"webchat"` in `transports` and an absolute `webchat.state_dir` that
@@ -466,7 +466,7 @@ def resolve_webchat_dir(workspace: Path = None) -> Optional[Path]:
     return ensure_chat_dir(chat_dir)   # refuses a symlink, foreign owner, loose mode
 
 
-def deliver_photo_to_webchat(photo_path: str, caption: Optional[str], workspace: Path = None) -> bool:
+def deliver_photo_to_webchat(photo_path: str, caption: Optional[str], workspace: Optional[Path] = None) -> bool:
     """Best-effort copy of a delivered photo into the web chat (a `media` event). Never raises.
 
     No-op (False) when web chat is not enabled in landline.json. Any failure prints only
@@ -745,10 +745,11 @@ def main() -> None:
                 f"Ignoring extra args in --photo mode: {argv}",
                 file=sys.stderr,
             )
+        # Web chat arm first: best effort, even when the Telegram config cannot load (that
+        # exits); the exit code still follows Telegram.
+        deliver_photo_to_webchat(photo_path, photo_caption)
         token, chat_id = load_telegram_config()
         ok = send_telegram_photo(photo_path, photo_caption, token, chat_id)
-        # Web chat arm: best effort, whatever Telegram did; the exit code still follows Telegram.
-        deliver_photo_to_webchat(photo_path, photo_caption)
         if not ok:
             sys.exit(1)
         print(f"Delivered photo {photo_path} via Telegram")

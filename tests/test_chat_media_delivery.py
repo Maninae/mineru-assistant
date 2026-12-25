@@ -187,3 +187,29 @@ def test_photo_main_runs_the_webchat_arm_even_when_telegram_fails(tmp_path, monk
         with pytest.raises(SystemExit) as exited:
             deliver_output.main()
     assert exited.value.code == 1 and calls == [(str(photo), "c")]
+
+
+def test_photo_main_runs_the_webchat_arm_when_the_telegram_config_cannot_load(tmp_path, monkeypatch):
+    photo = tmp_path / "shot.png"
+    photo.write_bytes(make_png())
+    monkeypatch.setattr(sys, "argv", ["deliver-output.py", "--photo", str(photo)])
+    calls = []
+    with mock.patch.object(deliver_output, "load_telegram_config", side_effect=SystemExit(1)), \
+            mock.patch.object(deliver_output, "send_telegram_photo") as telegram, \
+            mock.patch.object(deliver_output, "deliver_photo_to_webchat", side_effect=lambda *a: calls.append(a) or True):
+        with pytest.raises(SystemExit) as exited:
+            deliver_output.main()
+    assert exited.value.code == 1 and calls == [(str(photo), None)]
+    telegram.assert_not_called()
+
+
+def test_photo_main_succeeds_with_both_arms_when_telegram_works(tmp_path, monkeypatch):
+    photo = tmp_path / "shot.png"
+    photo.write_bytes(make_png())
+    monkeypatch.setattr(sys, "argv", ["deliver-output.py", "--photo", str(photo)])
+    calls = []
+    with mock.patch.object(deliver_output, "load_telegram_config", return_value=("t", "1")), \
+            mock.patch.object(deliver_output, "send_telegram_photo", return_value=True), \
+            mock.patch.object(deliver_output, "deliver_photo_to_webchat", side_effect=lambda *a: calls.append(a) or True):
+        deliver_output.main()
+    assert calls == [(str(photo), None)]
