@@ -6,9 +6,11 @@ The length is decided from what a decoder will actually play, never from one hea
     `soun` track is `voice_no_audio`; a sound track whose codec is not AAC (`mp4a`) or
     Opus is `not_mp4_audio`; no samples at all is `no_duration`.
   - Per sound track, the LARGEST of:
-      * sample-table time: (`stts` ticks + fragment `trun` ticks) / `mdhd` timescale;
+      * sample-table time: (`stts` ticks + fragment `trun` ticks) / the timescale, which
+        is the `mdhd` one for AAC and always OPUS_TIMESCALE for Opus (Opus in MP4 runs at
+        48 kHz, so a larger `mdhd` timescale cannot shrink the time);
       * sample-count floor: samples x frame length / sample rate, with the count the
-        larger of `stts` and `stsz` (plus fragment samples) and, for AAC, the frame length
+        larger of `stts` and `stsz` / `stz2` (plus fragment samples) and, for AAC, the frame length
         and rate from the esds AudioSpecificConfig the decoder configures itself from
         (Opus: 2.5 ms, its shortest frame). A decoder plays every packet, so shrinking
         the `stts` deltas cannot shorten this;
@@ -16,11 +18,12 @@ The length is decided from what a decoder will actually play, never from one hea
     The client's `duration` hint joins the max (it can only refuse).
   - `int(duration) <= VOICE_MAX_DURATION_SECONDS` (180, Landline's rule); longer is
     `too_long`. The stored `duration_s` is that largest value.
-  - Headers (`mvhd`, `mehd`, `mdhd`) and `afinfo` are not consulted: Chromium writes an
-    `mdhd` in the wrong timescale, and afinfo's estimate for Opus in MP4 is random
-    (627,399-1,121,628 s on a 5 s recording), which refused every Chromium voice note.
-  - Landline bounds what whisper decodes on its side; this rule keeps honest notes
-    flowing and refuses files whose tables contradict their own sample count or size.
+  - Header durations (`mvhd`, `mehd`, `mdhd`) and `afinfo` are not consulted: Chromium
+    writes an `mdhd` duration in the wrong timescale, and afinfo's estimate for Opus in
+    MP4 is random (627,399-1,121,628 s on a 5 s recording).
+  - This rule is a courtesy, not the enforced bound: Landline bounds what whisper
+    decodes on its side. It keeps honest notes flowing and refuses files whose tables
+    contradict their own sample count or size.
 
 Python 3.9, stdlib only.
 """
@@ -37,6 +40,7 @@ VOICE_MAX_DURATION_SECONDS = 180
 # Above every honest recorder measured (WebKit AAC 156 kbit/s, Chromium Opus 131 kbit/s); 180 s at this rate is 7.2 MB.
 VOICE_MAX_PLAUSIBLE_BITRATE = 320000
 OPUS_SHORTEST_FRAME_SECONDS = 0.0025
+OPUS_TIMESCALE = 48000
 AAC_DEFAULT_FRAME_LENGTH = 1024
 VOICE_CODECS = frozenset({b"mp4a", b"Opus"})
 
@@ -57,10 +61,11 @@ def track_seconds(track: TrackInfo, summary: IsoBmffSummary) -> float:
     """The larger of the sample-table time and the sample-count floor for one sound track."""
     entry = track.sample_entry
     samples = track_sample_count(track, summary)
+    timescale = OPUS_TIMESCALE if entry.codec == b"Opus" else track.timescale
     table_seconds = 0.0
-    if track.timescale:
+    if timescale:
         ticks = (track.stts_ticks or 0) + summary.fragment_ticks_by_track.get(track.track_id, 0)
-        table_seconds = ticks / float(track.timescale)
+        table_seconds = ticks / float(timescale)
     if entry.codec == b"Opus":
         floor_seconds = samples * OPUS_SHORTEST_FRAME_SECONDS
     else:

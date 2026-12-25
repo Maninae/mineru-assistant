@@ -9,7 +9,8 @@ What it answers for an untrusted file, without ever trusting a box size:
     writes fragmented MP4 whose mvhd duration is 0),
   - the first video track's display width/height (`tkhd`, 16.16 fixed point),
   - per track: the sample entry (`stsd`, via `lib/chat_media_audio_tables.py`), the
-    `stts` sample count and ticks, the `stsz` sample count, and the `mdhd` duration;
+    `stts` sample count and ticks, the `stsz` (or compact `stz2`) sample count, and the
+    `mdhd` duration;
     per fragmented track: the `trun` sample count. The voice rule
     (`lib/chat_media_voice.py`) decides the length from these, never from one header.
 
@@ -27,7 +28,7 @@ import struct
 from typing import BinaryIO, Dict, List, Optional, Set, Tuple
 
 from lib.chat_media_audio_tables import (AudioSampleEntry, IsoBmffMalformed, parse_audio_sample_entry,
-                                         parse_stsz_count, parse_stts)
+                                         parse_stsz_count, parse_stts, parse_stz2_count)
 
 MAX_BOXES = 20000
 MAX_DEPTH = 8
@@ -37,7 +38,7 @@ FTYP_MAX_BYTES = 4096
 
 CONTAINER_BOXES = frozenset({b"moov", b"trak", b"mdia", b"minf", b"mvex", b"moof", b"traf", b"edts", b"dinf"})
 # Walked only when the caller asks for sample tables (voice); video uploads never descend into `stbl`.
-SAMPLE_TABLE_BOXES = frozenset({b"stsd", b"stts", b"stsz"})
+SAMPLE_TABLE_BOXES = frozenset({b"stsd", b"stts", b"stsz", b"stz2"})
 # Boxes whose payload this module parses (everything else is skipped by size).
 PARSED_LEAF_BOXES = frozenset({b"mvhd", b"mehd", b"tkhd", b"mdhd", b"hdlr", b"trex", b"tfhd", b"trun"})
 
@@ -252,7 +253,12 @@ class BoxWalker:
 
     def parse_stsz(self, payload: bytes, parent: bytes) -> None:
         if self.current_track is not None:
-            self.current_track.stsz_samples = parse_stsz_count(payload)
+            self.current_track.stsz_samples = max(self.current_track.stsz_samples or 0, parse_stsz_count(payload))
+
+    def parse_stz2(self, payload: bytes, parent: bytes) -> None:
+        # The compact size table declares the same sample count; the larger of the two counts.
+        if self.current_track is not None:
+            self.current_track.stsz_samples = max(self.current_track.stsz_samples or 0, parse_stz2_count(payload))
 
     def parse_hdlr(self, payload: bytes, parent: bytes) -> None:
         if self.current_track is None or parent != b"mdia":

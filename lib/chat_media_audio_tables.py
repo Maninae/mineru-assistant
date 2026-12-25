@@ -1,7 +1,7 @@
 """Audio sample-table parsing for ISO-BMFF voice notes: what the DECODER will actually play.
 
 The ISO-BMFF walker (`lib/chat_media_isobmff.py`) hands these functions the payload of
-`stsd`, `stts` and `stsz` boxes (after the 8/16-byte box header). They answer:
+`stsd`, `stts`, `stsz` and `stz2` boxes (after the 8/16-byte box header). They answer:
 
   - `parse_audio_sample_entry(stsd)`: the first sample entry's codec fourcc (`mp4a`,
     `Opus`, ...), its 16.16 sample-rate field, and for `mp4a` the AudioSpecificConfig
@@ -9,7 +9,8 @@ The ISO-BMFF walker (`lib/chat_media_isobmff.py`) hands these functions the payl
     from the AudioSpecificConfig, so its rate is the one that decides how long the
     decoded audio is; the sample-entry field is only a fallback.
   - `parse_stts(stts)`: (sample count, total ticks) summed over every entry.
-  - `parse_stsz_count(stsz)`: the sample count `stsz` declares.
+  - `parse_stsz_count(stsz)` / `parse_stz2_count(stz2)`: the sample count the size table
+    declares (`stz2` is the compact form with 4-, 8- or 16-bit entries).
 
 Every read is bounds-checked; a short or inconsistent payload raises `IsoBmffMalformed`
 (the caller treats that as "not an MP4 audio file"). Python 3.9, stdlib only.
@@ -178,4 +179,20 @@ def parse_stsz_count(stsz_payload: bytes) -> int:
     sample_size, sample_count = struct.unpack(">II", stsz_payload[4:12])
     if sample_size == 0 and len(stsz_payload) < 12 + 4 * sample_count:
         raise IsoBmffMalformed("stsz table short")
+    return sample_count
+
+
+STZ2_FIELD_SIZES = (4, 8, 16)
+
+
+def parse_stz2_count(stz2_payload: bytes) -> int:
+    """The sample count a compact `stz2` box declares; its table must be as long as that count needs."""
+    if len(stz2_payload) < 12:
+        raise IsoBmffMalformed("stz2 short")
+    field_size = stz2_payload[7]
+    sample_count = struct.unpack(">I", stz2_payload[8:12])[0]
+    if field_size not in STZ2_FIELD_SIZES:
+        raise IsoBmffMalformed("stz2 field size")
+    if len(stz2_payload) < 12 + (sample_count * field_size + 7) // 8:
+        raise IsoBmffMalformed("stz2 table short")
     return sample_count
