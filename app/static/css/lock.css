@@ -93,7 +93,7 @@ body.lock-body {
   border: 1px solid var(--divider-strong);
   background: var(--surface);
   color: var(--text-primary);
-  font-size: 15px;
+  font-size: 16px;   /* below 16px iOS Safari zooms the page on focus */
   font-family: var(--font-body);
   -webkit-appearance: none;
   appearance: none;
