@@ -1,6 +1,6 @@
 """Photos for the web chat media store: what the bytes are, how big they are, and the JPEG we keep.
 
-Size gate (audit r1 S1): a photo's pixel dimensions are known and inside
+Size gate: a photo's pixel dimensions are known and inside
 `chat_media_probe.photo_dimensions_allowed` BEFORE sips decodes anything and before a
 JPEG is kept; otherwise 400 `too_large` (unknown dimensions: `not_an_image`).
   - Dimensions are the larger of our own header parse (JPEG structure walk, PNG IHDR,

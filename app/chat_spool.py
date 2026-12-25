@@ -8,7 +8,7 @@ daemon's poller only ever sees complete files. The daemon owns consumption
 Shape (contract 3): {"v": 1, "kind": "text"|"pause"|"unlock"|"media", "client_msg_id",
 "text" (text, unlock and media; a media caption may be ""), "received_at", "user_msg_seq"}, plus
 for `media` only "attachments": [{"media_id", "kind", "mime", "ext", "size", "duration_s"}]
-(Phase 3 contract section 3).
+(app/CLAUDE.md contract #20).
 
 - The chat dir comes only from config; nothing here takes a path from a request.
 - `inbound/` and `.tmp/` are created 0700 and refused (PermissionError) when they

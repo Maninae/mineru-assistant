@@ -1,4 +1,4 @@
-"""`POST /api/chat/upload?kind=<kind>[&name=<urlenc>][&duration=<float>]` (Phase 3 contract section 2).
+"""`POST /api/chat/upload?kind=<kind>[&name=<urlenc>][&duration=<float>]` (app/CLAUDE.md contract #20).
 
 The body is raw bytes (`Content-Type: application/octet-stream`, exactly), streamed by
 the dispatcher's `streams_body` path straight into `<chat_dir>/media/.tmp/<random>.part`

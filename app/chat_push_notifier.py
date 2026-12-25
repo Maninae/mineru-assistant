@@ -7,7 +7,7 @@ sends one push: body = a plain-text preview of the turn's last bubble (markdown
 stripped, whitespace collapsed, at most PREVIEW_MAX_CHARS with an ellipsis), url
 `#chat`, tag `chat`. The owner chose this short lock-screen preview. A standalone
 `media` event (a script's photo or video, `turn_id` null) pushes too: its caption
-preview, else "Sent a photo" / "Sent a video" (Phase 3 contract section 9).
+preview, else "Sent a photo" / "Sent a video".
 
 - Sending spawns `scripts/push_send.py` the way `deliver-output.py` does
   (`/usr/bin/python3`, the whole ambient env) with the body on STDIN

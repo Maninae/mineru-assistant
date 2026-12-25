@@ -13,8 +13,8 @@ then scan data (SOS) or EOI, all inside the first JPEG_SCAN_MAX_BYTES. Anything 
   but decodable file still passes; what must be there is SOF and then SOS or EOI.
 - At most MAX_SEGMENTS markers before the scan, counting every marker the loop meets
   (standalone RST/TEM markers and junk-skipped ones included; real files carry a few
-  dozen), so no byte pattern makes the walk cost more than 1024 steps (audit r2 n2:
-  2M x `FF D0` used to take 0.59 s).
+  dozen), so no byte pattern makes the walk cost more than 1024 steps (2M x `FF D0`
+  would otherwise take 0.59 s).
 
 Python 3.9, stdlib only.
 """

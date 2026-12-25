@@ -4,11 +4,10 @@
 there is room, else a short reason the upload route turns into a 507:
   - "pending_full": never-sent uploads would exceed `pending_budget` (1 GiB) with this one,
     even after the oldest pending uploads past PENDING_GRACE_SECONDS (10 min) were removed
-    to make room (audit r2 n9: abandoned chips used to block every upload, voice notes
-    included, for up to 2 hours);
+    to make room (so abandoned chips cannot block every upload for up to 2 hours);
   - "store_full": everything in the store (protected items included) would exceed
-    `store_ceiling` (8 GiB) with this one (audit r2 n10: a daemon that stops fetching
-    used to let protected media grow without limit).
+    `store_ceiling` (8 GiB) with this one (a daemon that stops fetching cannot let
+    protected media grow without limit).
 One scan of the store per call (5,000 items measured 0.17 s). Reclaiming re-reads each
 sidecar under SIDECAR_LOCK (`remove_if_still_pending`), so a concurrent send wins. A store
 that does not exist yet is empty; one that cannot be listed is "store_full" (fail closed). The limits are arguments, so the

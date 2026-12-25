@@ -1,4 +1,4 @@
-"""`GET`/`HEAD /api/chat/media/<media_id>` (Phase 3 contract section 6): serve stored chat media.
+"""`GET`/`HEAD /api/chat/media/<media_id>` (app/CLAUDE.md contract #20): serve stored chat media.
 
 - Behind the gate like every chat route; a present `Sec-Fetch-Site` other than
   same-origin/none is 403.
@@ -12,7 +12,7 @@
 - One `Range: bytes=a-b | a- | -n` gives 206 + Content-Range; several ranges (in one
   header or repeated headers), a malformed unit or an unsatisfiable range is 416 with
   `Content-Range: bytes */size`.
-- Bounded (audit r1 S2), so slow readers cannot fill the connection table the unlock,
+- Bounded, so slow readers cannot fill the connection table the unlock,
   events and SSE routes need: at most MAX_CONCURRENT_MEDIA_STREAMS responses at once
   (the next gets 503 + `Retry-After: 1`; the client retries an image or video once or
   twice), and each response must finish within MEDIA_BASE_DEADLINE_SECONDS plus its

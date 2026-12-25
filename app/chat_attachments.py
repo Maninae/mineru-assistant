@@ -1,4 +1,4 @@
-"""Attachments on `POST /api/chat/send` (Phase 3 contract section 3).
+"""Attachments on `POST /api/chat/send` (app/CLAUDE.md contract #20).
 
 - `parse_attachment_ids(payload)`: None when the body carries no (or an empty)
   `attachments`; else 1-10 distinct, regex-checked media ids; raises BadAttachments.

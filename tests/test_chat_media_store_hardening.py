@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Media-store regressions for web chat Phase 3 audit round 1 (web app side): S1, S3, n1, n2, n3, n5.
-
-Each test is named after its finding and uses the production data shape (files staged in
-`media/.tmp/`, `finalize_upload` / `store_outbound_media` / `sweep_media`, spool files named
+"""Media-store rules on the production data shape (files staged in `media/.tmp/`,
+`finalize_upload` / `store_outbound_media` / `sweep_media`, spool files named
 `<epoch_ms>-<client_msg_id>.json` in `inbound/`).
 
-Run: python3 -m pytest tests/test_chat_media_r1_store.py -q
+Covers the pixel-size gate, the JPEG structure walk, the voice cap, document names,
+durability before the sidecar, and retention that never loses an undelivered message.
+
+Run: python3 -m pytest tests/test_chat_media_store_hardening.py -q
 """
 
 import os
@@ -62,9 +63,9 @@ def sips_conversions(recorder):
     return [argv for argv in recorder if "format" in argv]
 
 
-# --- S1: pixel-dimension cap before any decode ---------------------------------------
+# --- pixel-dimension cap before any decode ---------------------------------------
 
-def test_r1_s1_png_and_gif_over_the_pixel_cap_refused_before_sips(chat_dir):
+def test_png_and_gif_over_the_pixel_cap_refused_before_sips(chat_dir):
     calls = []
 
     def fake_run(argv, **_kwargs):
@@ -77,7 +78,7 @@ def test_r1_s1_png_and_gif_over_the_pixel_cap_refused_before_sips(chat_dir):
     assert sips_conversions(calls) == []   # sips never decoded anything
 
 
-def test_r1_s1_heic_dimensions_come_from_the_header_probe(chat_dir):
+def test_heic_dimensions_come_from_the_header_probe(chat_dir):
     heic = struct.pack(">I", 24) + b"ftypheic" + b"\x00\x00\x00\x00" + b"mif1heic" + b"\x00" * 64
     calls = []
     with mock.patch.object(chat_media_probe, "run_subprocess",
@@ -89,13 +90,13 @@ def test_r1_s1_heic_dimensions_come_from_the_header_probe(chat_dir):
         assert rejection_reason(chat_dir, heic) == "not_an_image"   # no dimensions at all: never decoded
 
 
-def test_r1_s1_kept_jpeg_over_the_pixel_cap_refused(chat_dir):
+def test_kept_jpeg_over_the_pixel_cap_refused(chat_dir):
     assert rejection_reason(chat_dir, make_jpeg_header(20000, 20000)) == "too_large"
     assert rejection_reason(chat_dir, make_jpeg_header(40000, 10)) == "too_large"
 
 
 @pytest.mark.skipif(not SIPS_AVAILABLE, reason="no /usr/bin/sips")
-def test_r1_s1_photo_over_4096_is_stored_resized_and_small_ones_are_not_upscaled(chat_dir, tmp_path):
+def test_photo_over_4096_is_stored_resized_and_small_ones_are_not_upscaled(chat_dir, tmp_path):
     wide = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_png(5000, 40)), "photo", None, None)
     assert wide["width"] == 4096 and wide["height"] in (32, 33)   # 40 * 4096 / 5000, rounded by sips
     png_path, jpeg_path = tmp_path / "big.png", tmp_path / "big.jpg"
@@ -108,7 +109,7 @@ def test_r1_s1_photo_over_4096_is_stored_resized_and_small_ones_are_not_upscaled
     assert (small["width"], small["height"]) == (40, 30)
 
 
-def test_r1_s1_outbound_photo_over_the_cap_refused(chat_dir, tmp_path):
+def test_outbound_photo_over_the_cap_refused(chat_dir, tmp_path):
     source = tmp_path / "render.png"
     source.write_bytes(png_header_only(20000, 20000))
     with pytest.raises(chat_media_store.MediaRejected) as rejected:
@@ -116,32 +117,32 @@ def test_r1_s1_outbound_photo_over_the_cap_refused(chat_dir, tmp_path):
     assert rejected.value.reason == "too_large"
 
 
-# --- n2: a kept JPEG is validated structurally, quickly ---------------------------------
+# --- a kept JPEG is validated structurally, quickly ---------------------------------
 
 @pytest.mark.parametrize("tail", [
     b"<html><script>alert(1)</script></html>",
     b"<svg xmlns='http://www.w3.org/2000/svg'><script>x</script></svg>",
     b"%PDF-1.7\n1 0 obj\n",
 ])
-def test_r1_n2_jpeg_magic_followed_by_non_image_rejected(chat_dir, tail):
+def test_jpeg_magic_followed_by_non_image_rejected(chat_dir, tail):
     assert rejection_reason(chat_dir, b"\xff\xd8\xff" + tail) == "not_an_image"
 
 
-def test_r1_n2_jpeg_without_sof_or_with_zero_size_rejected(chat_dir):
+def test_jpeg_without_sof_or_with_zero_size_rejected(chat_dir):
     no_sof = b"\xff\xd8\xff\xe0\x00\x10" + b"JFIF\x00" + b"\x00" * 9 + b"\xff\xd9"
     zero = make_jpeg_header(0, 48)
     for data in (no_sof, zero):
         assert rejection_reason(chat_dir, data) == "not_an_image"
 
 
-def test_r1_n2_fill_byte_run_is_cheap(chat_dir):
+def test_fill_byte_run_is_cheap(chat_dir):
     data = b"\xff\xd8" + b"\xff" * (4 * 1024 * 1024 + 512 * 1024)
     started = time.monotonic()
     assert rejection_reason(chat_dir, data) == "not_an_image"
     assert time.monotonic() - started < 0.3   # measured 0.71 s in jpeg_dimensions before the fix
 
 
-# --- n1: the voice cap is decided by the real audio --------------------------------------
+# --- the voice cap is decided by the real audio --------------------------------------
 
 def patch_mvhd_duration(data: bytes, seconds: int) -> bytes:
     offset = data.index(b"mvhd") + 4
@@ -153,27 +154,27 @@ def patch_mvhd_duration(data: bytes, seconds: int) -> bytes:
     return data[:offset + 16] + struct.pack(">I", seconds * timescale) + data[offset + 20:]
 
 
-def test_r1_n1_patched_mvhd_cannot_shorten_a_long_recording(chat_dir):
+def test_patched_mvhd_cannot_shorten_a_long_recording(chat_dir):
     patched = patch_mvhd_duration(make_real_m4a(200.0), 5)
     assert rejection_reason(chat_dir, patched, "voice", 5.0) == "too_long"
 
 
-def test_r1_n1_junk_appended_cannot_bypass_the_box_tree(chat_dir):
+def test_junk_appended_cannot_bypass_the_box_tree(chat_dir):
     assert rejection_reason(chat_dir, make_real_m4a(200.0) + b"junk", "voice", 5.0) == "not_mp4_audio"
     assert rejection_reason(chat_dir, make_mp4(2.0) + b"junk", "voice", 2.0) == "not_mp4_audio"
 
 
-def test_r1_n1_voice_cap_is_180_seconds(chat_dir):
+def test_voice_cap_is_180_seconds(chat_dir):
     assert rejection_reason(chat_dir, make_real_m4a(182.0), "voice") == "too_long"
     kept = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_real_m4a(170.0)), "voice", None, 170.0)
     assert 169.0 < kept["duration_s"] < 181.0
 
 
-def test_r1_n1_a_sound_track_without_samples_has_no_duration(chat_dir):
+def test_a_sound_track_without_samples_has_no_duration(chat_dir):
     assert rejection_reason(chat_dir, make_m4a(0.0), "voice", 3.0) == "no_duration"
 
 
-# --- n3: document names ------------------------------------------------------------------
+# --- document names ------------------------------------------------------------------
 
 @pytest.mark.parametrize("raw,expected", [
     ("\u53d1\u7968.txt", "document.txt"),
@@ -184,18 +185,18 @@ def test_r1_n1_a_sound_track_without_samples_has_no_duration(chat_dir):
     ("\u6c6a notes 2026.txt", "notes 2026.txt"),
     ("evil.exe", None),
 ])
-def test_r1_n3_names_fall_back_and_never_start_with_a_dash(raw, expected):
+def test_names_fall_back_and_never_start_with_a_dash(raw, expected):
     assert sanitize_document_name(raw) == expected
 
 
-def test_r1_n3_all_non_ascii_document_is_stored(chat_dir):
+def test_all_non_ascii_document_is_stored(chat_dir):
     sidecar = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, b"hello"), "document", "\u53d1\u7968.txt", None)
     assert sidecar["name"] == "document.txt"
 
 
-# --- n5: content is durable before its sidecar --------------------------------------------
+# --- content is durable before its sidecar --------------------------------------------
 
-def test_r1_n5_content_and_dir_fsynced_before_the_sidecar(chat_dir):
+def test_content_and_dir_fsynced_before_the_sidecar(chat_dir):
     order = []
     real_fsync_path, real_write_sidecar = chat_media_store.fsync_path, chat_media_store.write_sidecar
 
@@ -214,7 +215,7 @@ def test_r1_n5_content_and_dir_fsynced_before_the_sidecar(chat_dir):
     assert order[1][1] == "media"
 
 
-# --- S3: retention never loses an undelivered message --------------------------------------
+# --- retention never loses an undelivered message --------------------------------------
 
 def sent_item(chat_dir, client_msg_id, created_hours_ago, sidecar_written_hours_ago):
     sidecar = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_jpeg_header()), "photo", None, None)
@@ -248,7 +249,7 @@ def sweep_with_budget(chat_dir, items_allowed):
         return chat_media_store.sweep_media(chat_dir, time.time())
 
 
-def test_r1_s3_item_whose_spool_file_waits_is_never_evicted(chat_dir):
+def test_item_whose_spool_file_waits_is_never_evicted(chat_dir):
     waiting = sent_item(chat_dir, "holiday_0001", 3, 3)
     spool(chat_dir, "holiday_0001")
     fetched = sent_item(chat_dir, "older_00001", 4, 4)
@@ -257,13 +258,13 @@ def test_r1_s3_item_whose_spool_file_waits_is_never_evicted(chat_dir):
     assert counts["over_budget"] == 1
 
 
-def test_r1_s3_recently_sent_item_is_never_evicted(chat_dir):
+def test_recently_sent_item_is_never_evicted(chat_dir):
     just_sent = sent_item(chat_dir, "late_send_01", 1.9, 0.01)   # uploaded long ago, marked sent just now
     sweep_with_budget(chat_dir, 0)
     assert alive(chat_dir, just_sent)
 
 
-def test_r1_s3_unreadable_inbound_protects_every_sent_item(chat_dir):
+def test_unreadable_inbound_protects_every_sent_item(chat_dir):
     item = sent_item(chat_dir, "message_0001", 3, 3)
     inbound = chat_dir / "inbound"
     inbound.mkdir(mode=0o700)
@@ -275,8 +276,8 @@ def test_r1_s3_unreadable_inbound_protects_every_sent_item(chat_dir):
     assert alive(chat_dir, item)
 
 
-def test_r1_s3_abandoned_pending_uploads_never_cost_history(chat_dir):
-    """Restated for audit r2 n8: pending bytes count only against the pending ceiling, never the history budget."""
+def test_abandoned_pending_uploads_never_cost_history(chat_dir):
+    """Pending bytes count only against the pending ceiling, never the history budget."""
     size = len(make_jpeg_header())
     history = sent_item(chat_dir, "message_0001", 5, 5)
     abandoned = [pending_item(chat_dir, 30) for _ in range(3)]
@@ -288,7 +289,7 @@ def test_r1_s3_abandoned_pending_uploads_never_cost_history(chat_dir):
     assert counts["over_budget"] == 2
 
 
-def test_r1_s3_pending_ceiling_is_its_own_budget(chat_dir):
+def test_pending_ceiling_is_its_own_budget(chat_dir):
     size = len(make_jpeg_header())
     pending = [pending_item(chat_dir, 30) for _ in range(3)]
     assert chat_media_store.pending_upload_bytes(chat_dir, time.time()) == 3 * size
@@ -297,7 +298,7 @@ def test_r1_s3_pending_ceiling_is_its_own_budget(chat_dir):
     assert sum(alive(chat_dir, record) for record in pending) == 1
 
 
-def test_r1_s3_pending_removal_rechecks_the_state_under_the_lock(chat_dir):
+def test_pending_removal_rechecks_the_state_under_the_lock(chat_dir):
     item = pending_item(chat_dir, 3 * 60)
     chat_media_store.mark_sent(chat_dir, item["media_id"], "message_0009")   # a send won the race
     assert chat_media_sweep.remove_if_still_pending(chat_dir, item["media_id"]) is False

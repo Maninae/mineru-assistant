@@ -13,9 +13,8 @@ Kinds (decided from bytes, never from a header or a name):
   - photo (`lib/chat_media_photo.py`): pixel dimensions gated before any decode; a
     structurally valid JPEG up to 4096 px is kept, anything else (PNG/GIF/WebP/HEIC, or
     a larger JPEG) becomes a JPEG of at most 4096 px via sips; final JPEG <= 20 MiB.
-  - voice (`lib/chat_media_voice.py`): ISO-BMFF whose box tree walks to an audio track
-    and no video track; `int(duration) <= 180` with the duration the largest of afinfo,
-    the boxes and the client hint.
+  - voice (`lib/chat_media_voice.py`, which owns the length rule): ISO-BMFF whose box
+    tree walks to an AAC or Opus audio track and no video track; `int(duration) <= 180`.
   - video: ISO-BMFF (not a HEIF major brand); brand `qt  ` -> .mov, else .mp4.
   - document: by the sanitized name's extension, with a content check.
 Rejections carry a short machine reason; nothing here logs names, captions or bytes.

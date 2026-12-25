@@ -1,4 +1,4 @@
-"""Retention for the web chat media store (contract section 7): one pass, called by the web app's thread.
+"""Retention for the web chat media store (app/CLAUDE.md contract #20, Retention): one pass, called by the web app's thread.
 
 Rules, each counted in the returned dict:
   - `tmp`: entries in `.tmp/` older than 1 h (an upload in flight is younger than its 600 s deadline).
@@ -8,12 +8,12 @@ Rules, each counted in the returned dict:
     (1 GiB), the oldest pending ones past their grace; while sent and outbound content
     exceeds STORE_BUDGET_BYTES (2 GiB), the oldest evictable sent/outbound items. Pending
     bytes never count against the sent budget, so an unsent upload cannot push delivered
-    history out (audit r2 n8).
+    history out.
   - `orphans`: content files with no valid sidecar, and invalid sidecars, older than 1 h.
   - `protection_lapsed`: sent items that were protected only by a waiting spool file and
     whose sidecar was last written over PROTECTED_MAX_SECONDS (24 h) ago; they become
-    evictable again (audit r2 n10). The retention thread logs this count as a warning.
-Never evicted for budget (audit r1 S3): a sent item whose `client_msg_id` still has a
+    evictable again. The retention thread logs this count as a warning.
+Never evicted for budget: a sent item whose `client_msg_id` still has a
 spool file in `<chat_dir>/inbound/` (the daemon has not fetched it; an unreadable
 `inbound/` protects every sent item), for at most 24 h; any sent/outbound item whose
 sidecar was written less than YOUNG_ITEM_SECONDS ago; a pending upload younger than

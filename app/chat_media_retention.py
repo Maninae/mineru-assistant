@@ -1,4 +1,4 @@
-"""Background retention for the web chat media store (Phase 3 contract section 7).
+"""Background retention for the web chat media store (app/CLAUDE.md contract #20, Retention).
 
 One daemon thread, started by server.main only when the passphrase gate is on:
 it runs `chat_media_store.sweep_media` at start and every 10 minutes. The rules
