@@ -20,7 +20,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_chat_endpoints import ChatHttpTestBase  # noqa: E402
-from test_chat_media_helpers import make_jpeg_header, make_m4a  # noqa: E402
+from test_chat_media_helpers import make_jpeg_header, make_m4a, make_real_m4a  # noqa: E402
 
 import chat_media_endpoint  # noqa: E402
 import chat_upload_endpoint  # noqa: E402
@@ -216,8 +216,9 @@ class UploadStoreTest(ChatMediaHttpTestBase):
         self.assertEqual(self.temp_entries(), [])
 
     def test_voice_and_document_uploads(self):
-        voice = self.upload_ok("voice", make_m4a(3.0), "&duration=2.9")
-        self.assertEqual((voice["mime"], voice["duration_s"], voice["name"]), ("audio/mp4", 3.0, None))
+        voice = self.upload_ok("voice", make_real_m4a(3.0), "&duration=2.9")
+        self.assertEqual((voice["mime"], voice["name"]), ("audio/mp4", None))
+        self.assertAlmostEqual(voice["duration_s"], 3.0, delta=0.2)
         document = self.upload_ok("document", b"%PDF-1.5 x", "&name=" + SECRET_NAME)
         self.assertEqual(document["name"], SECRET_NAME)
         joined = "\n".join(self.log_lines)

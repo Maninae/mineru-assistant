@@ -10,76 +10,51 @@ the layout directly, see `lib/chat_media_sidecar.py`):
   - `sweep_media(chat_dir, now) -> counts` (retention, `lib/chat_media_sweep.py`)
 
 Kinds (decided from bytes, never from a header or a name):
-  - photo: JPEG kept; PNG/GIF/WebP/HEIC converted to JPEG by sips; final JPEG <= 20 MiB.
-  - voice: ISO-BMFF with an audio track and no video track (brand fallback when the
-    box tree cannot be walked); 0 < duration <= 185 s (box durations first, client hint last).
+  - photo (`lib/chat_media_photo.py`): pixel dimensions gated before any decode; a
+    structurally valid JPEG up to 4096 px is kept, anything else (PNG/GIF/WebP/HEIC, or
+    a larger JPEG) becomes a JPEG of at most 4096 px via sips; final JPEG <= 20 MiB.
+  - voice (`lib/chat_media_voice.py`): ISO-BMFF whose box tree walks to an audio track
+    and no video track; `int(duration) <= 180` with the duration the largest of afinfo,
+    the boxes and the client hint.
   - video: ISO-BMFF (not a HEIF major brand); brand `qt  ` -> .mov, else .mp4.
   - document: by the sanitized name's extension, with a content check.
 Rejections carry a short machine reason; nothing here logs names, captions or bytes.
+Content is fsynced (file and directory) before its sidecar is written.
 
 Python 3.9, stdlib only.
 """
 
-import math
 import os
 import secrets
 import shutil
 import stat
-import threading
 from pathlib import Path
 from typing import Dict, Optional
 
 from lib import chat_event_log
-from lib.chat_media_convert import ConversionFailed, convert_to_jpeg
 from lib.chat_media_isobmff import IsoBmffMalformed, read_ftyp_brands, summarize_isobmff
+from lib.chat_media_photo import (  # noqa: F401  (PHOTO_FINAL_MAX_BYTES, read_head re-exported)
+    PHOTO_FINAL_MAX_BYTES, convert_photo, read_head, remove_quietly, sniff_outbound_photo, sniff_photo,
+)
 from lib.chat_media_sidecar import (  # noqa: F401  (re-exported public API)
-    MEDIA_FILE_MODE, SIDECAR_SUFFIX, content_path, ensure_media_dir, is_valid_media_id, media_dir_of, open_content, sidecar_path,
-    new_sidecar_record, open_owned_regular_file, read_sidecar, temp_dir_of, write_sidecar,
+    MEDIA_FILE_MODE, SIDECAR_LOCK, SIDECAR_SUFFIX, content_path, ensure_media_dir, fsync_path, is_valid_media_id,
+    media_dir_of, open_content, sidecar_path, new_sidecar_record, open_owned_regular_file, read_sidecar,
+    temp_dir_of, write_sidecar,
 )
-from lib.chat_media_sniff import (
-    DOCUMENT_MIME_BY_EXT, HEIF_BRANDS, QUICKTIME_BRAND, VOICE_FALLBACK_BRANDS, DocumentRejected, check_document,
-    detect_image_format, image_dimensions, is_heif_brand_set, sanitize_document_name,
+from lib.chat_media_sniff import (  # noqa: F401  (sanitize_document_name re-exported)
+    DOCUMENT_MIME_BY_EXT, HEIF_BRANDS, QUICKTIME_BRAND, DocumentRejected, check_document, detect_image_format,
+    sanitize_document_name,
 )
-from lib.chat_media_sweep import sweep_media  # noqa: F401  (re-exported)
+from lib.chat_media_sweep import PENDING_BUDGET_BYTES, pending_upload_bytes, sweep_media  # noqa: F401  (re-exported)
+from lib.chat_media_types import MediaRejected, SniffResult  # noqa: F401  (re-exported)
+from lib.chat_media_voice import VOICE_MAX_DURATION_SECONDS, sniff_voice  # noqa: F401  (re-exported)
 
 MIB = 1024 * 1024
 UPLOAD_INPUT_CAPS = {"photo": 25 * MIB, "voice": 10 * MIB, "video": 100 * MIB, "document": 20 * MIB}
-PHOTO_FINAL_MAX_BYTES = 20 * MIB
 OUTBOUND_CAPS = {"photo": 25 * MIB, "video": 100 * MIB}
-MAX_VOICE_SECONDS = 185.0
 MAX_CAPTION_CHARS = 8000
 COPY_CHUNK_BYTES = 64 * 1024
-RASTER_MIME_EXT = {
-    "jpeg": ("image/jpeg", ".jpg"),
-    "png": ("image/png", ".png"),
-    "gif": ("image/gif", ".gif"),
-    "webp": ("image/webp", ".webp"),
-}
 MEDIA_EVENT_ORIGIN = "delivery"
-SIDECAR_LOCK = threading.Lock()   # mark_sent read-modify-write
-
-
-class MediaRejected(Exception):
-    """An upload or outbound file failed its checks; `reason` is a short machine string."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
-
-
-class SniffResult:
-    """What the bytes are. `source_format` is the input's format (photos may still need conversion)."""
-
-    __slots__ = ("kind", "mime", "ext", "source_format", "duration_s", "width", "height", "name")
-
-    def __init__(self, kind: str, mime: str, ext: str, source_format: str, duration_s: Optional[float] = None,
-                 width: Optional[int] = None, height: Optional[int] = None, name: Optional[str] = None) -> None:
-        self.kind, self.mime, self.ext, self.source_format = kind, mime, ext, source_format
-        self.duration_s, self.width, self.height, self.name = duration_s, width, height, name
-
-    @property
-    def needs_conversion(self) -> bool:
-        return self.kind == "photo" and self.source_format != "jpeg"
 
 
 def file_size_of(path: Path) -> int:
@@ -87,11 +62,6 @@ def file_size_of(path: Path) -> int:
     if not stat.S_ISREG(info.st_mode):
         raise MediaRejected("not_regular")
     return info.st_size
-
-
-def read_head(path: Path, count: int = 64) -> bytes:
-    with open(path, "rb") as handle:
-        return handle.read(count)
 
 
 def summarize_or_none(path: Path, size: int):
@@ -106,47 +76,6 @@ def summarize_or_none(path: Path, size: int):
 def ftyp_brands(path: Path, size: int):
     with open(path, "rb") as handle:
         return read_ftyp_brands(handle, size)
-
-
-def valid_duration_hint(duration_hint: Optional[float]) -> Optional[float]:
-    if isinstance(duration_hint, (int, float)) and math.isfinite(duration_hint) and duration_hint > 0:
-        return float(duration_hint)
-    return None
-
-
-def sniff_photo(path: Path, size: int) -> SniffResult:
-    image_format = detect_image_format(read_head(path))
-    if image_format is None:
-        brands = ftyp_brands(path, size)
-        if brands is None or not is_heif_brand_set(brands):
-            raise MediaRejected("not_an_image")
-        return SniffResult("photo", "image/jpeg", ".jpg", "heif")
-    width, height = image_dimensions(path, image_format)
-    return SniffResult("photo", "image/jpeg", ".jpg", image_format, width=width, height=height)
-
-
-def sniff_voice(path: Path, size: int, duration_hint: Optional[float]) -> SniffResult:
-    brands = ftyp_brands(path, size)
-    if brands is None:
-        raise MediaRejected("not_mp4_audio")
-    summary = summarize_or_none(path, size)
-    duration = None
-    if summary is not None and summary.saw_moov and summary.tracks:
-        handlers = summary.handler_types
-        if b"vide" in handlers:
-            raise MediaRejected("voice_has_video")
-        if b"soun" not in handlers:
-            raise MediaRejected("voice_no_audio")
-        duration = summary.duration_seconds()
-    elif not any(brand in VOICE_FALLBACK_BRANDS for brand in brands):
-        raise MediaRejected("not_mp4_audio")
-    if not duration:
-        duration = valid_duration_hint(duration_hint)
-    if duration is None or not math.isfinite(duration) or duration <= 0:
-        raise MediaRejected("no_duration")
-    if duration > MAX_VOICE_SECONDS:
-        raise MediaRejected("voice_too_long")
-    return SniffResult("voice", "audio/mp4", ".m4a", "isobmff", duration_s=round(duration, 3))
 
 
 def sniff_video(path: Path, size: int) -> SniffResult:
@@ -199,13 +128,6 @@ def sniff_upload(path: Path, kind: str, duration_hint: Optional[float], name: Op
     return sniff_document(Path(path), name)
 
 
-def remove_quietly(path: Path) -> None:
-    try:
-        os.unlink(str(path))
-    except OSError:
-        pass
-
-
 def new_media_id(chat_dir: Path) -> str:
     """A fresh id with no file of that name yet."""
     for _ in range(8):
@@ -213,24 +135,6 @@ def new_media_id(chat_dir: Path) -> str:
         if not any(entry.name.startswith(media_id) for entry in os.scandir(media_dir_of(chat_dir))):
             return media_id
     raise OSError("no free media id")
-
-
-def convert_photo(chat_dir: Path, tmp_path: Path) -> Path:
-    """sips the upload to a JPEG inside `.tmp/`; returns the JPEG path (re-sniffed). Raises MediaRejected."""
-    output_path = temp_dir_of(chat_dir) / ("%s.conv.jpg" % secrets.token_hex(8))
-    try:
-        convert_to_jpeg(Path(tmp_path), output_path)
-        if os.path.islink(output_path) or detect_image_format(read_head(output_path)) != "jpeg":
-            raise MediaRejected("convert_failed")
-        if file_size_of(output_path) > PHOTO_FINAL_MAX_BYTES:
-            raise MediaRejected("too_large")
-    except ConversionFailed as failed:
-        remove_quietly(output_path)
-        raise MediaRejected(str(failed))
-    except BaseException:
-        remove_quietly(output_path)
-        raise
-    return output_path
 
 
 def finalize_upload(chat_dir: Path, tmp_path: Path, kind: str, name: Optional[str],
@@ -249,15 +153,16 @@ def finalize_upload(chat_dir: Path, tmp_path: Path, kind: str, name: Optional[st
         result = sniff_upload(tmp_path, kind, duration_hint, name)
         width, height = result.width, result.height
         if result.needs_conversion:
-            content_source = convert_photo(chat_dir, tmp_path)
-            width, height = image_dimensions(content_source, "jpeg")
+            content_source, (width, height) = convert_photo(chat_dir, tmp_path, result)
         size = file_size_of(content_source)
         os.chmod(str(content_source), MEDIA_FILE_MODE)
         media_id = new_media_id(chat_dir)
         record = new_sidecar_record(media_id, result.kind, result.mime, result.ext, size, "upload",
                                     duration_s=result.duration_s, width=width, height=height, name=result.name)
+        fsync_path(content_source)
         os.replace(str(content_source), str(content_path(chat_dir, record)))
         try:
+            fsync_path(media_dir_of(chat_dir))
             write_sidecar(chat_dir, record)
         except BaseException:
             remove_quietly(content_path(chat_dir, record))
@@ -308,9 +213,7 @@ def sniff_outbound(path: Path, size: int) -> SniffResult:
     if image_format is not None:
         if size > OUTBOUND_CAPS["photo"]:
             raise MediaRejected("too_large")
-        mime, ext = RASTER_MIME_EXT[image_format]
-        width, height = image_dimensions(path, image_format)
-        return SniffResult("photo", mime, ext, image_format, width=width, height=height)
+        return sniff_outbound_photo(path, image_format)
     result = sniff_video(path, size)
     if size > OUTBOUND_CAPS["video"]:
         raise MediaRejected("too_large")
@@ -326,6 +229,7 @@ def store_outbound_media(chat_dir: Path, src_path: Path, caption: Optional[str])
     except (OSError, PermissionError):
         raise MediaRejected("unreadable_source")
     staged = temp_dir_of(chat_dir) / ("%s.out.part" % secrets.token_hex(8))
+    content_source = None
     try:
         try:
             if info.st_size > max(OUTBOUND_CAPS.values()):
@@ -337,13 +241,22 @@ def store_outbound_media(chat_dir: Path, src_path: Path, caption: Optional[str])
         if size == 0:
             raise MediaRejected("empty")
         result = sniff_outbound(staged, size)
+        content_source, width, height = staged, result.width, result.height
+        if result.needs_resize:   # an outbound photo keeps its format unless it is over the stored edge
+            content_source, (width, height) = convert_photo(chat_dir, staged, result)
+            os.chmod(str(content_source), MEDIA_FILE_MODE)
+            fsync_path(content_source)
+            size = file_size_of(content_source)
         media_id = new_media_id(chat_dir)
         record = new_sidecar_record(media_id, result.kind, result.mime, result.ext, size, "outbound",
-                                    duration_s=result.duration_s, width=result.width, height=result.height)
-        os.replace(str(staged), str(content_path(chat_dir, record)))
+                                    duration_s=result.duration_s, width=width, height=height)
+        os.replace(str(content_source), str(content_path(chat_dir, record)))
+        fsync_path(media_dir_of(chat_dir))
         write_sidecar(chat_dir, record)
     finally:
         remove_quietly(staged)
+        if content_source is not None and content_source != staged:
+            remove_quietly(content_source)
     body = caption[:MAX_CAPTION_CHARS] if isinstance(caption, str) and caption.strip() else None
     meta = {key: record[key] for key in ("media_id", "kind", "mime", "size", "width", "height")}
     return chat_event_log.append_event(chat_dir, "media", MEDIA_EVENT_ORIGIN, body=body, meta=meta)

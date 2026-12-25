@@ -25,10 +25,12 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _app_test_setup  # noqa: E402,F401
 
-from lib import chat_event_log, chat_media_convert, chat_media_isobmff, chat_media_store, chat_media_sweep  # noqa: E402
+from lib import (  # noqa: E402
+    chat_event_log, chat_media_convert, chat_media_isobmff, chat_media_store, chat_media_sweep, chat_media_voice,
+)
 from lib.chat_media_sniff import sanitize_document_name  # noqa: E402
 from test_chat_media_helpers import (  # noqa: E402
-    box, ftyp, make_gif, make_jpeg_header, make_m4a, make_mp4, make_png, make_webp_vp8x, mvhd, trak,
+    box, ftyp, make_gif, make_jpeg_header, make_m4a, make_mp4, make_png, make_real_m4a, make_webp_vp8x, mvhd, trak,
 )
 
 SIPS_AVAILABLE = os.path.exists("/usr/bin/sips")
@@ -178,38 +180,59 @@ def test_real_sips_heic_to_jpeg(chat_dir, tmp_path):
 
 # --- voice / ISO-BMFF -------------------------------------------------------------
 
+def afinfo_says(seconds):
+    """Stand in for afinfo on a synthetic (undecodable) M4A whose box tree is what the test is about."""
+    return mock.patch.object(chat_media_voice, "probe_audio_duration", return_value=seconds)
+
+
 def test_voice_duration_from_mvhd(chat_dir):
-    sidecar = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_m4a(4.5)), "voice", None, 99.0)
+    with afinfo_says(4.4):
+        sidecar = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_m4a(4.5)), "voice", None, 3.0)
     assert (sidecar["mime"], sidecar["ext"], sidecar["duration_s"]) == ("audio/mp4", ".m4a", 4.5)
 
 
 def test_voice_duration_from_fragments(chat_dir):
-    sidecar = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_m4a(6.0, fragmented=True)), "voice", None, None)
+    with afinfo_says(1.0):
+        sidecar = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_m4a(6.0, fragmented=True)), "voice", None, None)
     assert abs(sidecar["duration_s"] - 6.0) < 0.05
 
 
+def test_voice_real_file_duration_from_afinfo(chat_dir):
+    sidecar = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_real_m4a(3.0)), "voice", None, None)
+    assert abs(sidecar["duration_s"] - 3.0) < 0.2   # mvhd includes the AAC priming frames
+
+
 def test_voice_with_video_track_rejected(chat_dir):
-    with pytest.raises(chat_media_store.MediaRejected) as rejected:
+    with afinfo_says(3.0), pytest.raises(chat_media_store.MediaRejected) as rejected:
         chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_m4a(with_video=True)), "voice", None, 3.0)
     assert rejected.value.reason == "voice_has_video"
 
 
 def test_voice_too_long_and_zero_rejected(chat_dir):
-    for data, hint, reason in ((make_m4a(186.0), None, "voice_too_long"),
-                               (make_m4a(0.0), None, "no_duration"),
-                               (make_m4a(0.0), 190.0, "voice_too_long")):
-        with pytest.raises(chat_media_store.MediaRejected) as rejected:
+    for data, afinfo_seconds, hint, reason in ((make_m4a(181.0), 181.0, None, "too_long"),
+                                               (make_m4a(0.0), None, 2.0, "no_duration"),
+                                               (make_m4a(0.0), 3.0, 190.0, "too_long")):
+        with afinfo_says(afinfo_seconds), pytest.raises(chat_media_store.MediaRejected) as rejected:
             chat_media_store.finalize_upload(chat_dir, stage(chat_dir, data), "voice", None, hint)
         assert rejected.value.reason == reason
 
 
-def test_voice_unwalkable_tree_falls_back_to_brand_and_hint(chat_dir):
+def test_voice_cap_is_int_of_duration_at_most_180(chat_dir):
+    with afinfo_says(180.999):
+        sidecar = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_m4a(180.5)), "voice", None, None)
+    assert sidecar["duration_s"] == 180.999
+    with afinfo_says(181.0), pytest.raises(chat_media_store.MediaRejected) as rejected:
+        chat_media_store.finalize_upload(chat_dir, stage(chat_dir, make_m4a(180.5)), "voice", None, None)
+    assert rejected.value.reason == "too_long"
+
+
+def test_voice_unwalkable_tree_is_rejected(chat_dir):
     broken = ftyp(b"M4A ") + b"\x00\x00\xff\xffmoov" + b"\x00" * 20   # moov claims more than the file
-    sidecar = chat_media_store.finalize_upload(chat_dir, stage(chat_dir, broken), "voice", None, 2.5)
-    assert sidecar["duration_s"] == 2.5
     unknown_brand = ftyp(b"zzzz", [b"zzzz"]) + b"\x00\x00\xff\xffmoov"
-    with pytest.raises(chat_media_store.MediaRejected):
-        chat_media_store.finalize_upload(chat_dir, stage(chat_dir, unknown_brand), "voice", None, 2.5)
+    for data in (broken, unknown_brand):
+        with afinfo_says(2.5), pytest.raises(chat_media_store.MediaRejected) as rejected:
+            chat_media_store.finalize_upload(chat_dir, stage(chat_dir, data), "voice", None, 2.5)
+        assert rejected.value.reason == "not_mp4_audio"
 
 
 def test_voice_not_isobmff_rejected(chat_dir):
@@ -274,7 +297,7 @@ def test_video_mp4_and_mov(chat_dir):
     ("na\u0308me  with   spaces.csv", "nme with spaces.csv"),
     ("evil\r\nX-Header: 1.txt", "evilX-Header 1.txt"),
     ("a" * 300 + ".json", "a" * 115 + ".json"),
-    ("archive.zip", None), (".pdf", None), ("noext", None), ("\u202ereport.txt", "report.txt"), (5, None),
+    ("archive.zip", None), (".pdf", "document.pdf"), ("noext", None), ("\u202ereport.txt", "report.txt"), (5, None),
 ])
 def test_document_name_sanitizing(raw, expected):
     assert sanitize_document_name(raw) == expected
@@ -472,7 +495,8 @@ def test_sweep_over_budget_removes_oldest_sent_first(chat_dir):
     for index in range(3):
         sidecar = make_upload(chat_dir)
         chat_media_store.mark_sent(chat_dir, sidecar["media_id"], "message_000%d" % index)
-        set_created(chat_dir, sidecar, 1000 - index * 100)
+        set_created(chat_dir, sidecar, 2 * 3600 + 1000 - index * 100)   # past the 1 h "young" protection
+        age(chat_media_store.sidecar_path(chat_dir, sidecar["media_id"]), 2 * 3600)
         items.append(sidecar)
     size = items[0]["size"]
     with mock.patch.object(chat_media_sweep, "STORE_BUDGET_BYTES", size * 2):

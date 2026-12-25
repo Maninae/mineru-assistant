@@ -1,10 +1,15 @@
 """Byte builders for the chat media tests (no test cases here): ISO-BMFF boxes, PNG, JPEG, GIF, WebP.
 
-Every file is synthesized in memory, so the tests need no fixtures and no network.
+Every file is synthesized in memory (a real AAC file via macOS `afconvert`), so the tests need no fixtures and no network.
 """
 
+import math
 import struct
+import subprocess
+import tempfile
+import wave
 import zlib
+from pathlib import Path
 from typing import List, Optional
 
 
@@ -96,3 +101,27 @@ def make_gif(width: int = 5, height: int = 7) -> bytes:
 def make_webp_vp8x(width: int = 9, height: int = 11) -> bytes:
     vp8x = b"VP8X" + struct.pack("<I", 10) + b"\x00\x00\x00\x00" + (width - 1).to_bytes(3, "little") + (height - 1).to_bytes(3, "little")
     return b"RIFF" + struct.pack("<I", 4 + len(vp8x)) + b"WEBP" + vp8x
+
+
+AFCONVERT_BINARY = "/usr/bin/afconvert"
+REAL_AUDIO_SAMPLE_RATE = 16000
+_REAL_M4A_CACHE = {}
+
+
+def make_real_m4a(seconds: float) -> bytes:
+    """A real AAC .m4a of `seconds` of tone (stdlib `wave` + macOS `afconvert`), so `afinfo` can read it."""
+    key = round(seconds, 3)
+    if key not in _REAL_M4A_CACHE:
+        with tempfile.TemporaryDirectory(prefix="real-m4a-") as work:
+            wav_path, m4a_path = Path(work) / "tone.wav", Path(work) / "tone.m4a"
+            frames = int(seconds * REAL_AUDIO_SAMPLE_RATE)
+            samples = b"".join(struct.pack("<h", int(8000 * math.sin(index / 8.0))) for index in range(frames))
+            with wave.open(str(wav_path), "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(REAL_AUDIO_SAMPLE_RATE)
+                wav.writeframes(samples)
+            subprocess.run([AFCONVERT_BINARY, "-f", "m4af", "-d", "aac", str(wav_path), str(m4a_path)],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+            _REAL_M4A_CACHE[key] = m4a_path.read_bytes()
+    return _REAL_M4A_CACHE[key]

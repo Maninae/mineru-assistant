@@ -18,7 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_chat_media_upload import ChatMediaHttpTestBase  # noqa: E402
-from test_chat_media_helpers import make_jpeg_header, make_m4a, make_mp4, make_png  # noqa: E402
+from test_chat_media_helpers import make_jpeg_header, make_mp4, make_png, make_real_m4a  # noqa: E402
 
 import chat_endpoints  # noqa: E402
 import chat_spool  # noqa: E402
@@ -54,17 +54,18 @@ class SendAttachmentsTest(ChatMediaHttpTestBase):
         self.assertEqual(len(self.spool_records()), 1)
 
     def test_voice_send_with_empty_text(self):
-        voice = self.upload_ok("voice", make_m4a(2.0))
+        voice = self.upload_ok("voice", make_real_m4a(2.0))
         self.assertEqual(self.send_media("voice_0001", [voice["media_id"]])[0], 200)
         [record] = self.spool_records()
-        self.assertEqual((record["attachments"][0]["ext"], record["attachments"][0]["duration_s"]), (".m4a", 2.0))
+        self.assertEqual(record["attachments"][0]["ext"], ".m4a")
+        self.assertAlmostEqual(record["attachments"][0]["duration_s"], 2.0, delta=0.2)
         self.assertEqual(self.send("text_00001", text="")[0], 400)   # no attachments: Phase 2 rule unchanged
 
     def test_bad_attachments(self):
         photo = self.upload_ok("photo")["media_id"]
         second = self.upload_ok("photo")["media_id"]
-        voice = self.upload_ok("voice", make_m4a(2.0))["media_id"]
-        voice_two = self.upload_ok("voice", make_m4a(2.0))["media_id"]
+        voice = self.upload_ok("voice", make_real_m4a(2.0))["media_id"]
+        voice_two = self.upload_ok("voice", make_real_m4a(2.0))["media_id"]
         document = self.upload_ok("document", b"hello", "&name=a.txt")["media_id"]
         cases = [
             [photo, voice], [voice, voice_two], [document, document], [photo, photo],

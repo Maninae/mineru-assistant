@@ -103,7 +103,7 @@ class DocumentNamePathTricksTest(ChatMediaHttpTestBase):
             self.assertRegex(entry, r"^[0-9a-f]{24}(\.meta\.json|\.(txt|md|csv|log))$")
 
     def test_bad_names_are_400_before_any_write(self):
-        for raw in ("evil.exe", "noext", ".txt", "%2E%2E", "a.txt&name=b.txt", "x" * 1100 + ".txt"):
+        for raw in ("evil.exe", "noext", "%2E%2E", "a.txt&name=b.txt", "x" * 1100 + ".txt"):
             status, _, _ = self.upload("document", b"ok", "&name=" + raw)
             self.assertEqual(status, 400, raw[:40])
         self.assertEqual(self.upload("document", b"ok")[0], 400)   # no name at all

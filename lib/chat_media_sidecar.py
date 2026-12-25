@@ -18,6 +18,7 @@ import math
 import os
 import re
 import stat
+import threading
 import time
 from pathlib import Path
 from typing import Dict, Optional, Tuple
@@ -33,6 +34,8 @@ MEDIA_DIR_MODE = 0o700
 MEDIA_FILE_MODE = 0o600
 MAX_SIDECAR_BYTES = 8 * 1024
 MEDIA_ID_PATTERN = re.compile(r"[0-9a-f]{24}")
+# Every read-modify-write of a sidecar (mark_sent, and the sweep's re-check before it removes an item).
+SIDECAR_LOCK = threading.Lock()
 CLIENT_MSG_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{8,64}")
 
 KINDS = ("photo", "voice", "video", "document")
@@ -207,6 +210,15 @@ def write_private_file_atomically(temp_path: Path, final_path: Path, data: bytes
         except OSError:
             pass
         raise
+
+
+def fsync_path(path: Path) -> None:
+    """fsync a file or directory we own (O_NOFOLLOW), so it is durable before a sidecar names it."""
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def write_sidecar(chat_dir: Path, record: Dict) -> Dict:
