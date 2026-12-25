@@ -21,6 +21,12 @@
  *   shorter than that baseline): CSS drops the composer's bottom safe-area pad.
  * - The message list keeps its distance from the bottom across every resize
  *   (keyboard open/close, composer growth), so nothing jumps.
+ * - Telegram-style dismiss (phone layout, composer focused): a clear downward
+ *   drag on the message list, or a plain tap on it (bubble text included),
+ *   blurs the composer, which closes the keyboard. Listeners are passive, so
+ *   the native scroll still happens; an upward drag (towards newer messages)
+ *   never dismisses, nor does the tap that stops a flick. Taps on controls,
+ *   links and code keep their meaning.
  */
 (function () {
   'use strict';
@@ -28,6 +34,67 @@
   // A viewport this much shorter than the window means a keyboard, not browser chrome.
   const KEYBOARD_MIN_HEIGHT_PX = 120;
   const BLUR_SETTLE_DELAYS_MS = [0, 120, 400];
+  // Keyboard dismiss: a drag this far down, mostly vertical, closes the keyboard.
+  const DISMISS_DRAG_MIN_PX = 36;
+  const DISMISS_MAX_SLOPE = 0.6;          // |dx| / dy above this reads as a sideways swipe
+  const TAP_MAX_MOVE_PX = 10;
+  const TAP_MAX_DURATION_MS = 350;       // shorter than a long press
+  // A touch this soon after a scroll is stopping a flick, not tapping.
+  const SCROLL_STOP_WINDOW_MS = 150;
+  const LEFT_EDGE_ZONE_PX = 24;          // chat_outer_pane.js owns touches that start here
+  // A tap on these keeps its own meaning; a tap anywhere else in the list (bubble text included) dismisses.
+  const TAP_KEEPS_KEYBOARD_SELECTOR = 'button, a, summary, input, textarea, pre, code, .chat-table-wrap';
+
+  // A selection in the message list (text being selected), ignoring one inside the composer.
+  function listSelectionIsActive(scroller) {
+    const selection = window.getSelection ? window.getSelection() : null;
+    return !!(selection && !selection.isCollapsed && scroller.contains(selection.anchorNode));
+  }
+
+  // Blurs the focused composer field on a downward drag or a plain tap on the list.
+  // isComposerFocused / isMobileLayout / lastScrollAt are the viewport's own state, passed in.
+  function attachKeyboardDismiss(scroller, isComposerFocused, isMobileLayout, lastScrollAt) {
+    let start = null;
+
+    function blurComposer() {
+      const active = document.activeElement;
+      if (active && typeof active.blur === 'function') active.blur();
+    }
+
+    scroller.addEventListener('touchstart', function (event) {
+      start = null;
+      if (event.touches.length !== 1 || !isComposerFocused() || !isMobileLayout()) return;
+      const touch = event.touches[0];
+      // The left-edge swipe claims (preventDefaults) its touch, so the list would not scroll under it.
+      if (event.defaultPrevented || touch.clientX <= LEFT_EDGE_ZONE_PX) return;
+      start = { x: touch.clientX, y: touch.clientY, time: Date.now(), target: event.target,
+        moved: Date.now() - lastScrollAt() < SCROLL_STOP_WINDOW_MS };
+    }, { passive: true });
+
+    scroller.addEventListener('touchmove', function (event) {
+      if (!start || event.touches.length !== 1) { start = null; return; }
+      const touch = event.touches[0];
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      if (Math.abs(dx) > TAP_MAX_MOVE_PX || Math.abs(dy) > TAP_MAX_MOVE_PX) start.moved = true;
+      if (dy >= DISMISS_DRAG_MIN_PX && Math.abs(dx) <= dy * DISMISS_MAX_SLOPE && !listSelectionIsActive(scroller)) {
+        start = null;
+        blurComposer();
+      }
+    }, { passive: true });
+
+    scroller.addEventListener('touchend', function (event) {
+      const began = start;
+      start = null;
+      if (!began || began.moved || !event.changedTouches.length) return;
+      if (Date.now() - began.time > TAP_MAX_DURATION_MS || listSelectionIsActive(scroller)) return;
+      const target = began.target;
+      if (target && target.closest && target.closest(TAP_KEEPS_KEYBOARD_SELECTOR)) return;
+      if (isComposerFocused()) blurComposer();
+    }, { passive: true });
+
+    scroller.addEventListener('touchcancel', function () { start = null; }, { passive: true });
+  }
 
   function attach(viewElement, composerElements, scroller) {
     const vv = window.visualViewport;
@@ -38,6 +105,8 @@
     // (a keyboard mid-close never lowers it) and starts over on rotation (width change).
     let baselineHeight = 0;
     let baselineWidth = 0;
+    let touching = false;
+    let lastScrollAt = 0;
 
     function measureBaseline() {
       const width = window.innerWidth || 0;
@@ -60,11 +129,22 @@
       scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - distanceFromBottom;
     }
 
-    scroller.addEventListener('scroll', rememberScroll, { passive: true });
+    scroller.addEventListener('scroll', function () {
+      lastScrollAt = Date.now();
+      rememberScroll();
+    }, { passive: true });
+    // Never write scrollTop under a finger or a flick (a drag-dismiss resizes mid-gesture):
+    // it jumps the content and kills iOS momentum. The scroll listener re-learns the distance.
+    scroller.addEventListener('touchstart', function () { touching = true; }, { passive: true });
+    scroller.addEventListener('touchend', function () { touching = false; }, { passive: true });
+    scroller.addEventListener('touchcancel', function () { touching = false; }, { passive: true });
     if (typeof ResizeObserver === 'function') {
       // Fires for keyboard resizes, composer growth and new content alike;
       // content growth is handled by the coordinator, which re-pins first.
-      new ResizeObserver(function () { restoreScroll(); }).observe(scroller);
+      new ResizeObserver(function () {
+        if (touching || Date.now() - lastScrollAt < SCROLL_STOP_WINDOW_MS) return;
+        restoreScroll();
+      }).observe(scroller);
     }
 
     function isMobileLayout() {
@@ -115,6 +195,8 @@
       field.addEventListener('focus', onFocusIn);
       field.addEventListener('blur', onFocusOut);
     });
+    attachKeyboardDismiss(scroller, function () { return focused; }, isMobileLayout,
+      function () { return lastScrollAt; });
     if (vv) {
       vv.addEventListener('resize', schedule);
       vv.addEventListener('scroll', schedule);
