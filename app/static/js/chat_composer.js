@@ -3,7 +3,11 @@
  * one round action button that is Send, or Stop while a turn runs and the
  * field is empty.
  *
- * Emits: onSend(text), onUnlock(passphrase), onStop().
+ * Emits: onSend(text), onUnlock(passphrase), onStop(), and (media hook) onSendAttachments(text).
+ *
+ * Media hook: callbacks.attachments = {count(), ready()} (chat_media.js). With chips in
+ * the tray the button is Send (never Stop), enabled once every chip uploaded, and the
+ * text, which may be empty, is the caption: submit calls onSendAttachments(text).
  *
  * - Enter sends on a fine pointer (desktop); on touch, Enter is a newline and
  *   the button sends. IME composition never sends.
@@ -62,12 +66,19 @@
       hint.classList.toggle('error', tone === 'error');
     }
 
+    // [media hook] chips waiting in the tray (0 while locked: the button is Unlock then).
+    function attachmentCount() {
+      return !locked && callbacks.attachments ? callbacks.attachments.count() : 0;
+    }
+
     function refreshButton() {
-      const showStop = !locked && turnActive && !input.value.trim();
+      const chips = attachmentCount();
+      const showStop = !locked && turnActive && !input.value.trim() && !chips;
       button.classList.toggle('stop', showStop);
       button.setAttribute('aria-label', showStop ? 'Stop' : (locked ? 'Unlock' : 'Send'));
-      const empty = locked ? !pass.value : !input.value.trim();
-      button.disabled = showStop ? stopping : (empty || inSwitchGuard());
+      const empty = locked ? !pass.value : (!input.value.trim() && !chips);
+      const uploading = chips > 0 && !callbacks.attachments.ready();
+      button.disabled = showStop ? stopping : (empty || uploading || inSwitchGuard());
     }
 
     function submit() {
@@ -87,16 +98,18 @@
         return;
       }
       const text = input.value;
-      if (!text.trim()) return;
+      const chips = attachmentCount();   // [media hook]
+      if (!text.trim() && !chips) return;
       if (text.length > MAX_TEXT_CHARS) {
         showHint('Too long to send (' + MAX_TEXT_CHARS.toLocaleString() + ' characters max).', 'error');
         return;
       }
+      if (chips && !callbacks.attachments.ready()) return;
       input.value = '';
       autoGrow();
       showHint('');
       refreshButton();
-      callbacks.onSend(text);
+      if (chips) callbacks.onSendAttachments(text.trim() ? text : ''); else callbacks.onSend(text);
     }
 
     form.addEventListener('submit', function (event) {
@@ -181,6 +194,7 @@
     refreshButton();
     return {
       setLocked, setTurnActive, setEnabled, showHint, restoreDraft,
+      refresh: refreshButton,   // [media hook] the tray changed
       stopFailed: function () { stopping = false; refreshButton(); },
       focusIfDesktop: function () {
         if (!lockKnown) { focusWanted = true; return; }

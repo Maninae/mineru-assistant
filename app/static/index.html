@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/static/css/components.css" />
   <link rel="stylesheet" href="/static/css/chat.css" />
   <link rel="stylesheet" href="/static/css/chat_messages.css" />
+  <link rel="stylesheet" href="/static/css/chat_media.css" />
   <title>Mineru</title>
 </head>
 <body>
@@ -128,11 +129,31 @@
       </div>
       <form class="chat-composer" id="chat-composer" autocomplete="off">
         <div class="chat-hint" id="chat-hint" role="status" hidden></div>
+        <!-- media hook: attachment tray (chat_media_tray.js) -->
+        <div class="chat-tray" id="chat-tray" aria-label="Attachments" hidden></div>
         <div class="chat-composer-row">
+          <!-- media hook: 📎 opens the attach sheet (chat_media.js) -->
+          <button class="chat-attach" id="chat-attach" type="button" aria-label="Attach photos, videos or a file" aria-haspopup="menu" aria-expanded="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 11.3 12.4 19.4a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8" /></svg>
+          </button>
+          <!-- media hook: recording bar (chat_voice.js) -->
+          <div class="chat-voice-bar" id="chat-voice-bar" hidden>
+            <span class="chat-voice-dot" aria-hidden="true"></span>
+            <span class="chat-voice-timer" id="chat-voice-timer" role="timer">0:00</span>
+            <span class="chat-voice-slide" aria-hidden="true">‹ Slide to cancel</span>
+            <button class="chat-voice-cancel" id="chat-voice-cancel" type="button" aria-label="Cancel recording">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+            </button>
+          </div>
           <textarea class="chat-input" id="chat-input" rows="1" placeholder="Message" aria-label="Message"
             autocapitalize="sentences" autocomplete="off" spellcheck="true"></textarea>
           <input class="chat-input chat-pass" id="chat-pass" type="password" placeholder="Passphrase"
             aria-label="Passphrase" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" hidden />
+          <!-- media hook: mic (chat_voice.js) -->
+          <button class="chat-mic" id="chat-mic" type="button" aria-label="Record voice message" hidden>
+            <svg class="chat-mic-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" /></svg>
+            <svg class="chat-mic-send-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" /></svg>
+          </button>
           <button class="chat-send" id="chat-send" type="submit" aria-label="Send">
             <svg class="chat-send-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" /></svg>
             <svg class="chat-stop-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" /></svg>
@@ -182,6 +203,12 @@
   <script src="/static/js/chat_banner.js"></script>
   <script src="/static/js/chat_presence.js"></script>
   <script src="/static/js/chat_outer_pane.js"></script>
+  <script src="/static/js/chat_media_upload.js"></script>
+  <script src="/static/js/chat_media_tray.js"></script>
+  <script src="/static/js/chat_voice.js"></script>
+  <script src="/static/js/chat_media_render.js"></script>
+  <script src="/static/js/chat_media_viewer.js"></script>
+  <script src="/static/js/chat_media.js"></script>
   <script src="/static/js/chat.js"></script>
   <script src="/static/js/app.js"></script>
 </body>

@@ -5,7 +5,9 @@ pushes). It remembers the last `bubble_final` body per turn; on that turn's
 `turn_end`, when no client reported `visible: true` in the presence window, it
 sends one push: body = a plain-text preview of the turn's last bubble (markdown
 stripped, whitespace collapsed, at most PREVIEW_MAX_CHARS with an ellipsis), url
-`#chat`, tag `chat`. The owner chose this short lock-screen preview.
+`#chat`, tag `chat`. The owner chose this short lock-screen preview. A standalone
+`media` event (a script's photo or video, `turn_id` null) pushes too: its caption
+preview, else "Sent a photo" / "Sent a video" (Phase 3 contract section 9).
 
 - Sending spawns `scripts/push_send.py` the way `deliver-output.py` does
   (`/usr/bin/python3`, the whole ambient env) with the body on STDIN
@@ -102,6 +104,20 @@ def markdown_to_preview(markdown_text: str) -> str:
     return plain[: PREVIEW_MAX_CHARS - len(PREVIEW_ELLIPSIS)].rstrip() + PREVIEW_ELLIPSIS
 
 
+MEDIA_FALLBACK_BODIES = {"photo": "Sent a photo", "video": "Sent a video"}
+
+
+def media_preview(event: Dict) -> str:
+    """A standalone `media` event's push body: its caption preview, else "Sent a photo" / "Sent a video"."""
+    caption = event.get("body")
+    if isinstance(caption, str) and caption.strip():
+        preview = markdown_to_preview(caption)
+        if preview != PREVIEW_FALLBACK:
+            return preview
+    meta = event.get("meta") if isinstance(event.get("meta"), dict) else {}
+    return MEDIA_FALLBACK_BODIES.get(meta.get("kind"), MEDIA_FALLBACK_BODIES["photo"])
+
+
 def resolve_push_title(configured_title: str, manifest_path: Path = STATIC_DIR / "manifest.webmanifest") -> str:
     """MINERU_CHAT_PUSH_TITLE, else the manifest's short_name, else a generic word."""
     if configured_title:
@@ -150,10 +166,22 @@ class ChatPushNotifier:
         head.refresh()
         self.follower = chat_event_log.EventLogFollower(self.chat_dir, head.last_seq)
 
+    def push_unless_present(self, body: str) -> None:
+        if self.presence.is_owner_present():
+            return
+        if self.send_push(self.title, body):
+            self.sent_count += 1
+        else:
+            self.failed_count += 1
+        logger.info("chat push: %d sent, %d failed so far", self.sent_count, self.failed_count)
+
     def observe(self, event: Dict) -> None:
-        """Feed one log event; sends a push on a qualifying turn_end."""
+        """Feed one log event; sends a push on a qualifying turn_end or standalone media event."""
         event_type = event.get("type")
         turn_id = event.get("turn_id")
+        if event_type == "media" and turn_id is None:
+            self.push_unless_present(media_preview(event))
+            return
         if not isinstance(turn_id, str):
             return
         if event_type == "bubble_final" and isinstance(event.get("body"), str):
@@ -163,13 +191,9 @@ class ChatPushNotifier:
                 self.last_bubble_by_turn.popitem(last=False)
         elif event_type == "turn_end":
             last_bubble = self.last_bubble_by_turn.pop(turn_id, None)
-            if last_bubble is None or self.presence.is_owner_present():
+            if last_bubble is None:
                 return
-            if self.send_push(self.title, markdown_to_preview(last_bubble)):
-                self.sent_count += 1
-            else:
-                self.failed_count += 1
-            logger.info("chat push: %d sent, %d failed so far", self.sent_count, self.failed_count)
+            self.push_unless_present(markdown_to_preview(last_bubble))
 
     def poll_once(self) -> List[Dict]:
         """Read and observe whatever is new; returns the events (tests)."""

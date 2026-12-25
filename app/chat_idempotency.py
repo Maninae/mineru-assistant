@@ -59,6 +59,15 @@ def ids_with_pending_spool_files(chat_dir: Path) -> Set[str]:
     return set(pending_spool_ids_in_order(chat_dir))
 
 
+def attachment_ids_of(meta: Dict) -> Optional[List[str]]:
+    """The media ids a logged `user_msg` carried (`meta.attachments`), or None for a text message."""
+    attachments = meta.get("attachments")
+    if not isinstance(attachments, list) or not attachments:
+        return None
+    ids = [item.get("media_id") for item in attachments if isinstance(item, dict)]
+    return [media_id for media_id in ids if isinstance(media_id, str)] or None
+
+
 class LogSeedScan:
     """What one pass over the log tells the ledgers (see the module docstring)."""
 
@@ -89,7 +98,7 @@ def scan_log_for_seed(chat_dir: Path) -> LogSeedScan:
         event_type = event.get("type")
         if event_type == "user_msg" and chat_spool.is_valid_client_id(meta.get("client_msg_id")):
             body = event.get("body") if isinstance(event.get("body"), str) else ""
-            scan.recent_user_msgs.append((meta["client_msg_id"], event["seq"], body))
+            scan.recent_user_msgs.append((meta["client_msg_id"], event["seq"], body, attachment_ids_of(meta)))
             scan.user_msg_ids.add(meta["client_msg_id"])
         elif event_type in chat_event_log.EPHEMERAL_EVENT_TYPES:
             if scan.oldest_ephemeral_seq is None:
@@ -117,14 +126,15 @@ class ChatIdempotencyLedger:
         return self.entries.get(client_msg_id)
 
     def put(self, client_msg_id: str, seq: Optional[int], spooled: bool, marker_open: bool = False,
-            text: Optional[str] = None) -> None:
+            text: Optional[str] = None, attachment_ids: Optional[List[str]] = None) -> None:
         """`marker_open`: an `undelivered` marker is in the log with no `delivered` after it.
 
-        `text`: the body logged for this id, kept only while it is not spooled (a retry spools
-        exactly that text, never the retry request's).
+        `text` / `attachment_ids`: the body and media ids logged for this id, kept only while it
+        is not spooled (a retry spools exactly those, never the retry request's).
         """
         self.entries[client_msg_id] = {"seq": seq, "spooled": spooled, "marker_open": marker_open,
-                                       "text": None if spooled else text}
+                                       "text": None if spooled else text,
+                                       "attachment_ids": None if spooled else attachment_ids}
         self.entries.move_to_end(client_msg_id)
         while len(self.entries) > IDEMPOTENCY_LEDGER_MAX:
             self.entries.popitem(last=False)
@@ -141,7 +151,7 @@ class ChatIdempotencyLedger:
         """Send ledger: one entry per recent `user_msg`. Returns how many ids were seeded."""
         seeded_count = 0
         pending_ids = set(scan.pending_ids)
-        for client_msg_id, seq, body in scan.recent_user_msgs:
+        for client_msg_id, seq, body, attachment_ids in scan.recent_user_msgs:
             if client_msg_id in self.entries:
                 continue
             received = client_msg_id in scan.acked_ids or client_msg_id in pending_ids
@@ -149,7 +159,8 @@ class ChatIdempotencyLedger:
             # No ephemeral event at all means the daemon never consumed anything (every drain acks).
             history_may_be_compacted = scan.oldest_ephemeral_seq is not None and seq < scan.oldest_ephemeral_seq
             spooled = received or (history_may_be_compacted and not marker_open)
-            self.put(client_msg_id, seq, spooled=spooled, marker_open=marker_open, text=body)
+            self.put(client_msg_id, seq, spooled=spooled, marker_open=marker_open, text=body,
+                     attachment_ids=attachment_ids)
             seeded_count += 1
         self.seeded = True
         return seeded_count

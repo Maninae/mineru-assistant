@@ -76,7 +76,11 @@
   }
 
   // Owner bubble. `state` is '' (delivered), 'pending' or 'failed'.
-  function buildOwnerRow(text, tsSeconds) {
+  // [media hook] With attachments the row is built by chat_media_render.js (same .chat-meta contract).
+  function buildOwnerRow(text, tsSeconds, attachments, clientMsgId) {
+    if (attachments && attachments.length && window.MineruChatMediaRender) {
+      return window.MineruChatMediaRender.buildOwnerMediaRow(text, tsSeconds, attachments, clientMsgId);
+    }
     const row = el('div', 'chat-row owner');
     const bubble = el('div', 'chat-bubble owner-bubble');
     bubble.textContent = text;
@@ -219,7 +223,7 @@
   }
 
   window.MineruChatRender = {
-    el, dayKey, buildDaySeparator, buildOwnerRow, setOwnerRowState,
+    el, dayKey, buildDaySeparator, buildOwnerRow, setOwnerRowState, buildMeta,
     buildAssistantRow, buildNoticeRow, buildStatusGroup, appendStatusLines, setStatusLive, toolLinesOnly,
     copyText,
   };

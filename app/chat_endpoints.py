@@ -28,6 +28,7 @@ import threading
 from typing import Dict, Optional
 
 import chat_spool  # noqa: F401  (anchors `lib/` on sys.path before the next import)
+import chat_attachments
 import unlock_gate
 import chat_log_head
 from chat_delivery_markers import DELIVERED_KEY, UNDELIVERED_KEY, append_marker
@@ -41,6 +42,7 @@ from chat_rate_limit import SlidingWindowRateLimiter
 from config import CHAT_DIR
 from http_helpers import is_utf8_encodable
 from lib import chat_event_log
+from lib import chat_media_store
 
 logger = logging.getLogger(__name__)
 
@@ -119,14 +121,41 @@ def write_marker(key: str, client_msg_id: str, entry: Dict) -> None:
         return
     entry["marker_open"] = key == UNDELIVERED_KEY
     LEDGER.put(client_msg_id, entry["seq"], spooled=entry["spooled"], marker_open=entry["marker_open"],
-               text=entry.get("text"))
+               text=entry.get("text"), attachment_ids=entry.get("attachment_ids"))
     logger.info("chat send: %s marker for seq=%d", key, entry["seq"])
 
 
 # --- POST handlers --------------------------------------------------------------
 
+def is_valid_send_text(text: object, with_attachments: bool) -> bool:
+    """Phase 2 rule (1-8000 chars, not blank); with attachments the caption may be empty."""
+    if not isinstance(text, str) or len(text) > MAX_SEND_TEXT_CHARS or "\x00" in text or not is_utf8_encodable(text):
+        return False
+    return with_attachments or bool(text.strip())
+
+
+def spool_logged_send(client_msg_id: str, entry: Dict) -> None:
+    """Caller holds SEND_LOCK. Spool what the log holds for this id: text, or caption + attachments.
+
+    Attachments are marked `sent` for this id first (idempotent), then spooled with their sidecar
+    fields. Raises OSError / ChatSpoolError / MediaRejected / BadAttachments on failure.
+    """
+    logged_text = entry.get("text")
+    if not isinstance(logged_text, str):
+        raise chat_spool.ChatSpoolError("no logged text")
+    attachment_ids = entry.get("attachment_ids")
+    if not attachment_ids:
+        chat_spool.write_spool_item(CHAT_DIR, "text", client_msg_id, text=logged_text, user_msg_seq=entry["seq"])
+        return
+    sidecars = chat_attachments.resolve_attachments(CHAT_DIR, attachment_ids, client_msg_id)
+    for sidecar in sidecars:
+        chat_media_store.mark_sent(CHAT_DIR, sidecar["media_id"], client_msg_id)
+    chat_spool.write_spool_item(CHAT_DIR, "media", client_msg_id, text=logged_text, user_msg_seq=entry["seq"],
+                                attachments=[chat_attachments.spool_attachment(sidecar) for sidecar in sidecars])
+
+
 def handle_chat_send(_match, _query, raw_body: bytes, **_kwargs) -> Response:
-    """POST /api/chat/send {client_msg_id, text} -> {ok, seq, client_msg_id, duplicate}."""
+    """POST /api/chat/send {client_msg_id, text, attachments?} -> {ok, seq, client_msg_id, duplicate}."""
     if not unlock_gate.is_gate_enabled():
         return unknown_route()
     retry_after = SEND_LIMITER.try_acquire()
@@ -135,9 +164,12 @@ def handle_chat_send(_match, _query, raw_body: bytes, **_kwargs) -> Response:
     payload = parse_json_object(raw_body)
     if payload is None or not chat_spool.is_valid_client_id(payload.get("client_msg_id")):
         return chat_error(400, "bad request")
+    try:
+        attachment_ids = chat_attachments.parse_attachment_ids(payload)
+    except chat_attachments.BadAttachments:
+        return chat_error(400, chat_attachments.BAD_ATTACHMENTS)
     text = payload.get("text")
-    if (not isinstance(text, str) or not text.strip() or len(text) > MAX_SEND_TEXT_CHARS or "\x00" in text
-            or not is_utf8_encodable(text)):
+    if not is_valid_send_text(text, attachment_ids is not None):
         return chat_error(400, "bad text")
     if CHAT_DIR is None:
         return chat_error(503, "chat unavailable")
@@ -155,21 +187,24 @@ def handle_chat_send(_match, _query, raw_body: bytes, **_kwargs) -> Response:
                 logger.info("chat send refused: session locked or lock state unknown")
                 return chat_error(423, "session_locked")
             if entry is None:
-                event = chat_event_log.append_event(
-                    CHAT_DIR, "user_msg", EVENT_ORIGIN, body=text, meta={"client_msg_id": client_msg_id},
-                )
-                entry = {"seq": event["seq"], "spooled": False, "marker_open": False, "text": text}
-                LEDGER.put(client_msg_id, entry["seq"], spooled=False, text=text)
+                meta = {"client_msg_id": client_msg_id}
+                if attachment_ids is not None:
+                    try:
+                        sidecars = chat_attachments.resolve_attachments(CHAT_DIR, attachment_ids, client_msg_id)
+                    except chat_attachments.BadAttachments:
+                        logger.info("chat send refused: bad attachments")
+                        return chat_error(400, chat_attachments.BAD_ATTACHMENTS)
+                    meta["attachments"] = [chat_attachments.user_msg_attachment(sidecar) for sidecar in sidecars]
+                event = chat_event_log.append_event(CHAT_DIR, "user_msg", EVENT_ORIGIN, body=text, meta=meta)
+                entry = {"seq": event["seq"], "spooled": False, "marker_open": False, "text": text,
+                         "attachment_ids": attachment_ids}
+                LEDGER.put(client_msg_id, entry["seq"], spooled=False, text=text, attachment_ids=attachment_ids)
             entry = dict(entry)
-            # A retry of a known id spools the text already logged for it, never the retry's text.
-            logged_text = entry.get("text")
-            if not isinstance(logged_text, str):
-                logger.error("chat send: no logged text for seq=%d; refusing the retry", entry["seq"])
-                return chat_error(500, "chat unavailable")
+            # A retry of a known id spools what is already logged for it, never the retry's content.
             try:
-                chat_spool.write_spool_item(CHAT_DIR, "text", client_msg_id, text=logged_text,
-                                            user_msg_seq=entry["seq"])
-            except (OSError, chat_spool.ChatSpoolError) as spool_error:
+                spool_logged_send(client_msg_id, entry)
+            except (OSError, chat_spool.ChatSpoolError, chat_media_store.MediaRejected,
+                    chat_attachments.BadAttachments) as spool_error:
                 logger.error("chat send: spool write for seq=%d failed (%s)", entry["seq"], type(spool_error).__name__)
                 if not entry.get("marker_open"):
                     write_marker(UNDELIVERED_KEY, client_msg_id, entry)
@@ -184,7 +219,7 @@ def handle_chat_send(_match, _query, raw_body: bytes, **_kwargs) -> Response:
         LEDGER.put(client_msg_id, entry["seq"], spooled=True, marker_open=bool(entry.get("marker_open")))
         if entry.get("marker_open"):
             write_marker(DELIVERED_KEY, client_msg_id, entry)
-    logger.info("chat send: user_msg seq=%d spooled", entry["seq"])
+    logger.info("chat send: user_msg seq=%d spooled (%d attachments)", entry["seq"], len(entry.get("attachment_ids") or ()))
     return chat_json_response({"ok": True, "seq": entry["seq"], "client_msg_id": client_msg_id, "duplicate": False})
 
 

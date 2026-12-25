@@ -45,9 +45,12 @@ import brief_answer_endpoint
 import bounded_http_server
 from bounded_http_server import ThreadingHttpServer  # noqa: F401  (re-exported: tests and main use server.ThreadingHttpServer)
 import chat_endpoints
+import chat_media_endpoint
+import chat_media_retention
 import chat_presence
 import chat_push_notifier
 import chat_stream
+import chat_upload_endpoint
 import handlers
 import push_endpoints
 import request_body_reader
@@ -99,6 +102,9 @@ ROUTES: List[Tuple[str, re.Pattern, Callable, bool]] = [
     ("POST", re.compile(r"^/api/chat/presence/?$"), chat_endpoints.handle_chat_presence, True),
     ("GET", re.compile(r"^/api/chat/events/?$"), chat_endpoints.handle_chat_events, False),
     ("GET", re.compile(r"^/api/chat/stream/?$"), chat_stream.handle_chat_stream, False),
+    # Phase 3 media: the streamed upload (`streams_body`) and the read route (GET and HEAD, single Range).
+    ("POST", re.compile(r"^/api/chat/upload/?$"), chat_upload_endpoint.handle_chat_upload, False),
+    ("GET", re.compile(r"^/api/chat/media/(?P<media_id>[^/]+)/?$"), chat_media_endpoint.handle_chat_media, False),
 ]
 
 # Every response under this prefix (guards, 401s and 404s included) is `no-store`.
@@ -175,6 +181,20 @@ def split_request_target(target: str) -> Optional[urllib.parse.SplitResult]:
         return None
 
 
+# Query strings the access line must not carry (an upload's `name` is the owner's file name).
+REDACTED_QUERY_PATH_PREFIXES = ("/api/chat/upload",)
+
+
+def redact_request_line(request_line: str) -> str:
+    """The request line with the query of a REDACTED_QUERY_PATH_PREFIXES path cut to `?...`."""
+    parts = request_line.split(" ")
+    if len(parts) >= 2 and "?" in parts[1]:
+        path, _, _ = parts[1].partition("?")
+        if path.startswith(REDACTED_QUERY_PATH_PREFIXES):
+            parts[1] = path + "?..."
+    return " ".join(parts)
+
+
 def header_value_is_safe(value: object) -> bool:
     """False for any header name or value carrying CR or LF (response splitting)."""
     text = str(value)
@@ -216,7 +236,8 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
         """The access line, with the request line cut to ~200 characters (a 64 KB line must not reach the log)."""
         if isinstance(code, http.HTTPStatus):
             code = code.value
-        self.log_message('"%s" %s %s', loggable(getattr(self, "requestline", "")), str(code), str(size))
+        self.log_message('"%s" %s %s', loggable(redact_request_line(getattr(self, "requestline", ""))),
+                         str(code), str(size))
 
     def parse_request(self) -> bool:
         """The stdlib parser, minus HTTP/0.9: a two-word request line is a 400 (0.9 replies carry no headers).
@@ -358,6 +379,9 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
             if getattr(handler, "requires_gate", False) and not unlock_gate.is_gate_enabled():
                 continue
             try:
+                if getattr(handler, "streams_body", False):
+                    self.run_streamed_body_handler(handler, match, query, host_header)
+                    return
                 if wants_body:
                     guard_response = self.enforce_write_guards(getattr(handler, "requires_origin", False))
                     if guard_response is not None:
@@ -399,6 +423,34 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
         status, headers_out, body = error_response(404, "not found")
         self.write_response(status, headers_out, body)
 
+    def run_streamed_body_handler(self, handler, match, query, host_header: str) -> None:
+        """Dispatch a `streams_body` handler (the chat upload) and write its response.
+
+        Same write guards as a JSON POST, except the handler's own `required_content_type`
+        must match exactly; `Content-Length` is required (411). The handler gets a
+        `StreamedRequestBody` and copies the body itself; it returns None when the client
+        vanished (no response). A refusal written before the body was read closes the
+        connection after a bounded drain, so the client can still read it.
+        """
+        guard_response = self.enforce_write_guards(getattr(handler, "requires_origin", False),
+                                                   getattr(handler, "required_content_type", JSON_CONTENT_TYPE))
+        if guard_response is None and not self.headers.get_all("Content-Length"):
+            guard_response = error_response(411, "content-length required")
+        length = request_body_reader.parse_content_length(self.headers) or 0
+        streamed_body = request_body_reader.StreamedRequestBody(self, length)
+        if guard_response is not None:
+            result = guard_response
+        else:
+            result = handler(match, query, body=streamed_body, host=host_header)
+            if result is None:
+                self.close_connection = True
+                return
+        if not streamed_body.fully_read:
+            self.close_connection = True
+        self.write_response(*result)
+        if not streamed_body.fully_read:
+            streamed_body.drain_after_response()
+
     def client_has_disconnected(self) -> bool:
         """True once the peer closed its side (readable socket that peeks zero bytes). Never blocks."""
         try:
@@ -427,7 +479,8 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
         except ValueError:
             return None
 
-    def enforce_write_guards(self, requires_origin: bool = False) -> Optional[Tuple[int, Dict[str, str], bytes]]:
+    def enforce_write_guards(self, requires_origin: bool = False,
+                             required_content_type: str = JSON_CONTENT_TYPE) -> Optional[Tuple[int, Dict[str, str], bytes]]:
         """CSRF-hardening checks for state-changing requests.
 
         Returns an error triple to short-circuit dispatch, or None to proceed.
@@ -440,16 +493,20 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
           value is a cross-site attempt. A missing Origin is only produced by
           legitimate non-browser clients (curl, tests), and those are still
           blocked by the Content-Type check unless they set it explicitly.
+        - A `streams_body` handler names its own `required_content_type` (the chat
+          upload: exactly `application/octet-stream`, which a cross-site form cannot send).
         - A handler marked `requires_origin` (the /secret routes) also refuses a
           MISSING Origin, so only a same-origin browser page can reach it.
         """
         is_owner = getattr(self, "request_is_owner", False)
         raw_content_type = (self.headers.get("Content-Type") or "")
         content_type = raw_content_type.split(";", 1)[0].strip().lower()
-        if content_type != JSON_CONTENT_TYPE:
+        if required_content_type != JSON_CONTENT_TYPE:
+            content_type = raw_content_type.strip().lower()   # a streamed upload's type: exact, no parameters
+        if content_type != required_content_type:
             log_for_request(logger, is_owner, logging.INFO, "write rejected: content-type=%s",
                             loggable(raw_content_type))
-            return error_response(415, "content-type must be application/json")
+            return error_response(415, "content-type must be %s" % required_content_type)
 
         origin = self.headers.get("Origin")
         if origin is None and requires_origin:
@@ -469,6 +526,8 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
         try:
             self.close_connection = True
             stream_headers = apply_security_headers(response.headers)
+            if response.content_security_policy:
+                stream_headers["Content-Security-Policy"] = response.content_security_policy
             if not all(header_value_is_safe(key) and header_value_is_safe(value) for key, value in stream_headers.items()):
                 logger.error("stream response refused: header carried CR/LF (HeaderInjectionRefused)")
                 self.write_response(*error_response(500, "internal error"))
@@ -550,6 +609,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if gate_enabled:
         chat_endpoints.seed_idempotency_ledger()
         chat_push_notifier.start_chat_push_notifier(CHAT_DIR, chat_presence.PRESENCE, CHAT_PUSH_TITLE)
+        chat_media_retention.start_media_retention(CHAT_DIR)
 
     # Tailnet exposure is a security boundary: the served ts.net name must be in
     # the Host allowlist. Unset means loopback-only — legitimate for local dev,

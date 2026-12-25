@@ -18,12 +18,18 @@
     * A body cut by the deadline or a vanished client never reaches a handler
       and logs one budgeted line, never a traceback. A client that closed
       early with a short body gets `400 incomplete body`.
+- `StreamedRequestBody`: for handlers marked `streams_body` (the chat upload): the
+  handler copies the body to disk itself with a 30 s per-read timeout and a 600 s
+  overall deadline; `drain_after_response` lets a client read an early refusal.
 
 Python 3.9, stdlib only.
 """
 
 import logging
+import os
 import re
+import socket
+import time
 from typing import Optional
 
 import bounded_http_server
@@ -124,3 +130,92 @@ def read_request_body(handler, length: int) -> Optional[bytes]:
             tracker.set_deadline(connection_record, None)
         if anonymous_slots is not None:
             anonymous_slots.release()
+
+
+# --- Streamed bodies (handlers marked `streams_body`, e.g. the chat upload) -----------
+
+STREAM_CHUNK_BYTES = 64 * 1024
+STREAM_PER_READ_TIMEOUT_SECONDS = 30.0
+STREAM_OVERALL_DEADLINE_SECONDS = 600.0
+# After an early refusal (413/423/...), read and discard this much so the client sees the response.
+DRAIN_MAX_BYTES = 8 * 1024 * 1024
+DRAIN_MAX_SECONDS = 2.0
+
+
+class StreamedRequestBody:
+    """A request body the handler reads itself, straight to disk, never whole in memory.
+
+    The dispatcher builds it after every guard ran; `read_into(fd)` copies the declared
+    length in STREAM_CHUNK_BYTES reads with a per-read socket timeout and an overall
+    deadline (the connection reaper enforces it too, so a stalled upload is cut even
+    if a read never returns). The usual 5 s body deadline does not apply here.
+    """
+
+    def __init__(self, handler, length: int, clock=time.monotonic) -> None:
+        self.handler = handler
+        self.length = length
+        self.received = 0
+        self.clock = clock
+
+    @property
+    def fully_read(self) -> bool:
+        return self.received >= self.length
+
+    def read_into(self, fd: int, per_read_timeout: Optional[float] = None,
+                  overall_seconds: Optional[float] = None) -> bool:
+        """Copy the whole body into `fd`; False when the client stalled, vanished or ran past the deadline."""
+        per_read_timeout = STREAM_PER_READ_TIMEOUT_SECONDS if per_read_timeout is None else per_read_timeout
+        overall_seconds = STREAM_OVERALL_DEADLINE_SECONDS if overall_seconds is None else overall_seconds
+        tracker, connection_record = self.handler.tracked_connection()
+        if tracker is not None:
+            tracker.set_deadline(connection_record, overall_seconds)
+        connection = self.handler.connection
+        previous_timeout = connection.gettimeout()
+        deadline = self.clock() + overall_seconds
+        try:
+            connection.settimeout(per_read_timeout)
+            while self.received < self.length:
+                if self.clock() > deadline:
+                    return False
+                chunk = self.handler.rfile.read1(min(STREAM_CHUNK_BYTES, self.length - self.received))
+                if not chunk:
+                    return False
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(fd, view):]
+                self.received += len(chunk)
+            return True
+        except OSError:
+            return False
+        finally:
+            if tracker is not None:
+                tracker.set_deadline(connection_record, None)
+            try:
+                connection.settimeout(previous_timeout)
+            except OSError:
+                pass
+
+    def drain_after_response(self) -> None:
+        """Half-close, then discard what the client is still sending (bounded), so it can read our answer."""
+        connection = self.handler.connection
+        tracker, connection_record = self.handler.tracked_connection()
+        if tracker is not None:
+            tracker.set_deadline(connection_record, DRAIN_MAX_SECONDS + 1)
+        deadline = self.clock() + DRAIN_MAX_SECONDS
+        drained = 0
+        try:
+            connection.shutdown(socket.SHUT_WR)
+            while drained < DRAIN_MAX_BYTES and self.received + drained < self.length:
+                remaining_time = deadline - self.clock()
+                if remaining_time <= 0:
+                    break
+                connection.settimeout(remaining_time)
+                chunk = self.handler.rfile.read1(STREAM_CHUNK_BYTES)
+                if not chunk:
+                    break
+                drained += len(chunk)
+        except OSError:
+            pass
+        finally:
+            if tracker is not None:
+                tracker.set_deadline(connection_record, None)

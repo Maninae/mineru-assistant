@@ -362,6 +362,9 @@ class SecurityHeadersTest(_HttpTestCaseBase):
         self.assertIn("object-src 'none'", csp)
         self.assertIn("base-uri 'self'", csp)
         self.assertIn("form-action 'none'", csp)
+        # Phase 3 media: blob: only for the app's own local previews, nothing else widened.
+        self.assertIn("img-src 'self' data: blob:;", csp)
+        self.assertIn("media-src 'self' blob:;", csp)
 
     def test_server_header_is_bland(self):
         # `Server: Mineru` — no Python or BaseHTTP version leak.

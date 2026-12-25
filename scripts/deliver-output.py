@@ -22,6 +22,7 @@ Import surface (for other scripts):
   # or simpler: subprocess.run([...deliver-output.py, "--photo", path, ...])
   Reusable function:
       send_telegram_photo(path, caption, token, chat_id) -> bool
+      deliver_photo_to_webchat(path, caption) -> bool   (best effort; no-op unless landline.json enables web chat)
   Callers that already have token/chat_id in hand can call it directly.
   Callers without them can use load_telegram_config() (does Keychain + env
   resolution + the allowlist check that the text path uses).
@@ -47,6 +48,8 @@ from lib.telegram_fmt import md_to_telegram_html
 from lib.tldr import TLDR_MAX_CHARS, extract_tldr_line, extract_title_and_tldr  # noqa: F401 — re-exported for callers/tests
 from lib.imessage_format import DEFAULT_IMESSAGE_FORMAT, format_for_imessage_by_name
 from lib.keychain_account import resolve_keychain_account
+from lib import chat_media_store
+from lib.chat_event_log import ensure_chat_dir
 
 TELEGRAM_MSG_LIMIT = 4096
 _MINERU_HOME = Path(os.environ.get("MINERU_HOME", str(Path.home() / ".mineru")))
@@ -435,6 +438,52 @@ def send_telegram_photo(
     return True
 
 
+LANDLINE_CONFIG_FILENAME = "landline.json"
+WEBCHAT_TRANSPORT_NAME = "webchat"
+
+
+def resolve_webchat_dir(workspace: Path = None) -> Optional[Path]:
+    """The chat dir when `<workspace>/landline.json` enables web chat, else None.
+
+    Enabled means: `"webchat"` in `transports` and an absolute `webchat.state_dir` that
+    already exists as a private directory we own (never created here).
+    Raises OSError / ValueError / PermissionError for an unreadable or unsafe config.
+    """
+    config_path = (workspace or _MINERU_HOME) / LANDLINE_CONFIG_FILENAME
+    if not config_path.is_file():
+        return None
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    transports = config.get("transports") if isinstance(config, dict) else None
+    if not isinstance(transports, list) or WEBCHAT_TRANSPORT_NAME not in transports:
+        return None
+    webchat = config.get("webchat")
+    state_dir = webchat.get("state_dir") if isinstance(webchat, dict) else None
+    if not isinstance(state_dir, str) or not os.path.isabs(state_dir):
+        return None
+    chat_dir = Path(state_dir)
+    if not chat_dir.exists() and not chat_dir.is_symlink():
+        raise FileNotFoundError("web chat dir does not exist")
+    return ensure_chat_dir(chat_dir)   # refuses a symlink, foreign owner, loose mode
+
+
+def deliver_photo_to_webchat(photo_path: str, caption: Optional[str], workspace: Path = None) -> bool:
+    """Best-effort copy of a delivered photo into the web chat (a `media` event). Never raises.
+
+    No-op (False) when web chat is not enabled in landline.json. Any failure prints only
+    the exception class to stderr; the Telegram outcome never depends on this.
+    """
+    try:
+        chat_dir = resolve_webchat_dir(workspace)
+        if chat_dir is None:
+            return False
+        chat_media_store.store_outbound_media(chat_dir, Path(photo_path), caption)
+    except Exception as webchat_error:
+        print(f"web chat photo delivery failed (non-fatal): {type(webchat_error).__name__}", file=sys.stderr)
+        return False
+    print("Also delivered photo to the web chat")
+    return True
+
+
 def mask_recipient(number: str) -> str:
     """Log-safe form of an iMessage recipient: only the last 2 digits (`…89`).
 
@@ -698,6 +747,8 @@ def main() -> None:
             )
         token, chat_id = load_telegram_config()
         ok = send_telegram_photo(photo_path, photo_caption, token, chat_id)
+        # Web chat arm: best effort, whatever Telegram did; the exit code still follows Telegram.
+        deliver_photo_to_webchat(photo_path, photo_caption)
         if not ok:
             sys.exit(1)
         print(f"Delivered photo {photo_path} via Telegram")

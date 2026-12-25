@@ -5,8 +5,10 @@ Each owner action becomes one file `<chat_dir>/inbound/<epoch_ms>-<client_msg_id
 daemon's poller only ever sees complete files. The daemon owns consumption
 (commit unlinks, malformed files move to `inbound/rejected/`).
 
-Shape (contract 3): {"v": 1, "kind": "text"|"pause"|"unlock", "client_msg_id",
-"text" (text and unlock only), "received_at", "user_msg_seq"}.
+Shape (contract 3): {"v": 1, "kind": "text"|"pause"|"unlock"|"media", "client_msg_id",
+"text" (text, unlock and media; a media caption may be ""), "received_at", "user_msg_seq"}, plus
+for `media` only "attachments": [{"media_id", "kind", "mime", "ext", "size", "duration_s"}]
+(Phase 3 contract section 3).
 
 - The chat dir comes only from config; nothing here takes a path from a request.
 - `inbound/` and `.tmp/` are created 0700 and refused (PermissionError) when they
@@ -30,7 +32,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Dict, List, Optional
 
 # `lib/` sits beside `app/` in the engine clone (same anchoring as unlock_gate.py).
 ENGINE_CLONE_ROOT = str(Path(__file__).resolve().parent.parent)
@@ -50,8 +52,9 @@ SPOOL_WRITE_LOCK = threading.Lock()
 LAST_SPOOL_NAME_MS = [0]   # guarded by SPOOL_WRITE_LOCK
 MAX_NAME_COLLISION_STEPS = 1000
 
-SPOOL_KINDS_WITH_TEXT = frozenset({"text", "unlock"})
+SPOOL_KINDS_WITH_TEXT = frozenset({"text", "unlock", "media"})
 SPOOL_KINDS = SPOOL_KINDS_WITH_TEXT | {"pause"}
+MAX_SPOOL_ATTACHMENTS = 10
 
 # Always fullmatch: `$` alone would accept a trailing newline the daemon rejects.
 CLIENT_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{8,64}")
@@ -97,11 +100,13 @@ def write_spool_item(
     text: Optional[str] = None,
     user_msg_seq: Optional[int] = None,
     now_epoch: Optional[float] = None,
+    attachments: Optional[List[Dict]] = None,
 ) -> str:
     """Atomically spool one item for the daemon and return its filename.
 
     Raises:
-        ChatSpoolError: unknown kind, bad id, text missing/present for the kind, or oversize.
+        ChatSpoolError: unknown kind, bad id, text missing/present for the kind, attachments
+            missing/present for the kind (only `media` carries 1-10), or oversize.
         PermissionError / OSError: the chat dir or spool dirs are unsafe or unwritable.
     """
     if kind not in SPOOL_KINDS:
@@ -109,7 +114,11 @@ def write_spool_item(
     if not is_valid_client_id(client_msg_id):
         raise ChatSpoolError("bad client_msg_id")
     if (kind in SPOOL_KINDS_WITH_TEXT) != isinstance(text, str):
-        raise ChatSpoolError("text required exactly for text and unlock")
+        raise ChatSpoolError("text required exactly for text, unlock and media")
+    if (kind == "media") != isinstance(attachments, list):
+        raise ChatSpoolError("attachments required exactly for media")
+    if attachments is not None and not 1 <= len(attachments) <= MAX_SPOOL_ATTACHMENTS:
+        raise ChatSpoolError("bad attachment count")
     with SPOOL_WRITE_LOCK:
         if now_epoch is None:
             # Taken under the lock and strictly increasing, so name order is arrival order.
@@ -137,6 +146,8 @@ def write_spool_item(
         }
         if text is not None:
             record["text"] = text
+        if attachments is not None:
+            record["attachments"] = attachments
         encoded = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(encoded) > MAX_SPOOL_FILE_BYTES:
             raise ChatSpoolError("spool item too large")

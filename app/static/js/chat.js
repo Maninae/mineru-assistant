@@ -10,6 +10,7 @@
  *   chat_banner.js    the notifications banner
  *   chat_presence.js  the visible-heartbeat POSTs
  *   chat_outer_pane.js mobile: header back button + edge swipe to the folder pane
+ *   chat_media.js     attachments: 📎 sheet, paste, tray, voice (its own header lists the rest)
  *
  * State lives here: the live turns (header "typing" line, live step line, Stop), the lock mode
  * (latest event carrying meta.lock), row grouping. Owner rows live in chat_owner_rows.js.
@@ -30,7 +31,7 @@
 
   const state = {
     initialized: false, active: false, fatal: null,
-    stream: null, outbox: null, owner: null, composer: null, viewport: null, outerPane: null,
+    stream: null, outbox: null, owner: null, composer: null, viewport: null, outerPane: null, media: null,
     turns: new Map(),          // turn_id -> {lastTs, ended, statusEl}
     locked: false,
     last: { dayKey: null, side: null, ts: 0, row: null },
@@ -44,6 +45,7 @@
     'app-shell', 'chat-view', 'chat-conn', 'chat-banner', 'chat-scroll', 'chat-empty', 'chat-unavailable',
     'chat-log', 'chat-pending', 'chat-header-typing', 'chat-menu', 'sidebar', 'chat-jump', 'chat-composer', 'chat-input', 'chat-pass',
     'chat-send', 'chat-hint',
+    'chat-attach', 'chat-tray', 'chat-mic', 'chat-voice-bar', 'chat-voice-timer', 'chat-voice-cancel',   // media hook
   ];
   const nodes = {};
   function $(id) { return nodes[id]; }
@@ -96,12 +98,13 @@
         // A lock-state or delivery-marker notice may carry no body: it draws nothing.
         const text = typeof event.body === 'string' ? event.body.trim() : '';
         state.owner.applyMarker(meta);
+        if (meta.transcript) window.MineruChatMediaRender.applyTranscript(meta.transcript);   // media hook
         if (text) appendRow(R().buildNoticeRow(event.body, meta.level), ts, null);
         if (meta.lock === 'locked' || meta.lock === 'unlocked') applyLockEvent(meta.lock === 'locked');
         return !!text;
       }
-      case 'media':
-        appendRow(R().buildNoticeRow('An attachment arrived (open Telegram to see it).', 'info'), ts, null);
+      case 'media':   // media hook: an outbound photo or video from a delivery script
+        appendRow(window.MineruChatMediaRender.buildMediaEventRow(event, ts), ts, 'assistant');
         return true;
       case 'turn_start':
         turnFor(event.turn_id, ts).ended = false;
@@ -198,8 +201,9 @@
     state.locked = locked;
     window.clearTimeout(state.unlockTimer);
     state.composer.setLocked(locked);
+    state.media.setLocked(locked);   // media hook
     if (!changed) state.composer.showHint('');   // a same-mode verdict ends "Checking…"; a switch shows its own hint
-    if (!locked) state.owner.rearm();
+    if (!locked) { state.owner.rearm(); state.media.rearm(); }
   }
 
   function onFatal(kind) {
@@ -231,6 +235,20 @@
 
   function sendText(text) {
     state.owner.sendText(text);
+    $('chat-empty').hidden = true;
+    state.viewport.pinToBottom();
+  }
+
+  // media hook: one Send with chips becomes these messages (album first); the caption rides on the first.
+  function sendAttachments(text) {
+    sendGroups(state.media.takeGroups(), text);
+  }
+
+  function sendGroups(groups, caption) {
+    (groups || []).forEach(function (group, index) {
+      state.owner.sendText(index === 0 ? (caption || '') : '', group);
+    });
+    if (!groups || !groups.length) return;
     $('chat-empty').hidden = true;
     state.viewport.pinToBottom();
   }
@@ -285,13 +303,30 @@
     state.composer = window.MineruChatComposer.attach({
       form: $('chat-composer'), input: $('chat-input'), pass: $('chat-pass'),
       button: $('chat-send'), hint: $('chat-hint'),
-    }, { onSend: sendText, onUnlock: unlock, onStop: stopTurn });
+    }, {
+      onSend: sendText, onUnlock: unlock, onStop: stopTurn,
+      onSendAttachments: sendAttachments,   // media hook
+      attachments: { count: function () { return state.media ? state.media.attachments.count() : 0; },
+        ready: function () { return !!state.media && state.media.attachments.ready(); } },
+    });
+    state.media = window.MineruChatMedia.attach({   // media hook
+      form: $('chat-composer'), input: $('chat-input'), attachButton: $('chat-attach'), tray: $('chat-tray'),
+      mic: $('chat-mic'), voiceBar: $('chat-voice-bar'), voiceTimer: $('chat-voice-timer'),
+      voiceCancel: $('chat-voice-cancel'), sheetHost: $('chat-view'),
+    }, {
+      refreshComposer: function () { state.composer.refresh(); },
+      showHint: function (text, tone) { state.composer.showHint(text, tone); },
+      onLocked: onOwnerLocked,
+      onFatal: onFatal,
+      sendGroups: function (groups) { sendGroups(groups, ''); },
+    });
     state.viewport = window.MineruChatViewport.attach($('chat-view'), state.composer.fields, $('chat-scroll'));
     state.owner = window.MineruChatOwnerRows.create({
       pendingEl: $('chat-pending'),
       isLocked: function () { return state.locked; },
       onLocked: onOwnerLocked,
       restoreDraft: function (text) { state.composer.restoreDraft(text); },
+      restoreAttachments: function (records) { state.media.restore(records); },   // media hook
     });
     state.outbox = window.MineruChatOutbox.create({ onState: state.owner.onOutboxState, onFatal: onFatal });
     state.owner.attachOutbox(state.outbox);
@@ -357,6 +392,7 @@
       $('chat-pass').dispatchEvent(new Event('input'));
     }
     state.viewport.reset();
+    state.media.leave();   // media hook: a recording in progress is discarded
     if (state.fatal) return;
     state.stream.stop();
     stopPresence();
