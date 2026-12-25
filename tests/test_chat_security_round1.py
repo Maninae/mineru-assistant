@@ -296,6 +296,14 @@ class R1N4FrameworkErrorsTest(ChatHttpTestBase):
 class R1N5PushInputsTest(ChatHttpTestBase):
     GOOD_KEYS = {"p256dh": "B" * 87, "auth": "A" * 22}
 
+    def setUp(self):
+        super().setUp()
+        # SUBSCRIPTIONS_PATH is bound at import from the operator's real state dir: point it at this test's.
+        patcher = mock.patch.object(push_subscriptions, "SUBSCRIPTIONS_PATH",
+                                    Path(self.chat_tmp.name) / "push-subscriptions.json")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_r1_n5_only_known_push_service_hosts(self):
         with mock.patch.dict(os.environ, {"MINERU_ALLOW_LOOPBACK_PUSH_ENDPOINTS": ""}):
             for good in ("https://web.push.apple.com/QaB", "https://fcm.googleapis.com/fcm/send/x",
