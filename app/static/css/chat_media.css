@@ -322,6 +322,23 @@
 .chat-photo-grid[data-count="3"],
 .chat-photo-grid[data-count="4"] { grid-template-columns: repeat(2, 1fr); }
 .chat-photo-grid[data-count="3"] > .chat-photo-tile:first-child { grid-column: 1 / -1; aspect-ratio: 2 / 1; }
+/* 5-10: rows of 3 on a 6-column grid; a remainder becomes rows of 2 (3:2 tiles keep the row height), never a gap. */
+.chat-photo-grid[data-count="5"], .chat-photo-grid[data-count="6"], .chat-photo-grid[data-count="7"],
+.chat-photo-grid[data-count="8"], .chat-photo-grid[data-count="9"], .chat-photo-grid[data-count="10"] {
+  grid-template-columns: repeat(6, 1fr);
+}
+.chat-photo-grid[data-count="5"] > .chat-photo-tile, .chat-photo-grid[data-count="6"] > .chat-photo-tile,
+.chat-photo-grid[data-count="7"] > .chat-photo-tile, .chat-photo-grid[data-count="8"] > .chat-photo-tile,
+.chat-photo-grid[data-count="9"] > .chat-photo-tile, .chat-photo-grid[data-count="10"] > .chat-photo-tile {
+  grid-column: span 2;
+}
+.chat-photo-grid[data-count="5"] > .chat-photo-tile:nth-last-child(-n+2),
+.chat-photo-grid[data-count="8"] > .chat-photo-tile:nth-last-child(-n+2),
+.chat-photo-grid[data-count="7"] > .chat-photo-tile:nth-last-child(-n+4),
+.chat-photo-grid[data-count="10"] > .chat-photo-tile:nth-last-child(-n+4) {
+  grid-column: span 3;
+  aspect-ratio: 3 / 2;
+}
 .chat-photo-tile {
   position: relative;
   display: block;

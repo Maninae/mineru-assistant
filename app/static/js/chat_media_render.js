@@ -123,7 +123,8 @@
       wrap.classList.add('expired');
       wrap.appendChild(buildExpired());
     });
-    video.src = sourceFor(item);
+    // The #t fragment (never sent to the server) makes iOS paint the first frame instead of black.
+    video.src = sourceFor(item) + '#t=0.1';
     wrap.appendChild(video);
     return wrap;
   }

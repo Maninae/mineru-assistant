@@ -150,7 +150,8 @@
 
   function onPointerDown(event) {
     if (event.target.closest && event.target.closest('button')) return;
-    view.stage.setPointerCapture(event.pointerId);
+    // Throws NotFoundError when the pointer is no longer active (lifted mid-dispatch): track it anyway.
+    try { view.stage.setPointerCapture(event.pointerId); } catch (_) { /* uncaptured is fine */ }
     view.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     startGesture();
   }

@@ -239,18 +239,17 @@
     state.viewport.pinToBottom();
   }
 
-  // media hook: one Send with chips becomes these messages (album first); the caption rides on the first.
+  // media hook: one Send with chips becomes several messages, queued in order by chat_media.js.
   function sendAttachments(text) {
-    sendGroups(state.media.takeGroups(), text);
+    state.media.sendTray(text);
   }
 
-  function sendGroups(groups, caption) {
-    (groups || []).forEach(function (group, index) {
-      state.owner.sendText(index === 0 ? (caption || '') : '', group);
-    });
-    if (!groups || !groups.length) return;
+  // media hook: one message of the queue; returns its client_msg_id.
+  function sendAttachmentGroup(group, caption) {
+    const id = state.owner.sendText(caption || '', group);
     $('chat-empty').hidden = true;
     state.viewport.pinToBottom();
+    return id;
   }
 
   function onOwnerLocked(hint) {
@@ -318,7 +317,7 @@
       showHint: function (text, tone) { state.composer.showHint(text, tone); },
       onLocked: onOwnerLocked,
       onFatal: onFatal,
-      sendGroups: function (groups) { sendGroups(groups, ''); },
+      sendGroup: sendAttachmentGroup,
     });
     state.viewport = window.MineruChatViewport.attach($('chat-view'), state.composer.fields, $('chat-scroll'));
     state.owner = window.MineruChatOwnerRows.create({
@@ -328,7 +327,13 @@
       restoreDraft: function (text) { state.composer.restoreDraft(text); },
       restoreAttachments: function (records) { state.media.restore(records); },   // media hook
     });
-    state.outbox = window.MineruChatOutbox.create({ onState: state.owner.onOutboxState, onFatal: onFatal });
+    state.outbox = window.MineruChatOutbox.create({
+      onState: function (id, outboxState, entry) {
+        state.owner.onOutboxState(id, outboxState, entry);
+        state.media.onOutboxState(id, outboxState);   // media hook: the in-order send queue
+      },
+      onFatal: onFatal,
+    });
     state.owner.attachOutbox(state.outbox);
     state.stream = window.MineruChatStream.create({
       onEvents: onStreamEvents, onConnection: onConnection, onFatal: onFatal,

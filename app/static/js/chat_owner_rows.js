@@ -91,6 +91,7 @@
       deps.pendingEl.appendChild(row);
       const ids = withMedia ? attachments.map(function (record) { return record.media_id; }) : null;
       outbox.send(SEND_PATH, sendBody(id, text, ids), { firstSentAt: sentHere.get(id) });
+      return id;   // [media hook] the in-order send queue waits on this id
     }
 
     function rowForUserMsg(event, ts) {

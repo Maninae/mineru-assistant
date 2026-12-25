@@ -13,9 +13,15 @@
  * - Paste: image files on the clipboard become photo chips; the default paste is
  *   prevented only when there are files, so pasting text is untouched.
  * - While locked the 📎 and mic hide (an upload would be refused); the tray stays.
+ * - Send queue: one Send can become several messages (the album, then each other
+ *   attachment). They are POSTed one at a time, each after the previous got its final
+ *   outbox state, so the log keeps that order (parallel POSTs can land in any order).
+ *   A 423 hands the groups still waiting back to the tray (chat_owner_rows.js returns
+ *   the refused one itself); a permanent failure lets the rest go on.
  *
  * nodes: {form, input, attachButton, tray, mic, voiceBar, voiceTimer, voiceCancel, sheetHost}
- * deps:  {refreshComposer(), showHint(text, tone), onLocked(hint), onFatal(kind), sendGroups(groups)}
+ * deps:  {refreshComposer(), showHint(text, tone), onLocked(hint), onFatal(kind),
+ *         sendGroup(records, caption) -> client_msg_id}
  */
 (function () {
   'use strict';
@@ -27,6 +33,8 @@
     let locked = true;   // until chat.js reports the first lock state
     let sheet = null;
     let pendingInput = null;
+    const queue = [];          // [{records, caption}] not yet POSTed
+    let waitingFor = null;     // client_msg_id of the message in flight
 
     const tray = window.MineruChatMediaTray.create({
       trayEl: nodes.tray,
@@ -34,7 +42,7 @@
       onChange: refresh,
       onLocked: deps.onLocked,
       onFatal: deps.onFatal,
-      onAutoSend: function (records) { deps.sendGroups([records]); },
+      onAutoSend: function (records) { enqueue([records], ''); },
     });
 
     let voice = null;
@@ -122,6 +130,34 @@
     }, true);
     document.addEventListener('keydown', function (event) { if (event.key === 'Escape') closeSheet(); });
 
+    // ---- in-order send queue -------------------------------------------------
+
+    function enqueue(groups, caption) {
+      groups.forEach(function (records, index) {
+        queue.push({ records: records, caption: index === 0 ? (caption || '') : '' });
+      });
+      pumpQueue();
+    }
+
+    function pumpQueue() {
+      if (waitingFor || !queue.length) return;
+      const next = queue.shift();
+      waitingFor = deps.sendGroup(next.records, next.caption) || null;
+      if (!waitingFor) pumpQueue();
+    }
+
+    function onOutboxState(id, outboxState) {
+      if (id !== waitingFor || outboxState === 'pending') return;
+      waitingFor = null;
+      if (outboxState === 'locked') {
+        // Never reached the log: neither did anything queued behind it. All of it back to the tray.
+        const rest = queue.splice(0, queue.length);
+        rest.forEach(function (item) { tray.restore(item.records); });
+        return;
+      }
+      pumpQueue();   // 'sent', or 'failed' (waits for its Retry tap; the rest still go)
+    }
+
     // ---- paste and typing ---------------------------------------------------
 
     nodes.input.addEventListener('paste', function (event) {
@@ -142,7 +178,9 @@
     refresh();
     return {
       attachments: { count: tray.count, ready: tray.ready },
-      takeGroups: tray.takeGroups,
+      // The composer's Send with chips: the tray becomes queued messages, caption on the first.
+      sendTray: function (caption) { enqueue(tray.takeGroups(), caption); },
+      onOutboxState: onOutboxState,
       restore: function (records) { tray.restore(records); },
       setLocked: function (isLocked) {
         locked = isLocked;

@@ -64,15 +64,33 @@
     return Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0');
   }
 
-  // Short, human reasons for the server's machine reasons (unknown ones pass through).
+  // The upload route's machine reasons (lib/chat_media_*.py), each as a phrase that fits the chip.
+  const REJECTION_TEXT = {
+    too_large: 'Too large to send',
+    empty: 'The file is empty',
+    voice_too_long: 'Longer than 3 minutes',
+    voice_no_audio: 'Not a playable recording',
+    voice_has_video: 'Not a playable recording',
+    not_mp4_audio: 'Not a playable recording',
+    no_duration: 'Not a playable recording',
+    not_an_image: 'Couldn\u2019t read this photo',
+    convert_failed: 'Couldn\u2019t read this photo',
+    not_a_video: 'Not a playable video',
+    bad_name: 'File name not allowed',
+    document_type: 'File type not supported',
+    unknown_media: 'File type not supported',
+    bad_kind: 'File type not supported',
+    not_pdf: 'Not a real PDF',
+    nul_byte: 'Not a plain text file',
+    not_utf8: 'Not a plain text file',
+  };
+
+  // Returns the chip line; an unknown reason gets the generic line (the raw reason goes in the chip's title).
   function describeRejection(status, data) {
     if (status === 413) return 'Too large to send';
+    if (status === 415) return 'File type not supported';
     const reason = data && typeof data.reason === 'string' ? data.reason : '';
-    if (/size|large|big/i.test(reason)) return 'Too large to send';
-    if (/duration|long/i.test(reason)) return 'Too long to send';
-    if (/name/i.test(reason)) return 'File name not allowed';
-    if (/utf|text|encod|nul/i.test(reason)) return 'Not a plain text file';
-    return reason ? 'Can\u2019t send this file (' + reason.slice(0, 40) + ')' : 'Can\u2019t send this file';
+    return Object.prototype.hasOwnProperty.call(REJECTION_TEXT, reason) ? REJECTION_TEXT[reason] : 'Can\u2019t send this file';
   }
 
   function create(deps) {
@@ -252,6 +270,8 @@
         return;
       }
       if (status === 400 || status === 413 || status === 415) {
+        const raw = result.data && typeof result.data.reason === 'string' ? result.data.reason.slice(0, 40) : '';
+        if (item.chip && raw) item.chip.title = raw;   // the machine reason, for a long-press / hover
         setState(item, 'rejected', { reason: describeRejection(status, result.data) });
         return;
       }

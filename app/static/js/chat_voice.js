@@ -44,7 +44,7 @@
     let refusals = 0;
     let sheet = null;
     let slide = null;
-    let slideCancelledAt = 0;   // a slide-cancel that ends on the mic must not also count as its tap
+    let slideCancelledAt = -Infinity;   // a slide-cancel that ends on the mic must not also count as its tap
 
     function elapsedSeconds() { return startedAt ? (performance.now() - startedAt) / 1000 : 0; }
 
