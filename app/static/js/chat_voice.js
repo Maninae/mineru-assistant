@@ -9,11 +9,16 @@
  * - Tap the mic: getUserMedia({audio: true}) from that tap (a home-screen app may ask
  *   again after every cold launch), then record. Tap again: stop and hand the clip to
  *   deps.onRecorded(blob, seconds, {autoSend: true}). The x, or a slide left on the bar or
- *   the button (touch), cancels. MAX_RECORDING_SECONDS stops it on its own.
+ *   the button (touch), cancels. MAX_RECORDING_SECONDS (178, two under the server's 180)
+ *   stops it on its own: a timeout armed at start plus the timer tick, whichever fires first,
+ *   so a throttled tick cannot run the clip past the server's cap.
  * - The tracks are stopped as soon as recording ends, so the mic indicator goes off.
+ * - Each start() gets a token. A getUserMedia answer that arrives after a cancel (or after a
+ *   newer start) stops its own tracks at once and never records or opens the sheet, so a
+ *   cancel and re-tap during the permission prompt cannot leave a live MediaStream behind.
  * - Permission refused (NotAllowedError / SecurityError) or no mic (NotFoundError): a
  *   sheet explains it, "Try again" calls getUserMedia again from that tap; a second
- *   refusal adds the Settings hint.
+ *   refusal adds the Settings hint. Escape or "Not now" closes it.
  * - The page going hidden mid-recording stops it and keeps the clip in the tray
  *   (autoSend false), so nothing is lost and nothing is sent without a tap.
  *
@@ -25,7 +30,7 @@
 
   const RECORDING_MIME_PREFERENCE = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4'];
   const RECORDING_BLOB_TYPE = 'audio/mp4';
-  const MAX_RECORDING_SECONDS = 180;
+  const MAX_RECORDING_SECONDS = 178;
   const MIN_RECORDING_SECONDS = 0.6;
   const TIMER_TICK_MS = 250;
   const SLIDE_CANCEL_PX = 90;
@@ -53,6 +58,8 @@
     let chunks = [];
     let startedAt = 0;
     let tickTimer = null;
+    let stopTimer = null;
+    let startToken = 0;            // bumped by every start() and by a cancel while starting
     let refusals = 0;
     let sheet = null;
     let slide = null;
@@ -86,6 +93,7 @@
       if (phase !== 'recording') return;
       phase = 'stopping';
       window.clearInterval(tickTimer);
+      window.clearTimeout(stopTimer);
       const seconds = Math.min(elapsedSeconds(), MAX_RECORDING_SECONDS);
       const activeRecorder = recorder;
       activeRecorder.onstop = function () {
@@ -110,17 +118,26 @@
     async function start() {
       if (phase !== 'idle' || !supported) return;
       closeSheet();
+      startToken += 1;
+      const myToken = startToken;
+      const stillWanted = function () { return phase === 'starting' && myToken === startToken; };
       phase = 'starting';
       refresh();
+      let acquired;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        acquired = await navigator.mediaDevices.getUserMedia({ audio: true });
       } catch (error) {
+        if (!stillWanted()) return;   // cancelled while asking: no sheet for a request nobody is waiting on
         phase = 'idle';
         refresh();
         openSheet(error && error.name);
         return;
       }
-      if (phase !== 'starting') { stopTracks(); return; }   // cancelled (view left) while asking
+      if (!stillWanted()) {   // cancelled (or superseded) while asking: this stream is nobody's
+        acquired.getTracks().forEach(function (track) { track.stop(); });
+        return;
+      }
+      stream = acquired;
       refusals = 0;
       try {
         recorder = new MediaRecorder(stream, { mimeType: recordingMime() });
@@ -141,11 +158,12 @@
         paintTimer();
         if (elapsedSeconds() >= MAX_RECORDING_SECONDS) endRecording(true);
       }, TIMER_TICK_MS);
+      stopTimer = window.setTimeout(function () { endRecording(true); }, MAX_RECORDING_SECONDS * 1000);
       refresh();
     }
 
     function cancel() {
-      if (phase === 'starting') { phase = 'idle'; refresh(); return; }
+      if (phase === 'starting') { startToken += 1; phase = 'idle'; refresh(); return; }
       endRecording(false);
     }
 
@@ -196,6 +214,10 @@
       if (sheet) sheet.remove();
       sheet = null;
     }
+
+    document.addEventListener('keydown', function (event) {
+      if (sheet && event.key === 'Escape') closeSheet();
+    });
 
     // ---- input -------------------------------------------------------------
 

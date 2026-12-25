@@ -3,14 +3,22 @@
  * a chat media element shows.
  *
  * Why: the server caps concurrent media streams (12, then 503 + Retry-After), and an
- * <img> cannot tell that 503 from a 404, so a long photo history on a slow link used to
- * turn real photos "Expired". Here:
+ * <img> cannot tell that 503 from a 404, so on its own a long photo history on a slow link
+ * would turn real photos "Expired". Here:
  * - Photos: fetch() (same origin, credentials included) through ONE queue, at most
  *   MAX_CONCURRENT_FETCHES at a time, and only for elements near the visible part of
  *   #chat-scroll (IntersectionObserver, NEAR_MARGIN; the nearest-to-bottom first). The
- *   response becomes a blob URL for the element. 200/206: show. 404/410: onExpired.
- *   503/429: retry after Retry-After (or the backoff, whichever is longer), forever while
- *   the page is visible. A network error or any other status: retry with backoff.
+ *   response becomes a blob URL. 200/206: show. 404/410: onExpired, except for a media id
+ *   of a message this page is still sending (awaitSend .. markSent): the upload is still
+ *   `pending` server-side, so the job waits for that send's 200 and then fetches again.
+ *   401: the session is gone; the queue stops for good and calls the handler set with
+ *   setUnauthorizedHandler (chat.js sends the page to the lock screen). 503/429: retry
+ *   after Retry-After (or the backoff, whichever is longer), forever while the page is
+ *   visible. A network error, a body that broke mid-read, or any other status: retry with
+ *   backoff, and fetch one at a time until a fetch succeeds again (four streams that
+ *   each miss the server's deadline on a slow link would otherwise all be thrown away).
+ * - One fetch per media id: every element showing that id shares one blob URL (a second
+ *   job for an id in flight waits for it, then takes the same URL).
  * - Video and audio need Range streaming, so they keep a direct src: a video gets its src
  *   (preload="metadata") only once it is near view; audio is preload="none" (nothing is
  *   fetched until play). An element error re-checks with a HEAD fetch: 404 -> expired;
@@ -21,11 +29,13 @@
  *   made itself (registerLocalPreview, called by the tray for its own uploads). Event data
  *   never supplies a URL.
  * - Blob URLs: each element owns at most one (adopt); a URL is revoked once no connected
- *   element shows it and no tray chip holds it (holdLocal / releaseLocal). Send turns a
+ *   element shows it and no tray chip holds it (holdLocal / releaseLocal), so a shared URL
+ *   lives exactly as long as its last element. Send turns a
  *   chip's hold into a hand-off (handOff): the URL stays alive until the first element
  *   adopts it, because a later message's row is built only after the earlier send. A
  *   MutationObserver notices removed elements; a node moved within the same task (pending
- *   row -> log) stays connected and keeps its URL.
+ *   row -> log) stays connected and keeps its URL. The same sweep drops queued jobs and
+ *   near-view observers of removed elements.
  * - window.MineruChatMediaQueue.debugCounts() reports what is live (for the QA drivers).
  */
 (function () {
@@ -46,6 +56,15 @@
   const localPreviewByMediaId = new Map(); // media id -> blob URL this page made for its own upload
   const jobs = [];                       // photo fetches not yet started
   const jobByTarget = new Map();         // observed element -> job
+  const fetchedUrlByMediaId = new Map(); // media id -> the blob URL fetched for it (shared by its elements)
+  const inFlightMediaIds = new Set();    // media ids with a fetch running
+  const awaitingSend = new Set();        // media ids of messages this page sent and has no 200 for yet
+  const sentAtByMediaId = new Map();     // media id -> ms its send got a 200 (a 404 from before that is retried)
+  const parkedJobs = new Set();          // jobs that got a 404 while their send was still in flight
+  const nearWatchers = new Map();        // element -> IntersectionObserver waiting for it to come near
+  let concurrencyLimit = MAX_CONCURRENT_FETCHES;
+  let stopped = false;                   // a 401: no further fetches from this page
+  let unauthorizedHandler = null;
   let activeFetches = 0;
   let nextSequence = 0;
   let wakeTimer = null;
@@ -83,6 +102,9 @@
     for (const [mediaId, local] of localPreviewByMediaId) {
       if (local === url) localPreviewByMediaId.delete(mediaId);
     }
+    for (const [mediaId, fetched] of fetchedUrlByMediaId) {
+      if (fetched === url) fetchedUrlByMediaId.delete(mediaId);
+    }
   }
 
   function adopt(element, url) {
@@ -100,6 +122,9 @@
     released.forEach(revokeIfUnused);
     jobByTarget.forEach(function (job, target) {
       if (!target.isConnected) dropJob(job);
+    });
+    nearWatchers.forEach(function (io, target) {
+      if (!target.isConnected) { io.disconnect(); nearWatchers.delete(target); }
     });
   }
 
@@ -150,6 +175,7 @@
   function dropJob(job) {
     const index = jobs.indexOf(job);
     if (index !== -1) jobs.splice(index, 1);
+    parkedJobs.delete(job);
     jobByTarget.delete(job.target);
     if (observer) observer.unobserve(job.target);
   }
@@ -158,7 +184,7 @@
     let best = null;
     for (const job of jobs.slice()) {
       if (!job.element.isConnected && !job.target.isConnected && job.started) { dropJob(job); continue; }
-      if (!job.near || job.notBefore > now) continue;
+      if (!job.near || job.notBefore > now || inFlightMediaIds.has(job.mediaId)) continue;
       if (!best || job.sequence > best.sequence) best = job;   // newest (lowest on screen) first
     }
     return best;
@@ -172,10 +198,22 @@
     wakeTimer = setTimeout(function () { wakeTimer = null; pump(); }, Math.max(50, soonest - now));
   }
 
+  // A job whose media id was already fetched takes that URL instead of fetching again.
+  function finishFromFetched(job) {
+    const url = fetchedUrlByMediaId.get(job.mediaId);
+    if (!url) return false;
+    dropJob(job);
+    if (!job.element.isConnected) return true;
+    adopt(job.element, url);
+    job.onReady(url);
+    return true;
+  }
+
   function pump() {
-    if (document.hidden) return;
+    if (stopped || document.hidden) return;
+    jobs.slice().forEach(finishFromFetched);
     const now = Date.now();
-    while (activeFetches < MAX_CONCURRENT_FETCHES) {
+    while (activeFetches < concurrencyLimit) {
       const job = nextJob(now);
       if (!job) break;
       const index = jobs.indexOf(job);
@@ -185,6 +223,23 @@
     scheduleWake(now);
   }
 
+  // A 401: the cookie is gone. Every queued job is dropped and the page is told once.
+  function stopUnauthorized() {
+    if (stopped) return;
+    stopped = true;
+    jobs.slice().forEach(dropJob);
+    parkedJobs.forEach(dropJob);
+    if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = null; }
+    if (unauthorizedHandler) unauthorizedHandler();
+  }
+
+  // A 404 for a media id whose send this page has no 200 for (or had none when the fetch began).
+  function sendStillSettling(job) {
+    if (awaitingSend.has(job.mediaId)) return true;
+    const sentAt = sentAtByMediaId.get(job.mediaId);
+    return sentAt !== undefined && job.fetchStartedAt <= sentAt;
+  }
+
   function retryLater(job, retryAfter) {
     job.notBefore = Date.now() + backoffMs(job.attempt, retryAfter);
     job.attempt += 1;
@@ -192,33 +247,47 @@
     jobs.push(job);
   }
 
+  function slowDown() { concurrencyLimit = 1; }
+
   async function runJob(job) {
     job.started = true;
+    job.fetchStartedAt = Date.now();
     activeFetches += 1;
     counters.fetches += 1;
+    inFlightMediaIds.add(job.mediaId);
     try {
       let response;
       try {
         response = await fetch(mediaUrl(job.mediaId), { credentials: 'same-origin', cache: 'no-store' });
       } catch (_) {
+        slowDown();
         retryLater(job, 0);
         return;
       }
       if (response.status === 200 || response.status === 206) {
         const blob = await response.blob();
+        concurrencyLimit = MAX_CONCURRENT_FETCHES;
         if (!job.element.isConnected) { dropJob(job); return; }
         const url = URL.createObjectURL(blob);
         trackCreated();
         dropJob(job);
+        fetchedUrlByMediaId.set(job.mediaId, url);
         adopt(job.element, url);
         job.onReady(url);
         return;
       }
-      if (response.status === 404 || response.status === 410) { dropJob(job); job.onExpired(); return; }
+      if (response.status === 401) { dropJob(job); stopUnauthorized(); return; }
+      if (response.status === 404 || response.status === 410) {
+        if (!sendStillSettling(job)) { dropJob(job); job.onExpired(); return; }
+        if (awaitingSend.has(job.mediaId)) parkedJobs.add(job); else retryLater(job, 0);
+        return;
+      }
       retryLater(job, response.status === 503 || response.status === 429 ? retryAfterSeconds(response) : 0);
     } catch (_) {
+      slowDown();
       retryLater(job, 0);   // the body stream broke mid-read
     } finally {
+      inFlightMediaIds.delete(job.mediaId);
       activeFetches -= 1;
       pump();
     }
@@ -232,8 +301,9 @@
   function loadPhoto(img, mediaId, observeTarget, handlers) {
     if (!MEDIA_ID_PATTERN.test(mediaId)) { handlers.onExpired(); return; }
     img.addEventListener('error', function () { if (img.getAttribute('src')) handlers.onExpired(); });
-    const local = localPreviewByMediaId.get(mediaId);
+    const local = localPreviewByMediaId.get(mediaId) || fetchedUrlByMediaId.get(mediaId);
     if (local) { adopt(img, local); img.src = local; return; }
+    if (stopped) return;
     const job = { element: img, target: observeTarget || img, mediaId: mediaId, near: !window.IntersectionObserver,
       attempt: 0, notBefore: 0, sequence: nextSequence++, onExpired: handlers.onExpired,
       onReady: function (url) { img.src = url; } };
@@ -259,7 +329,7 @@
       attempt += 1;
       counters.retries += 1;
       setTimeout(function waitVisible() {
-        if (!mediaEl.isConnected) return;
+        if (!mediaEl.isConnected || stopped) return;
         if (document.hidden) { document.addEventListener('visibilitychange', waitVisible, { once: true }); return; }
         reload();
       }, delay);
@@ -270,6 +340,7 @@
       checking = true;
       try {
         const response = await fetch(mediaUrl(mediaId), { method: 'HEAD', credentials: 'same-origin', cache: 'no-store' });
+        if (response.status === 401) { stopUnauthorized(); return; }
         if (response.status === 404 || response.status === 410) { handlers.onExpired(); return; }
         if (response.ok) {
           serverOkFailures += 1;
@@ -290,10 +361,37 @@
     if (!window.IntersectionObserver) { callback(); return; }
     const root = document.getElementById(SCROLL_ROOT_ID);
     const io = new IntersectionObserver(function (entries) {
-      if (entries.some(function (entry) { return entry.isIntersecting; })) { io.disconnect(); callback(); }
+      if (!entries.some(function (entry) { return entry.isIntersecting; })) return;
+      io.disconnect();
+      nearWatchers.delete(target);
+      if (!stopped) callback();
     }, { root: root, rootMargin: NEAR_MARGIN });
+    nearWatchers.set(target, io);
     io.observe(target);
   }
+
+  // The send of a message with these media ids is going out: a 404 for them is not final yet.
+  function awaitSend(mediaIds) {
+    (mediaIds || []).forEach(function (mediaId) { if (MEDIA_ID_PATTERN.test(mediaId)) awaitingSend.add(mediaId); });
+  }
+
+  // That send got its 200 (the server marked the uploads sent): parked jobs fetch again.
+  function markSent(mediaIds) {
+    const now = Date.now();
+    (mediaIds || []).forEach(function (mediaId) {
+      if (!awaitingSend.delete(mediaId)) return;
+      sentAtByMediaId.set(mediaId, now);
+      parkedJobs.forEach(function (job) {
+        if (job.mediaId !== mediaId) return;
+        parkedJobs.delete(job);
+        job.notBefore = 0;
+        jobs.push(job);
+      });
+    });
+    pump();
+  }
+
+  function setUnauthorizedHandler(handler) { unauthorizedHandler = handler; }
 
   // A video: this page's own preview at once, else the server URL once near view. handlers: {onExpired, onFailed}.
   function loadVideo(video, mediaId, observeTarget, suffix, handlers) {
@@ -330,13 +428,14 @@
     trayHolds.forEach(function (_, url) { live.add(url); });
     handedOff.forEach(function (url) { live.add(url); });
     return Object.assign({ ownedElements: connected, liveUrls: live.size, queued: jobs.length,
-      active: activeFetches }, counters);
+      active: activeFetches, parked: parkedJobs.size, nearWatchers: nearWatchers.size, stopped: stopped,
+      concurrencyLimit: concurrencyLimit }, counters);
   }
 
   document.addEventListener('visibilitychange', function () { if (!document.hidden) pump(); });
 
   window.MineruChatMediaQueue = {
     loadPhoto, loadVideo, loadAudio, currentSource, registerLocalPreview, holdLocal, releaseLocal, handOff,
-    debugCounts, mediaUrl,
+    awaitSend, markSent, setUnauthorizedHandler, debugCounts, mediaUrl,
   };
 })();

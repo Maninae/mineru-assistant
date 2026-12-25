@@ -8,7 +8,11 @@
  *
  * - At most UPLOAD_CONCURRENCY uploads run at once (the server refuses a third).
  * - Photos: at most MAX_PHOTOS in the tray (extra ones dropped with a hint).
- * - takeGroups(): what one Send turns into (contract 11): every photo as ONE album
+ * - Bytes: at most TRAY_MAX_UNSENT_BYTES of chips waiting (below the server's 1 GiB
+ *   pending budget, whose reclaim would otherwise take an early chip of a tray still being
+ *   filled); a file past it is refused with "Send these first".
+ * - Each chip's Retry and Remove buttons are labelled with its position and name.
+ * - takeGroups(): what one Send turns into: every photo as ONE album
  *   message, then every other chip as its own message, in tray order. The tray is
  *   emptied; each chip's blob preview is handed to chat_media_queue.js (handOff), which
  *   lets the optimistic row show it and revokes it once nothing shows it. A chip holds
@@ -28,7 +32,9 @@
   const MAX_CHIPS = 20;
   const MAX_BUSY_RETRIES = 3;
   const MIB = 1024 * 1024;
-  // Input caps per kind (server contract section 1); checked here only to fail fast.
+  // Below the server's PENDING_BUDGET_BYTES (1 GiB, lib/chat_media_sweep.py), with headroom for another tab.
+  const TRAY_MAX_UNSENT_BYTES = 900 * MIB;
+  // Input caps per kind (the server's, app/CLAUDE.md contract #20); checked here only to fail fast.
   const KIND_CAP_BYTES = { photo: 25 * MIB, video: 100 * MIB, document: 20 * MIB, voice: 10 * MIB };
   const DOCUMENT_EXTENSIONS = ['.pdf', '.txt', '.md', '.csv', '.json', '.log', '.tsv', '.yaml', '.yml'];
   const PHOTO_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.heif'];
@@ -109,6 +115,11 @@
 
     function photoCount() { return items.filter(function (item) { return item.kind === 'photo'; }).length; }
 
+    // Bytes the tray's chips will hold on the server as unsent uploads (rejected chips hold none).
+    function unsentBytes() {
+      return items.reduce(function (total, item) { return item.state === 'rejected' ? total : total + (item.size || 0); }, 0);
+    }
+
     // ---- rendering ---------------------------------------------------------
 
     function buildRing() {
@@ -147,11 +158,12 @@
       chip.appendChild(text);
       const retry = el('button', 'chat-chip-retry', 'Retry');
       retry.type = 'button';
+      item.retryButton = retry;
       retry.addEventListener('click', function () { retryItem(item); });
       chip.appendChild(retry);
       const remove = el('button', 'chat-chip-remove');
       remove.type = 'button';
-      remove.setAttribute('aria-label', 'Remove attachment');
+      item.removeButton = remove;
       remove.appendChild(el('span', null, '\u00d7'));
       remove.addEventListener('click', function () { removeItem(item); });
       chip.appendChild(remove);
@@ -198,8 +210,19 @@
       bar.style.strokeDashoffset = (RING_CIRCUMFERENCE * (1 - fraction)).toFixed(2);
     }
 
+    // "Remove attachment 2 of 3, IMG_0042.jpg": a screen reader can tell the chips apart.
+    function labelButtons() {
+      items.forEach(function (item, index) {
+        if (!item.removeButton) return;
+        const which = 'attachment ' + (index + 1) + ' of ' + items.length + ', ' + chipLabel(item);
+        item.removeButton.setAttribute('aria-label', 'Remove ' + which);
+        item.retryButton.setAttribute('aria-label', 'Retry ' + which);
+      });
+    }
+
     function render() {
       deps.trayEl.hidden = items.length === 0;
+      labelButtons();
       deps.onChange();
     }
 
@@ -341,6 +364,7 @@
       if (index !== -1) items.splice(index, 1);
       if (item.chip) item.chip.remove();
       item.chip = null;
+      item.removeButton = item.retryButton = null;
       render();
     }
 
@@ -382,10 +406,15 @@
     function addFiles(files) {
       let droppedPhotos = 0;
       let unsupported = 0;
+      let overBytes = 0;
       Array.prototype.forEach.call(files || [], function (file) {
         const kind = kindForFile(file);
         if (!kind) { unsupported += 1; return; }
         if (items.length >= MAX_CHIPS) { unsupported += 1; return; }
+        if (file.size <= KIND_CAP_BYTES[kind] && unsentBytes() + file.size > TRAY_MAX_UNSENT_BYTES) {
+          overBytes += 1;
+          return;
+        }
         if (kind === 'photo') {
           if (photoCount() >= MAX_PHOTOS) { droppedPhotos += 1; return; }
           addPhoto(file);
@@ -393,7 +422,9 @@
           addOther(file, kind);
         }
       });
-      if (droppedPhotos) deps.showHint('Up to ' + MAX_PHOTOS + ' photos per message: kept the first ' + MAX_PHOTOS + '.');
+      if (overBytes) deps.showHint('Send these first: the tray holds up to ' + Math.round(TRAY_MAX_UNSENT_BYTES / MIB)
+        + ' MB at a time.', 'error');
+      else if (droppedPhotos) deps.showHint('Up to ' + MAX_PHOTOS + ' photos per message: kept the first ' + MAX_PHOTOS + '.');
       else if (unsupported) deps.showHint('Some files can\u2019t be sent here (photos, videos, PDF and text files only).', 'error');
     }
 

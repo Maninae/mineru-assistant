@@ -18,6 +18,9 @@
  *   outbox state, so the log keeps that order (parallel POSTs can land in any order).
  *   A 423 hands the groups still waiting back to the tray (chat_owner_rows.js returns
  *   the refused one itself); a permanent failure lets the rest go on.
+ * - Each group's media ids are announced to chat_media_queue.js before its POST
+ *   (awaitSend) and settled on its 200 (markSent, retries included), so the optimistic
+ *   row's photo fetch is not "Expired" by a 404 that only means "not sent yet".
  *
  * nodes: {form, input, attachButton, tray, mic, voiceBar, voiceTimer, voiceCancel, sheetHost}
  * deps:  {refreshComposer(), showHint(text, tone), onLocked(hint), onFatal(kind),
@@ -35,6 +38,7 @@
     let pendingInput = null;
     const queue = [];          // [{records, caption}] not yet POSTed
     let waitingFor = null;     // client_msg_id of the message in flight
+    const mediaIdsByMessage = new Map();   // client_msg_id -> media ids, until its send gets a 200
 
     const tray = window.MineruChatMediaTray.create({
       trayEl: nodes.tray,
@@ -142,11 +146,18 @@
     function pumpQueue() {
       if (waitingFor || !queue.length) return;
       const next = queue.shift();
+      const mediaIds = next.records.map(function (record) { return record.media_id; });
+      window.MineruChatMediaQueue.awaitSend(mediaIds);
       waitingFor = deps.sendGroup(next.records, next.caption) || null;
+      if (waitingFor) mediaIdsByMessage.set(waitingFor, mediaIds);
       if (!waitingFor) pumpQueue();
     }
 
     function onOutboxState(id, outboxState) {
+      if (outboxState === 'sent' && mediaIdsByMessage.has(id)) {   // any send of it, a Retry tap included
+        window.MineruChatMediaQueue.markSent(mediaIdsByMessage.get(id));
+        mediaIdsByMessage.delete(id);
+      }
       if (id !== waitingFor || outboxState === 'pending') return;
       waitingFor = null;
       if (outboxState === 'locked') {

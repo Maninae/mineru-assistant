@@ -481,7 +481,7 @@
   font-size: 14px;
   line-height: 1.45;
   color: var(--text-secondary);
-  white-space: pre-wrap;
+  white-space: normal;   /* whisper's one-segment-per-line text reads as one paragraph */
   overflow-wrap: anywhere;
   text-align: left;
   -webkit-user-select: text;

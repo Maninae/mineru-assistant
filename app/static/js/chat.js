@@ -99,6 +99,7 @@
         // A lock-state or delivery-marker notice may carry no body: it draws nothing.
         const text = typeof event.body === 'string' ? event.body.trim() : '';
         state.owner.applyMarker(meta);
+        window.MineruChatMediaRender.applyDeliveryMarker(meta);   // media hook: "Transcribing…" only while delivered
         if (meta.transcript) window.MineruChatMediaRender.applyTranscript(meta.transcript);   // media hook
         if (text) appendRow(R().buildNoticeRow(event.body, meta.level), ts, null);
         if (meta.lock === 'locked' || meta.lock === 'unlocked') applyLockEvent(meta.lock === 'locked');
@@ -309,6 +310,8 @@
       attachments: { count: function () { return state.media ? state.media.attachments.count() : 0; },
         ready: function () { return !!state.media && state.media.attachments.ready(); } },
     });
+    // media hook: a 401 on a media fetch means the cookie is gone, like any other chat request.
+    window.MineruChatMediaQueue.setUnauthorizedHandler(function () { onFatal('locked'); });
     state.media = window.MineruChatMedia.attach({   // media hook
       form: $('chat-composer'), input: $('chat-input'), attachButton: $('chat-attach'), tray: $('chat-tray'),
       mic: $('chat-mic'), voiceBar: $('chat-voice-bar'), voiceTimer: $('chat-voice-timer'),

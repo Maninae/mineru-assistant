@@ -13,9 +13,13 @@
  *   lands on the voice row with that id (applyTranscript). It may arrive before the
  *   row is built (a reload's batch keeps log order, but a resend can race), so it is
  *   kept in a map either way. A voice row without one says "Transcribing…" only while
- *   it is recent; old history rows simply show nothing. A long transcript is clamped to
+ *   it is recent (TRANSCRIBING_WINDOW_SECONDS, ended by a one-shot timer if nothing comes)
+ *   and not marked undelivered (`meta.undelivered` for its id: the agent never got it, so
+ *   no transcript is coming; `meta.delivered` brings it back); old history rows show
+ *   nothing. A long transcript is clamped to
  *   TRANSCRIPT_CLAMP_LINES with a more / less button (a sibling, so the slot's text stays
- *   exactly the transcript).
+ *   exactly the transcript). Line breaks and whitespace runs collapse to single spaces
+ *   (whisper's one-segment-per-line output), so the text reads and copies as one paragraph.
  * - Long-press and reply swipe (chat_bubble_actions.js) work on media rows because the
  *   photo grid and the video wrapper carry `.chat-bubble chat-media-bubble`. Each media
  *   bubble sets mineruCopySource (the caption, or '' so Copy is hidden) and
@@ -35,6 +39,7 @@
 
   const transcripts = new Map();   // client_msg_id -> {text, failed}
   const transcriptSlots = new Map(); // client_msg_id -> element under the voice bubble
+  const undeliveredVoice = new Set(); // client_msg_ids whose latest marker says the agent does not have them
 
   function el(tag, className, text) { return R().el(tag, className, text); }
 
@@ -224,12 +229,16 @@
     return bubble;
   }
 
+  // Whisper writes one segment per line; the transcript reads (and copies) as one paragraph.
+  function flowingText(text) { return text.replace(/\s+/g, ' ').trim(); }
+
   function paintTranscript(slot, entry, recent) {
     slot.classList.remove('pending', 'failed', 'expanded');
-    const hasText = !!(entry && typeof entry.text === 'string' && entry.text.trim());
-    if (slot.mineruVoiceBubble) setVoiceActionSources(slot.mineruVoiceBubble, hasText ? entry.text : '');
+    const text = entry && typeof entry.text === 'string' ? flowingText(entry.text) : '';
+    const hasText = !!text;
+    if (slot.mineruVoiceBubble) setVoiceActionSources(slot.mineruVoiceBubble, text);
     if (hasText) {
-      slot.textContent = entry.text;
+      slot.textContent = text;
       slot.hidden = false;
     } else if (entry && entry.failed) {
       slot.textContent = 'Couldn\u2019t transcribe';
@@ -282,10 +291,31 @@
     const slot = el('div', 'chat-transcript');
     slot.setAttribute('aria-label', 'Transcript');
     slot.mineruVoiceBubble = voiceBubble;
-    const recent = Date.now() / 1000 - (tsSeconds || 0) < TRANSCRIBING_WINDOW_SECONDS;
+    slot.mineruSentAt = tsSeconds || 0;
     if (clientMsgId) transcriptSlots.set(clientMsgId, slot);
-    paintTranscript(slot, clientMsgId ? transcripts.get(clientMsgId) : null, recent);
+    repaintTranscript(slot, clientMsgId);
+    const left = TRANSCRIBING_WINDOW_SECONDS - (Date.now() / 1000 - slot.mineruSentAt);
+    if (left > 0 && !(clientMsgId && transcripts.has(clientMsgId))) {
+      window.setTimeout(function () { repaintTranscript(slot, clientMsgId); }, left * 1000 + 50);
+    }
     return slot;
+  }
+
+  // "Transcribing…" while recent and not undelivered; a transcript or a failure always shows.
+  function repaintTranscript(slot, clientMsgId) {
+    const recent = Date.now() / 1000 - slot.mineruSentAt < TRANSCRIBING_WINDOW_SECONDS;
+    const waiting = recent && !(clientMsgId && undeliveredVoice.has(clientMsgId));
+    paintTranscript(slot, clientMsgId ? transcripts.get(clientMsgId) : null, waiting);
+  }
+
+  // A notice's delivery marker (`meta.undelivered` / `meta.delivered`, the same ids chat_owner_rows uses).
+  function applyDeliveryMarker(meta) {
+    if (!meta || typeof meta !== 'object') return;
+    let id = null;
+    if (typeof meta.undelivered === 'string') { id = meta.undelivered; undeliveredVoice.add(id); }
+    else if (typeof meta.delivered === 'string') { id = meta.delivered; undeliveredVoice.delete(id); }
+    const slot = id ? transcriptSlots.get(id) : null;
+    if (slot) repaintTranscript(slot, id);
   }
 
   // meta.transcript from a notice event.
@@ -364,6 +394,6 @@
   }
 
   window.MineruChatMediaRender = {
-    buildOwnerMediaRow, buildMediaEventRow, applyTranscript, normalizeAttachments, mediaUrl,
+    buildOwnerMediaRow, buildMediaEventRow, applyTranscript, applyDeliveryMarker, normalizeAttachments, mediaUrl,
   };
 })();
