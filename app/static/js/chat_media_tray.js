@@ -10,7 +10,9 @@
  * - Photos: at most MAX_PHOTOS in the tray (extra ones dropped with a hint).
  * - takeGroups(): what one Send turns into (contract 11): every photo as ONE album
  *   message, then every other chip as its own message, in tray order. The tray is
- *   emptied; blob preview URLs live on in the optimistic rows.
+ *   emptied; each chip's blob preview is handed to chat_media_queue.js (handOff), which
+ *   lets the optimistic row show it and revokes it once nothing shows it. A chip holds
+ *   its preview (holdLocal) and releases it when removed (releaseLocal); never revoke here.
  * - A voice chip carries autoSend: once uploaded it leaves the tray and is sent alone.
  * - Untrusted file names reach the DOM via textContent only.
  *
@@ -20,6 +22,7 @@
   'use strict';
 
   const U = () => window.MineruChatMediaUpload;
+  const Q = () => window.MineruChatMediaQueue;
   const UPLOAD_CONCURRENCY = 2;
   const MAX_PHOTOS = 10;
   const MAX_CHIPS = 20;
@@ -243,6 +246,7 @@
       if (status === 200 && result.data && typeof result.data.media_id === 'string') {
         setState(item, 'done', { record: recordFor(item, result.data) });
         if (item.autoSend) {
+          if (item.previewUrl) Q().handOff(item.previewUrl);
           detach(item);
           deps.onAutoSend([item.record]);
         }
@@ -275,8 +279,13 @@
         setState(item, 'rejected', { reason: describeRejection(status, result.data) });
         return;
       }
-      const reason = status === 507 ? 'Server is out of space' : (status === 0 ? 'No connection' : 'Upload failed');
+      const reason = status === 507 ? storageReason(result.data) : (status === 0 ? 'No connection' : 'Upload failed');
       setState(item, 'failed', { reason: reason });
+    }
+
+    // A 507's cause: unsent uploads past their ceiling (frees as old chips age out) or a full store.
+    function storageReason(data) {
+      return data && data.error === 'too many unsent uploads' ? 'Too many unsent attachments' : 'Server is out of space';
     }
 
     // The attachment as the send route and the renderers want it.
@@ -291,8 +300,20 @@
         height: numberOrNull(data.height) || item.height || null,
         duration_s: numberOrNull(data.duration_s) || (item.kind === 'voice' ? item.duration : null),
         name: typeof data.name === 'string' ? data.name : (item.kind === 'document' ? item.name : null),
-        previewUrl: item.previewUrl || null,
+        previewUrl: registerPreview(data.media_id, item.previewUrl),
       };
+    }
+
+    // The renderers find this page's preview by media id through the queue, never through event data.
+    function registerPreview(mediaId, url) {
+      if (url) Q().registerLocalPreview(mediaId, url);
+      return url || null;
+    }
+
+    function setPreview(item, url) {
+      item.previewUrl = url;
+      Q().holdLocal(url);
+      return url;
     }
 
     function retryItem(item) {
@@ -326,7 +347,7 @@
     function removeItem(item) {
       item.removed = true;
       if (item.abort) item.abort();
-      if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      if (item.previewUrl) Q().releaseLocal(item.previewUrl);
       detach(item);
       pump();
     }
@@ -340,7 +361,7 @@
       item.width = prepared.width;
       item.height = prepared.height;
       if (prepared.converted) {
-        item.previewUrl = URL.createObjectURL(prepared.blob);
+        setPreview(item, URL.createObjectURL(prepared.blob));
         const thumb = item.chip.querySelector('.chat-chip-thumb');
         thumb.replaceChild(Object.assign(document.createElement('img'), { alt: '', src: item.previewUrl }),
           thumb.firstChild);
@@ -352,7 +373,7 @@
 
     function addOther(file, kind) {
       const item = addItem({ kind: kind, name: file.name || null, size: file.size, blob: file, state: 'queued' });
-      if (kind === 'video') item.previewUrl = URL.createObjectURL(file);
+      if (kind === 'video') setPreview(item, URL.createObjectURL(file));
       if (file.size > KIND_CAP_BYTES[kind]) { setState(item, 'rejected', { reason: 'Too large to send' }); return; }
       pump();
     }
@@ -380,7 +401,8 @@
     function addVoice(blob, durationSeconds, options) {
       const autoSend = !options || options.autoSend !== false;
       const item = addItem({ kind: 'voice', name: null, size: blob.size, blob: blob, duration: durationSeconds,
-        state: 'queued', autoSend: autoSend, previewUrl: URL.createObjectURL(blob) });
+        state: 'queued', autoSend: autoSend });
+      setPreview(item, URL.createObjectURL(blob));
       if (blob.size > KIND_CAP_BYTES.voice) { setState(item, 'rejected', { reason: 'Too large to send' }); return; }
       pump();
     }
@@ -396,7 +418,10 @@
       if (!ready()) return [];
       const photos = items.filter(function (item) { return item.kind === 'photo'; }).map(function (item) { return item.record; });
       const others = items.filter(function (item) { return item.kind !== 'photo'; }).map(function (item) { return [item.record]; });
-      items.slice().forEach(detach);
+      items.slice().forEach(function (item) {
+        if (item.previewUrl) Q().handOff(item.previewUrl);
+        detach(item);
+      });
       return (photos.length ? [photos] : []).concat(others);
     }
 
@@ -404,6 +429,7 @@
     function restore(records) {
       (records || []).forEach(function (record) {
         if (items.some(function (item) { return item.record && item.record.media_id === record.media_id; })) return;
+        if (record.previewUrl) Q().holdLocal(record.previewUrl);   // before the row that showed it is swept
         addItem({ kind: record.kind, name: record.name, size: record.size, width: record.width, height: record.height,
           duration: record.duration_s, previewUrl: record.previewUrl, record: record, state: 'done' });
       });

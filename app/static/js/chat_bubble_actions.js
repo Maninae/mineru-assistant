@@ -71,8 +71,12 @@
     return bubble.innerText;
   }
 
+  // Every line break a textarea or a reader may honour (CRLF, CR, VT, FF, NEL, U+2028, U+2029) becomes \n
+  // before each line is prefixed, so no part of a quoted caption can read as the owner's own line.
+  const LINE_BREAKS = /\r\n?|[\u000b\u000c\u0085\u2028\u2029]/g;
+
   function buildQuote(text) {
-    let body = String(text || '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+    let body = String(text || '').replace(LINE_BREAKS, '\n').replace(/\n{3,}/g, '\n\n').trim();
     const characters = Array.from(body);   // code points, so an emoji is never cut in half
     if (characters.length > QUOTE_MAX_CHARS) {
       body = characters.slice(0, QUOTE_MAX_CHARS).join('').replace(/\s+\S*$/, '') + '…';

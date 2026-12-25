@@ -4,10 +4,10 @@
  *
  * - Every attachment is re-validated here (media_id regex, kind from a fixed set,
  *   finite numbers), whether it came from the log or from this page's own upload.
- * - Media load from /api/chat/media/<id>; an optimistic row uses its local blob URL.
- *   A load error is retried twice (the server answers 503 while its media-stream cap
- *   is full, and an element cannot tell that from a 404); after that the item swaps in
- *   an "Expired" placeholder (the server answers 404 once an item expired).
+ * - Media load through chat_media_queue.js, from the media id only: photos through its
+ *   fetch queue (near view first, a busy server is retried, only a 404 means "Expired"),
+ *   video when near view, audio on play. An optimistic row shows this page's own
+ *   preview, which the queue finds by media id; a URL in event data is never used.
  * - Captions, file names and transcripts go in via textContent only.
  * - Transcripts: a `notice` with meta.transcript {client_msg_id, text | null, failed}
  *   lands on the voice row with that id (applyTranscript). It may arrive before the
@@ -59,30 +59,11 @@
         height: finiteOrNull(item.height),
         duration_s: finiteOrNull(item.duration_s),
         name: typeof item.name === 'string' ? item.name : null,
-        previewUrl: typeof item.previewUrl === 'string' && item.previewUrl.indexOf('blob:') === 0 ? item.previewUrl : null,
       };
     });
   }
 
-  function sourceFor(item) { return item.previewUrl || mediaUrl(item.media_id); }
-
-  const MEDIA_RETRY_DELAYS_MS = [1200, 3500];
-  const MEDIA_RETRY_JITTER_MS = 600;
-
-  // Sets `src + suffix`; a server URL that fails is retried with a fresh query, then onGiveUp runs once.
-  function loadMedia(mediaEl, src, suffix, onGiveUp) {
-    let attempt = 0;
-    mediaEl.addEventListener('error', function () {
-      if (src.indexOf('/api/') === 0 && attempt < MEDIA_RETRY_DELAYS_MS.length) {
-        const delay = MEDIA_RETRY_DELAYS_MS[attempt] + Math.random() * MEDIA_RETRY_JITTER_MS;
-        attempt += 1;
-        setTimeout(function () { mediaEl.src = src + '?retry=' + attempt + suffix; }, delay);
-        return;
-      }
-      onGiveUp();
-    });
-    mediaEl.src = src + suffix;
-  }
+  function Q() { return window.MineruChatMediaQueue; }
 
   function buildExpired(label) {
     const box = el('div', 'chat-media-expired');
@@ -96,7 +77,7 @@
     const count = Math.min(photos.length, 10);
     const grid = el('div', 'chat-bubble chat-media-bubble chat-photo-grid');
     grid.dataset.count = String(count);
-    const sources = photos.slice(0, count).map(sourceFor);
+    const images = [];
     photos.slice(0, count).forEach(function (photo, index) {
       const tile = el('button', 'chat-photo-tile');
       tile.type = 'button';
@@ -109,13 +90,15 @@
       img.alt = '';
       img.decoding = 'async';
       img.draggable = false;
-      loadMedia(img, sources[index], '', function () {
+      images.push(img);
+      tile.appendChild(img);
+      Q().loadPhoto(img, photo.media_id, tile, { onExpired: function () {
+        if (tile.classList.contains('expired')) return;
         tile.classList.add('expired');
         tile.disabled = true;
         img.remove();
         tile.appendChild(buildExpired());
-      });
-      tile.appendChild(img);
+      } });
       tile.addEventListener('click', function () {
         if (tile.classList.contains('expired')) return;
         const live = [];
@@ -123,7 +106,7 @@
         grid.querySelectorAll('.chat-photo-tile').forEach(function (other, otherIndex) {
           if (other.classList.contains('expired')) return;
           if (otherIndex === index) start = live.length;
-          live.push(sources[otherIndex]);
+          live.push(Q().currentSource(images[otherIndex], photos[otherIndex].media_id));
         });
         window.MineruChatMediaViewer.open(live, start);
       });
@@ -144,13 +127,18 @@
     video.addEventListener('loadedmetadata', function () {
       if (video.videoWidth && video.videoHeight) wrap.style.aspectRatio = String(video.videoWidth / video.videoHeight);
     });
+    wrap.appendChild(video);
     // The #t fragment (never sent to the server) makes iOS paint the first frame instead of black.
-    loadMedia(video, sourceFor(item), '#t=0.1', function () {
+    function giveUp(label) {
+      if (wrap.classList.contains('expired')) return;
       video.remove();
       wrap.classList.add('expired');
-      wrap.appendChild(buildExpired());
+      wrap.appendChild(buildExpired(label));
+    }
+    Q().loadVideo(video, item.media_id, wrap, '#t=0.1', {
+      onExpired: function () { giveUp(); },
+      onFailed: function () { giveUp('Can\u2019t play'); },
     });
-    wrap.appendChild(video);
     return wrap;
   }
 
@@ -174,7 +162,6 @@
     const fmt = window.MineruChatMediaTray.formatDuration;
     const bubble = el('div', 'chat-bubble owner-bubble chat-voice');
     const audio = el('audio');
-    audio.preload = 'metadata';
     const play = el('button', 'chat-voice-play');
     play.type = 'button';
     play.setAttribute('aria-label', 'Play voice message');
@@ -219,10 +206,14 @@
       audio.addEventListener(name, paint);
     });
     audio.addEventListener('ended', function () { audio.currentTime = 0; paint(); });
-    loadMedia(audio, sourceFor(item), '', function () {
+    function giveUp(label) {
       bubble.classList.add('expired');
       scrubber.disabled = true;
-      time.textContent = 'Expired';
+      time.textContent = label;
+    }
+    Q().loadAudio(audio, item.media_id, {
+      onExpired: function () { giveUp('Expired'); },
+      onFailed: function () { giveUp('Can\u2019t play'); },
     });
     players.add(audio);
     bubble.appendChild(play);
