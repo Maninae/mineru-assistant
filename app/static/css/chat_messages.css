@@ -78,10 +78,26 @@
 }
 .chat-copy:hover { color: var(--text-primary); background: var(--surface-muted); }
 .chat-retry { color: var(--status-failed); font-weight: 600; }
-.chat-row.pending .chat-send-state {
-  opacity: 0;
-  animation: chat-fade-in 200ms ease 1s forwards; /* only shows when a send is slow */
+/* Delivery mark beside the time (chat_ack_marks.js): spinner, one check, two checks, then gone. */
+.chat-ack {
+  display: inline-flex;
+  align-items: center;
+  height: 12px;
+  color: var(--text-muted);
+  transition: opacity 600ms ease;
 }
+.chat-ack svg { width: 16px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.chat-ack-received { color: var(--accent); }
+.chat-ack-fading { opacity: 0; }
+.chat-ack-spinner {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.6px solid currentColor;
+  border-right-color: transparent;
+  animation: chat-ack-spin 800ms linear infinite;
+}
+@keyframes chat-ack-spin { to { transform: rotate(360deg); } }
 .chat-copy-scratch { position: fixed; top: -100px; opacity: 0; }
 
 /* ---- markdown inside assistant bubbles -------------------------------- */
@@ -263,5 +279,6 @@
 @media (prefers-reduced-motion: reduce) {
   .chat-typing-dot,
   .chat-status.live > .chat-status-summary::before { animation: none; opacity: 0.6; }
-  .chat-row.pending .chat-send-state { animation: none; opacity: 1; }
+  .chat-ack-spinner { animation: none; border-right-color: currentColor; opacity: 0.6; }
+  .chat-ack { transition: none; }
 }

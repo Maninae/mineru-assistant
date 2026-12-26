@@ -37,6 +37,7 @@
     activeSection: 'chat', // one of: inbox, library, pulse, chat — controls sidebar hilight
     stackLevel: null,       // 0 | 1 | 2 on mobile (null = derive on demand)
     lastCoordinatorTs: null,
+    sidebarStarted: false,  // pulse + feeds requested (deferred on a chat landing)
   };
 
   const MOBILE_QUERY = '(max-width: 899px)';
@@ -80,6 +81,8 @@
   function switchTab(tabId, options) {
     const tab = TABS[tabId] ? TABS[tabId]() : null;
     if (!tab) return;
+    if (tabId !== 'chat') startSidebarWork();   // leaving the chat early: the folders are needed now
+    if (state.tab === null && tabId !== 'chat') clearStaticChatPaint();
     // Give the outgoing tab a chance to release what it holds (chat closes its stream).
     const previousTab = TABS[state.tab] ? TABS[state.tab]() : null;
     if (state.tab !== tabId && previousTab && typeof previousTab.leave === 'function') {
@@ -102,6 +105,15 @@
     }
     if (options && options.skipEnter) return;
     tab.enter();
+  }
+
+  // index.html paints the chat before any script runs; a launch that lands elsewhere undoes that once.
+  function clearStaticChatPaint() {
+    const shell = document.getElementById('app-shell');
+    if (shell) shell.classList.remove('chat-active');
+    document.documentElement.classList.remove('chat-open');
+    const chatView = document.getElementById('chat-view');
+    if (chatView) chatView.hidden = true;
   }
 
   function highlightActiveSection() {
@@ -471,7 +483,8 @@
 
   function wireServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
-    navigator.serviceWorker.register('/sw.js').catch(function () { /* no-op */ });
+    // updateViaCache 'none': sw.js (the shell's trust root, contract #21) is always revalidated.
+    navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(function () { /* no-op */ });
     // A notification tap on an open window: sw.js posts the deep-link hash here.
     navigator.serviceWorker.addEventListener('message', function (event) {
       const data = event.data || {};
@@ -484,9 +497,12 @@
     });
   }
 
-  document.addEventListener('DOMContentLoaded', function () {
-    wireStaticControls();
-    wireServiceWorker();
+  // Sidebar work (pulse heartbeat, feed folders). On a chat landing it waits for the chat's first
+  // live answer, so it never competes with history on a slow link; elsewhere it runs at once.
+  const SIDEBAR_FALLBACK_DELAY_MS = 5000;
+  function startSidebarWork() {
+    if (state.sidebarStarted) return;
+    state.sidebarStarted = true;
     loadCoordinatorHeartbeat();
     // Refresh coordinator heartbeat every minute so it doesn't sit stale.
     window.setInterval(loadCoordinatorHeartbeat, 60 * 1000);
@@ -495,6 +511,22 @@
     // an empty sidebar until the user first taps Inbox.
     if (window.MineruInbox && window.MineruInbox.loadFeeds) {
       window.MineruInbox.loadFeeds();
+    }
+  }
+
+  function landsOnChat() {
+    const hash = window.location.hash;
+    return !hash || hash === '#' || hash === '#chat';
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    wireStaticControls();
+    wireServiceWorker();
+    if (landsOnChat()) {
+      window.addEventListener('mineru-chat-live', startSidebarWork, { once: true });
+      window.setTimeout(startSidebarWork, SIDEBAR_FALLBACK_DELAY_MS);
+    } else {
+      startSidebarWork();
     }
     if (window.MineruRouter && window.MineruRouter.init) {
       window.MineruRouter.init();

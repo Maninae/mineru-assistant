@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="chat-open">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Mineru" />
-  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
   <link rel="icon" type="image/svg+xml" href="/static/icons/favicon.svg" />
   <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon-180.png" />
   <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon-180.png" />
@@ -29,8 +29,10 @@
         section.reader-column - reader (own header + own body)
       Mobile collapses to a drill-down stack via `.stack-level-{0,1,2}` on
       .app-shell; only one column is visible at a time.
+    The markup paints the chat (chat-open / chat-active, #chat-view visible) before any
+    script runs; app.js strips that when the launch lands elsewhere (contract #22).
   -->
-  <div class="app-shell" id="app-shell">
+  <div class="app-shell chat-active" id="app-shell">
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-header">
         <span class="app-mark" aria-hidden="true">🦊</span>
@@ -96,7 +98,7 @@
     </section>
 
     <!-- Chat view (chat.js). Replaces the list + reader columns while the chat tab is active. -->
-    <section class="chat-view" id="chat-view" aria-label="Chat" hidden>
+    <section class="chat-view" id="chat-view" aria-label="Chat">
       <header class="chat-header">
         <button class="chat-menu" id="chat-menu" type="button" aria-label="Menu: Inbox, Library, Pulse">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5" /></svg>
@@ -117,8 +119,8 @@
             <span class="chat-empty-sub">Messages you send here start a fresh thread. Your Telegram chat stays in Telegram.</span>
           </div>
           <div class="chat-unavailable" id="chat-unavailable" hidden>
-            <span class="chat-unavailable-title">Chat needs the web app passphrase</span>
-            <span class="chat-unavailable-sub">Turn on the passphrase gate to chat here. Other chat channels keep working.</span>
+            <span class="chat-unavailable-title">Chat is turned off on this server</span>
+            <span class="chat-unavailable-sub">Other chat channels keep working.</span>
           </div>
           <div class="chat-log" id="chat-log" role="log" aria-live="polite"></div>
           <div class="chat-pending" id="chat-pending"></div>
@@ -184,39 +186,47 @@
     </button>
   </nav>
 
-  <script src="/static/vendor/marked.min.js"></script>
-  <script src="/static/vendor/purify.min.js"></script>
-  <script src="/static/js/api.js"></script>
-  <script src="/static/js/theme.js"></script>
-  <script src="/static/js/router.js"></script>
-  <script src="/static/js/search.js"></script>
-  <script src="/static/js/answer_composer.js"></script>
-  <script src="/static/js/inbox.js"></script>
-  <script src="/static/js/library.js"></script>
-  <script src="/static/js/pulse.js"></script>
-  <script src="/static/js/push.js"></script>
-  <script src="/static/js/chat_links.js"></script>
-  <script src="/static/js/chat_render.js"></script>
-  <script src="/static/js/chat_stream.js"></script>
-  <script src="/static/js/chat_outbox.js"></script>
-  <script src="/static/js/chat_owner_rows.js"></script>
-  <script src="/static/js/chat_composer.js"></script>
-  <script src="/static/js/chat_viewport.js"></script>
-  <script src="/static/js/chat_banner.js"></script>
-  <script src="/static/js/chat_presence.js"></script>
-  <script src="/static/js/edge_swipe_drag.js"></script>
-  <script src="/static/js/swipe_anywhere_rules.js"></script>
-  <script src="/static/js/chat_outer_pane.js"></script>
-  <script src="/static/js/chat_media_upload.js"></script>
-  <script src="/static/js/chat_media_queue.js"></script>
-  <script src="/static/js/chat_media_tray.js"></script>
-  <script src="/static/js/chat_voice.js"></script>
-  <script src="/static/js/chat_media_render.js"></script>
-  <script src="/static/js/chat_media_viewer.js"></script>
-  <script src="/static/js/chat_media.js"></script>
-  <script src="/static/js/chat_bubble_actions.js"></script>
-  <script src="/static/js/chat.js"></script>
-  <script src="/static/js/app.js"></script>
-  <script src="/static/js/shell_edge_back.js"></script>
+  <!--
+    All scripts are `defer` (order kept). Chat first: chat_cache.js starts reading the on-device
+    history as soon as it runs. The other tabs' modules come last; nothing calls them before DOMContentLoaded.
+  -->
+  <script defer src="/static/js/chat_cache.js"></script>
+  <script defer src="/static/vendor/marked.min.js"></script>
+  <script defer src="/static/vendor/purify.min.js"></script>
+  <script defer src="/static/js/api.js"></script>
+  <script defer src="/static/js/theme.js"></script>
+  <script defer src="/static/js/router.js"></script>
+  <script defer src="/static/js/chat_links.js"></script>
+  <script defer src="/static/js/chat_render.js"></script>
+  <script defer src="/static/js/chat_pending_store.js"></script>
+  <script defer src="/static/js/chat_ack_marks.js"></script>
+  <script defer src="/static/js/chat_stream.js"></script>
+  <script defer src="/static/js/chat_outbox.js"></script>
+  <script defer src="/static/js/chat_owner_rows.js"></script>
+  <script defer src="/static/js/chat_composer.js"></script>
+  <script defer src="/static/js/chat_viewport.js"></script>
+  <script defer src="/static/js/chat_banner.js"></script>
+  <script defer src="/static/js/chat_presence.js"></script>
+  <script defer src="/static/js/edge_swipe_drag.js"></script>
+  <script defer src="/static/js/swipe_anywhere_rules.js"></script>
+  <script defer src="/static/js/chat_outer_pane.js"></script>
+  <script defer src="/static/js/chat_media_upload.js"></script>
+  <script defer src="/static/js/chat_media_queue.js"></script>
+  <script defer src="/static/js/chat_media_tray.js"></script>
+  <script defer src="/static/js/chat_voice.js"></script>
+  <script defer src="/static/js/chat_media_render.js"></script>
+  <script defer src="/static/js/chat_media.js"></script>
+  <script defer src="/static/js/chat_bubble_actions.js"></script>
+  <script defer src="/static/js/chat.js"></script>
+  <script defer src="/static/js/sw_update.js"></script>
+  <script defer src="/static/js/app.js"></script>
+  <script defer src="/static/js/shell_edge_back.js"></script>
+  <script defer src="/static/js/search.js"></script>
+  <script defer src="/static/js/answer_composer.js"></script>
+  <script defer src="/static/js/inbox.js"></script>
+  <script defer src="/static/js/library.js"></script>
+  <script defer src="/static/js/pulse.js"></script>
+  <script defer src="/static/js/push.js"></script>
+  <script defer src="/static/js/chat_media_viewer.js"></script>
 </body>
 </html>

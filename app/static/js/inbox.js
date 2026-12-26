@@ -40,9 +40,12 @@
     answerNotice: null,  // one-shot composer notice ("Saved." + next action) for the post-save re-render
   };
 
+  // The first load shares the page's one /api/feeds answer with the chat's path links; later ones refresh.
+  let feedsLoadedOnce = false;
   async function loadFeeds() {
     try {
-      const data = await apiGet('/api/feeds');
+      const data = feedsLoadedOnce ? await apiGet('/api/feeds') : await window.MineruApi.sharedFeeds();
+      feedsLoadedOnce = true;
       state.feeds = data.feeds || [];
       window.MineruShell.renderFeedSidebar(state.feeds, state.currentFeedId);
       window.MineruShell.updateGlobalUnreadBadge(sumUnread(state.feeds));

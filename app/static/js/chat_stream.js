@@ -5,8 +5,13 @@
  * event reaches the coordinator exactly once and in seq order.
  *
  * - open:     GET /api/chat/events?tail=300, then SSE /api/chat/stream?after=<lastSeq>.
+ *             With the on-device cache seeded (seed()), GET events?after=<cached lastSeq>
+ *             instead; a different `log_id` (the log was replaced or rewritten) or a
+ *             server cursor behind the cache calls onLogReset() and falls back to the tail.
  * - hidden:   close SSE (visibilitychange hidden, pagehide).
  * - visible:  wait 750 ms, GET events?after=<lastSeq> (loop while has_more), reopen SSE.
+ *             `pageshow` counts only when the page came back from the back/forward cache
+ *             (event.persisted): it also fires on a normal load, which must not reopen a healthy stream.
  * - silence:  no hb / event for 35 s -> drop the stream and catch up.
  * - any SSE error: close it ourselves, catch up over plain GET (which surfaces
  *   401/404 as real statuses, which EventSource cannot), then reopen with backoff.
@@ -18,7 +23,8 @@
  *             exponential, capped at 30 s; only a healthy stream resets it.
  *
  * Callbacks: onEvents(events, {initial}), onConnection(state), onFatal(kind),
- * onLock('locked' | 'unlocked') from the `lock` field of events responses and hello.
+ * onLock('locked' | 'unlocked') from the `lock` field of events responses and hello,
+ * onServerInfo({gate, logId}) from each events response, onLogReset() before a cache is discarded.
  * where state is 'connecting' | 'live' | 'offline' and kind is 'locked' | 'unavailable'.
  */
 (function () {
@@ -41,6 +47,8 @@
     let running = false;
     let busy = false;        // a catch-up is in flight
     let failures = 0;
+    let seededLogId = null;  // log_id the cached history belongs to (null: no cache in use)
+    let seededLastSeq = null;
     let timers = { resume: null, reconnect: null, watchdog: null };
 
     function fatalKindForStatus(status) {
@@ -51,6 +59,7 @@
 
     async function getJson(path) {
       const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store' });
+      if (window.MineruSwUpdate) window.MineruSwUpdate.noteServerBuild(response.headers.get('X-App-Build'));
       if (!response.ok) {
         const err = new Error('chat GET failed');
         err.status = response.status;
@@ -77,8 +86,26 @@
       callbacks.onLock(data.lock === 'unlocked' ? 'unlocked' : 'locked', { unknown: data.lock !== 'locked' && data.lock !== 'unlocked' });
     }
 
+    // Events responses carry `gate` and `log_id` (contract #22).
+    function reportServerInfo(data) {
+      if (!data || typeof data !== 'object' || !callbacks.onServerInfo) return;
+      callbacks.onServerInfo({
+        gate: data.gate === 'off' ? 'off' : (data.gate === 'on' ? 'on' : null),
+        logId: typeof data.log_id === 'string' ? data.log_id : null,
+      });
+    }
+
+    // True when the cached history no longer matches the server's log.
+    function cacheIsStale(data) {
+      if (seededLogId === null) return false;
+      const logChanged = typeof data.log_id === 'string' && data.log_id !== seededLogId;
+      const behind = typeof data.last_seq === 'number' && data.last_seq < seededLastSeq;
+      return logChanged || behind;
+    }
+
     async function loadTail() {
       const data = await getJson('/api/chat/events?tail=' + TAIL_COUNT);
+      reportServerInfo(data);
       deliver(data.events, { initial: true });
       // Empty tail: start from the server's cursor (0 for an empty log), never past a real event.
       if (lastSeq === null) lastSeq = typeof data.last_seq === 'number' ? data.last_seq : 0;
@@ -89,6 +116,15 @@
       let hasMore = true;
       while (hasMore && running) {
         const data = await getJson('/api/chat/events?after=' + lastSeq + '&limit=' + CATCHUP_PAGE);
+        if (cacheIsStale(data)) {
+          seededLogId = null;
+          lastSeq = null;
+          if (callbacks.onLogReset) callbacks.onLogReset();
+          await loadTail();
+          return;
+        }
+        seededLogId = null;   // verified once: the live log is the cached one
+        reportServerInfo(data);
         deliver(data.events, {});
         reportLock(data);
         hasMore = !!data.has_more && (data.events || []).length > 0;
@@ -189,6 +225,10 @@
       }, RESUME_DELAY_MS);
     }
 
+    function onPageShow(event) {
+      if (event && event.persisted) onShown();
+    }
+
     function onVisibilityChange() {
       if (document.visibilityState === 'hidden') onHidden(); else onShown();
     }
@@ -201,7 +241,7 @@
       failures = 0;
       document.addEventListener('visibilitychange', onVisibilityChange);
       window.addEventListener('pagehide', onHidden);
-      window.addEventListener('pageshow', onShown);
+      window.addEventListener('pageshow', onPageShow);
       window.addEventListener('online', onOnline);
       timers.watchdog = window.setInterval(watchdog, WATCHDOG_TICK_MS);
       resync();
@@ -217,12 +257,20 @@
       });
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', onHidden);
-      window.removeEventListener('pageshow', onShown);
+      window.removeEventListener('pageshow', onPageShow);
       window.removeEventListener('online', onOnline);
     }
 
+    // Cached history is already rendered up to `cachedLastSeq`: the first sync fetches only what is newer.
+    function seed(cachedLastSeq, logId) {
+      if (lastSeq !== null || running) return;
+      lastSeq = cachedLastSeq;
+      seededLastSeq = cachedLastSeq;
+      seededLogId = logId;
+    }
+
     return {
-      start, stop,
+      start, stop, seed,
       // Re-enter after leaving the tab keeps lastSeq, so only the gap is fetched.
       isRunning: function () { return running; },
       lastSeq: function () { return lastSeq; },
