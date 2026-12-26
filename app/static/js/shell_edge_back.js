@@ -3,16 +3,18 @@
  *
  *   - Right swipe from the left edge = the on-screen back button, in the
  *     installed home-screen app only (in a Safari tab that edge swipe is the
- *     browser's own Back, so it is left alone). It clicks whichever back button
- *     is showing (#reader-back at stack level 2, #list-back at level 1), so the
- *     history model in app.js stays the single source of truth. Like the chat's
- *     edge swipe (chat_outer_pane.js), the edge touch is claimed so standalone
- *     iOS cannot run its own history Back from the same swipe as well.
+ *     browser's own Back, so it is left alone). The swipe is interactive
+ *     (edge_swipe_drag.js): the reader (or list) follows the finger over the
+ *     list (or folder pane) underneath; completing it clicks whichever back
+ *     button is showing (#reader-back at stack level 2, #list-back at level 1),
+ *     so the history model in app.js stays the single source of truth. Like the
+ *     chat's edge swipe (chat_outer_pane.js), the edge touch is claimed so
+ *     standalone iOS cannot run its own history Back from the same swipe too.
  *     Swipes that start on a button (list rows are buttons), link, field, code
  *     or table are not tracked, so their taps and scrolls stay untouched; in
  *     practice the swipe works from the reader's text and the list's margins.
- *     The claiming (non-passive) listener sits only on the list and reader
- *     columns, and only in the home-screen app, so it never delays scrolling
+ *     The claiming (non-passive) listeners sit only on the list and reader
+ *     columns, and only in the home-screen app, so they never delay scrolling
  *     anywhere else.
  *   - One empty passive touchstart listener on the document switches on :active
  *     in iOS Safari (it never applies :active without some touch listener), so
@@ -26,10 +28,18 @@
   'use strict';
 
   const EDGE_ZONE_PX = 24;
-  const SWIPE_MIN_DISTANCE_PX = 60;
-  const SWIPE_MAX_SLOPE = 0.6;      // |dy| / |dx| above this reads as a vertical scroll
   // Touches that keep their normal meaning even at the screen edge.
   const OWN_GESTURE_SELECTOR = 'button, a, summary, input, textarea, select, pre, table, .chat-view';
+  // Both panes sit under the tab bar (z 15, layout.css), which stays put while they slide.
+  const COLUMN_FRONT_Z_INDEX = 3;
+  const COLUMN_DIM_Z_INDEX = 2;
+  const LEVEL_CHANGE_WAIT_MS = 600;
+
+  // Per stack level: the pane that slides away, the one it uncovers, and the class that shows it.
+  const LEVELS = {
+    2: { backButton: 'reader-back', front: 'reader-column', back: 'list-column', peek: 'edge-swipe-peek-list' },
+    1: { backButton: 'list-back', front: 'list-column', back: 'sidebar', peek: 'edge-swipe-peek-sidebar' },
+  };
 
   function isMobileLayout() {
     return window.matchMedia('(max-width: 899px)').matches;
@@ -39,48 +49,79 @@
     return window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
   }
 
+  function currentLevel(shell) {
+    if (!shell || shell.classList.contains('chat-active')) return 0;
+    if (shell.classList.contains('stack-level-2')) return 2;
+    if (shell.classList.contains('stack-level-1')) return 1;
+    return 0;
+  }
+
   // The back button that is on screen right now, or null.
-  function visibleBackButton() {
-    const shell = document.getElementById('app-shell');
-    if (!shell || shell.classList.contains('chat-active')) return null;
-    const id = shell.classList.contains('stack-level-2') ? 'reader-back'
-      : shell.classList.contains('stack-level-1') ? 'list-back' : '';
-    const button = id ? document.getElementById(id) : null;
+  function visibleBackButton(shell) {
+    const level = LEVELS[currentLevel(shell)];
+    const button = level ? document.getElementById(level.backButton) : null;
     return button && !button.hidden ? button : null;
   }
 
+  // Calls done(true) once the shell has left `level` (reader-back lands on popstate, a frame or
+  // more later), or done(false) at the deadline, so the drag engine slides the pane back.
+  function whenLevelChanges(shell, level, done) {
+    const deadline = Date.now() + LEVEL_CHANGE_WAIT_MS;
+    function check() {
+      if (currentLevel(shell) !== level) { done(true); return; }
+      if (Date.now() > deadline) { done(false); return; }
+      window.requestAnimationFrame(check);
+    }
+    check();
+  }
+
   function attach() {
-    let start = null;
     document.addEventListener('touchstart', function () {}, { passive: true });
     if (!isStandaloneApp()) return;   // fixed for the page's life; a Safari tab keeps its own Back
-    const columns = document.querySelectorAll('.list-column, .reader-column');
+    const shell = document.getElementById('app-shell');
+    let swipeLevel = 0;
+    let swipeBackButton = null;   // the button that was on screen when the drag began
 
-    function onTouchStart(event) {
-      start = null;
-      if (event.touches.length !== 1 || !isMobileLayout()) return;
-      const touch = event.touches[0];
-      if (touch.clientX > EDGE_ZONE_PX) return;
-      if (event.target.closest && event.target.closest(OWN_GESTURE_SELECTOR)) return;
-      if (!visibleBackButton()) return;
-      start = { x: touch.clientX, y: touch.clientY };
-      event.preventDefault();
-    }
+    const swipe = {
+      direction: 1,
+      claimStart: true,
+      shouldStart: function (touch, event) {
+        if (!isMobileLayout() || touch.clientX > EDGE_ZONE_PX) return false;
+        if (event.target.closest && event.target.closest(OWN_GESTURE_SELECTOR)) return false;
+        return !!visibleBackButton(shell);
+      },
+      prepare: function () {
+        swipeLevel = currentLevel(shell);
+        swipeBackButton = visibleBackButton(shell);
+        const level = LEVELS[swipeLevel];
+        if (!level || !swipeBackButton) return null;
+        shell.classList.add(level.peek);
+        const front = document.getElementById(level.front);
+        front.style.zIndex = String(COLUMN_FRONT_Z_INDEX);
+        return {
+          front: front,
+          back: [document.getElementById(level.back)],
+          dimZIndex: COLUMN_DIM_Z_INDEX,
+          restore: function () {
+            shell.classList.remove(level.peek);
+            front.style.zIndex = '';
+          },
+        };
+      },
+      complete: function (done) {
+        // Something else already moved the stack during the settle: that view is the one now showing.
+        if (currentLevel(shell) !== swipeLevel) { done(true); return; }
+        swipeBackButton.click();
+        whenLevelChanges(shell, swipeLevel, done);
+      },
+      completeInstant: function () {
+        const back = visibleBackButton(shell);
+        if (back) back.click();
+      },
+    };
 
-    function onTouchEnd(event) {
-      if (!start || !event.changedTouches.length) return;
-      const touch = event.changedTouches[0];
-      const dx = touch.clientX - start.x;
-      const dy = touch.clientY - start.y;
-      start = null;
-      if (dx < SWIPE_MIN_DISTANCE_PX || Math.abs(dy) > dx * SWIPE_MAX_SLOPE) return;
-      const back = visibleBackButton();
-      if (back) back.click();
-    }
-
-    columns.forEach(function (column) {
-      column.addEventListener('touchstart', onTouchStart, { passive: false });
-      column.addEventListener('touchend', onTouchEnd, { passive: true });
-      column.addEventListener('touchcancel', function () { start = null; }, { passive: true });
+    document.querySelectorAll('.list-column, .reader-column').forEach(function (column) {
+      window.MineruEdgeSwipeDrag.track(column, swipe);
     });
   }
 

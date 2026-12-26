@@ -147,3 +147,28 @@ html,
 
 /* Focus returns to a bubble by script after its menu closes; VoiceOver draws its own cursor. */
 .chat-bubble:focus { outline: none; }
+
+/* ---- interactive edge swipes (js/edge_swipe_drag.js) ---------------------- */
+
+/* While a pane is dragged, the one under it is shown too; JS sets only translate, opacity and
+   z-index inline. Mobile shows one column at a time, so the peek classes override that. */
+@media (max-width: 899px) {
+  .app-shell.edge-swipe-peek-sidebar .sidebar,
+  .app-shell.chat-active.edge-swipe-peek-sidebar .sidebar { display: flex !important; }
+  .app-shell.edge-swipe-peek-list .list-column { display: flex; }
+  html.chat-open.edge-swipe-peek-tabbar .mobile-tabbar { display: grid; }
+  .list-column.edge-swipe-front,
+  .reader-column.edge-swipe-front { position: relative; }
+}
+.edge-swipe-front {
+  will-change: transform, translate;
+  box-shadow: -1px 0 0 var(--divider), -6px 0 20px rgba(0, 0, 0, 0.10);
+}
+.edge-swipe-back { will-change: transform, translate; }
+.edge-swipe-dim {
+  position: fixed;
+  inset: 0;
+  background: #000;
+  opacity: 0;
+  pointer-events: none;
+}
