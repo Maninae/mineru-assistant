@@ -124,8 +124,9 @@
     links.loadFeedDirs(relinkAllBubbles);
   }
 
+  // Markdown bubbles only: plain-text bubbles (imported rows, the parse fallback) are never linked.
   function relinkAllBubbles() {
-    document.querySelectorAll('.assistant-bubble').forEach(window.MineruChatLinks.linkifyPaths);
+    document.querySelectorAll('.assistant-bubble.chat-markdown').forEach(window.MineruChatLinks.linkifyPaths);
   }
 
   function buildAssistantRow(markdown, tsSeconds) {
