@@ -4,21 +4,27 @@
  * mobile stack level 0). Three ways in and out:
  *
  *   - the "<" button at the left of the chat header opens the folder pane;
- *   - a right swipe that starts at the screen's left edge opens it, ONLY in
- *     the installed home-screen app (display-mode standalone). In a Safari tab
- *     that edge swipe is the browser's own Back gesture, so it is left alone.
- *     Standalone iOS can also run a history Back from the very edge, so the
- *     edge touch is claimed (non-passive touchstart + preventDefault) to keep
- *     one swipe from doing both; taps on buttons, links and sideways-scrolling
- *     code/tables near the edge are never claimed;
+ *   - a right swipe opens it, ONLY in the installed home-screen app (display-mode
+ *     standalone; in a Safari tab the edge swipe is the browser's own Back).
+ *     Two start zones feed the same drag:
+ *       the left-edge strip: standalone iOS can also run a history Back from the
+ *       very edge, so that touch is claimed (non-passive touchstart +
+ *       preventDefault) to keep one swipe from doing both; taps on buttons,
+ *       links and sideways-scrolling code/tables near the edge are never claimed;
+ *       anywhere else in the chat (iOS 26's content-area back swipe): the touch
+ *       is not claimed, so scrolling, taps, long presses and selection behave as
+ *       before; it becomes a swipe only once it moves clearly rightward
+ *       (swipe_anywhere_rules.js: never from the composer, a field, a menu, or a
+ *       code block / table that is scrolled away from its left edge);
  *   - a left swipe on the folder pane, when it was opened from the chat and
  *     nothing else was opened since (URL still #chat), returns to the chat
  *     (tapping "Chat" in the pane does the same).
  *
  * Both swipes are interactive (edge_swipe_drag.js): the chat follows the finger
  * over the folder pane and its tab bar, then completes or springs back. The
- * folder pane's swipe is not claimed at touchstart (the pane scrolls), so its
- * touchmove listener is the one non-passive one; it returns at once with no swipe.
+ * folder pane's swipe and the chat's mid-screen swipe are not claimed at
+ * touchstart (both areas scroll), so their touchmove listeners are non-passive
+ * (they cancel moves only once a swipe is under way, and return at once otherwise).
  *
  * Stateless apart from one flag; the coordinator (chat.js) does the actual
  * leave + stack-level change in onOpen. Desktop (>= 900px) never reacts.
@@ -78,18 +84,36 @@
 
     menuButton.addEventListener('click', open);
 
-    window.MineruEdgeSwipeDrag.track(chatView, {
-      direction: 1,
+    // The edge strip (claimed) and the rest of the chat (unclaimed) open the pane the same way.
+    function chatSwipe(extra) {
+      return Object.assign({
+        direction: 1,
+        prepare: function () { return shell.classList.contains('chat-active') ? chatOverFolderPane(null) : null; },
+        complete: function (done) { open(); done(!shell.classList.contains('chat-active')); },
+        completeInstant: open,
+      }, extra);
+    }
+    const anywhere = window.MineruSwipeAnywhere;
+
+    window.MineruEdgeSwipeDrag.track(chatView, chatSwipe({
       claimStart: true,
       shouldStart: function (touch, event) {
         return isMobileLayout() && isStandaloneApp() && touch.clientX <= EDGE_ZONE_PX
           && !composer.contains(event.target) && !selectionIsActive()
           && !(event.target.closest && event.target.closest(OWN_GESTURE_SELECTOR));
       },
-      prepare: function () { return shell.classList.contains('chat-active') ? chatOverFolderPane(null) : null; },
-      complete: function (done) { open(); done(!shell.classList.contains('chat-active')); },
-      completeInstant: open,
-    });
+    }));
+
+    // Registered only in the home-screen app, so a Safari tab gets no non-passive touchmove here.
+    if (isStandaloneApp()) window.MineruEdgeSwipeDrag.track(chatView, chatSwipe(Object.assign({
+      claimStart: false,
+      shouldStart: function (touch, event) {
+        return isMobileLayout() && touch.clientX > EDGE_ZONE_PX
+          && shell.classList.contains('chat-active') && !composer.contains(event.target)
+          && anywhere.canStartAnywhere(event, chatView, '.chat-composer');
+      },
+      allowLock: anywhere.anywhereLockAllowed,
+    }, anywhere.ANYWHERE_SWIPE)));
 
     window.MineruEdgeSwipeDrag.track(sidebar, {
       direction: -1,

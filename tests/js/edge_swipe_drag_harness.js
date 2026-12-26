@@ -60,25 +60,41 @@ const front = element('front');
 const back = element('back');
 const calls = { prepare: 0, restore: 0, complete: 0, completeInstant: 0 };
 const landed = scenario === 'not_landed' ? false : true;
-window.MineruEdgeSwipeDrag.track(target, {
+// anywhere_* scenarios: the mid-screen caller's settings (unclaimed start, 12 px / 1.5x lock, 350 ms hold).
+const anywhere = scenario.indexOf('anywhere_') === 0;
+const lockAllowed = scenario !== 'anywhere_lock_refused';
+window.MineruEdgeSwipeDrag.track(target, Object.assign({
   direction: 1,
-  claimStart: true,
-  shouldStart: function (touch) { return touch.clientX <= 24; },
+  claimStart: !anywhere,
+  shouldStart: function (touch) { return anywhere ? touch.clientX > 24 : touch.clientX <= 24; },
   prepare: function () {
     calls.prepare += 1;
     return { front, back: [back], dimZIndex: 2, restore: function () { calls.restore += 1; } };
   },
   complete: function (done) { calls.complete += 1; done(landed); },
   completeInstant: function () { calls.completeInstant += 1; },
-});
+}, anywhere ? { lockDistancePx: 12, maxSlope: 1 / 1.5, maxHoldMs: 350, allowLock: function () { return lockAllowed; } } : {}));
 
+let startPrevented = null;
+let movesPrevented = 0;
 function touch(id, x, y) { return { identifier: id, clientX: x, clientY: y === undefined ? 300 : y }; }
 function event(touches, changed) {
   return { touches, changedTouches: changed || touches, timeStamp: now, cancelable: true, defaultPrevented: false,
     preventDefault: function () { this.defaultPrevented = true; } };
 }
-function start(id, x, others) { target.fire('touchstart', event((others || []).concat([touch(id, x)]))); }
-function move(id, x, others) { now += 16; target.fire('touchmove', event((others || []).concat([touch(id, x)]))); }
+function start(id, x, others) {
+  const e = event((others || []).concat([touch(id, x)])); target.fire('touchstart', e); startPrevented = e.defaultPrevented;
+}
+function move(id, x, others, y) {
+  now += 16; const e = event((others || []).concat([touch(id, x, y)])); target.fire('touchmove', e);
+  if (e.defaultPrevented) movesPrevented += 1;
+}
+// A click reaching the document after the gesture: was it swallowed?
+function clickAfter(trusted) {
+  const e = { isTrusted: trusted !== false, defaultPrevented: false, stopped: false, preventDefault: function () { this.defaultPrevented = true; },
+    stopPropagation: function () { this.stopped = true; } };
+  document.fire('click', e); return e.defaultPrevented;
+}
 function end(id, x, restMs, remaining) {
   now += restMs || 0;
   target.fire('touchend', event(remaining || [], [touch(id, x)]));
@@ -105,6 +121,32 @@ if (scenario === 'complete' || scenario === 'not_landed') {
   drag(1, 204); document.hidden = true; document.fire('visibilitychange', {}); end(1, 204, 200);
 } else if (scenario === 'reduced_motion') {
   drag(1, 104); end(1, 104, 200);
+} else if (scenario === 'anywhere_complete') {
+  start(1, 150); for (let x = 160; x <= 330; x += 10) move(1, x); end(1, 330, 200);
+  result.scriptClickSwallowed = clickAfter(false);   // complete() clicking a back button must land
+  result.clickSwallowed = clickAfter();   // the browser's click lands right after touchend
+  result.secondClickSwallowed = clickAfter();   // one click only
+} else if (scenario === 'anywhere_vertical_then_sideways') {
+  start(1, 150); move(1, 150, null, 315); move(1, 260, null, 320); move(1, 330, null, 320); end(1, 330, 200);
+} else if (scenario === 'anywhere_slope_inside') {
+  start(1, 150); move(1, 165, null, 309); for (let x = 175; x <= 330; x += 10) move(1, x, null, 309); end(1, 330, 200);
+} else if (scenario === 'anywhere_slope_outside') {
+  start(1, 150); move(1, 165, null, 311); for (let x = 175; x <= 330; x += 10) move(1, x, null, 311); end(1, 330, 200);
+} else if (scenario === 'anywhere_below_lock_distance') {
+  start(1, 150); move(1, 160); end(1, 160, 0); result.clickSwallowed = clickAfter();   // a tap stays a tap
+} else if (scenario === 'anywhere_held_then_moved') {
+  start(1, 150); now += 400; for (let x = 160; x <= 330; x += 10) move(1, x); end(1, 330, 200);
+} else if (scenario === 'anywhere_tap_after_drag') {
+  // iOS sent no click for the moved finger; the next tap's click must land.
+  start(1, 150); for (let x = 160; x <= 230; x += 10) move(1, x); end(1, 230, 200);
+  document.fire('touchstart', { touches: [touch(2, 100)] });
+  result.clickSwallowed = clickAfter();
+} else if (scenario === 'anywhere_already_scrolling') {
+  start(1, 150);
+  now += 16; const e = event([touch(1, 170)]); e.cancelable = false; target.fire('touchmove', e);
+  for (let x = 180; x <= 330; x += 10) move(1, x); end(1, 330, 200);
+} else if (scenario === 'anywhere_lock_refused') {
+  start(1, 150); for (let x = 160; x <= 330; x += 10) move(1, x); end(1, 330, 200);
 }
 flush();
 
@@ -114,5 +156,6 @@ Object.assign(result, calls, {
   finalBackTranslate: back.style.translate || '',
   finalTransition: front.style.transition || '',
   frontClassLeft: front.classList.contains('edge-swipe-front'),
+  startPrevented, movesPrevented,
 });
 console.log(JSON.stringify(result));

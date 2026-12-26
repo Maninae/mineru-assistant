@@ -119,6 +119,20 @@
   -webkit-overflow-scrolling: touch;
 }
 .chat-markdown pre code { background: none; padding: 0; font-size: 13px; line-height: 1.5; }
+/* Workspace paths (chat_links.js): inside inline code they keep the code's size, not a smaller one. */
+.chat-markdown code .workspace-path-link { font-size: inherit; }
+.chat-markdown a { color: var(--accent); overflow-wrap: anywhere; }
+/* A served Library image shown inline; tapping it opens the Library viewer. */
+.chat-inline-image { display: block; margin: 0.4em 0 0.6em; }
+.chat-inline-image img,
+.chat-inline-image-bare {
+  display: block;
+  max-width: 100%;
+  max-height: 60vh;
+  height: auto;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--divider);
+}
 .chat-markdown hr { border: 0; border-top: 1px solid var(--divider); margin: 0.8em 0; }
 .chat-table-wrap {
   margin: 0.4em 0 0.6em;

@@ -10,12 +10,16 @@
  *     so the history model in app.js stays the single source of truth. Like the
  *     chat's edge swipe (chat_outer_pane.js), the edge touch is claimed so
  *     standalone iOS cannot run its own history Back from the same swipe too.
- *     Swipes that start on a button (list rows are buttons), link, field, code
- *     or table are not tracked, so their taps and scrolls stay untouched; in
- *     practice the swipe works from the reader's text and the list's margins.
- *     The claiming (non-passive) listeners sit only on the list and reader
- *     columns, and only in the home-screen app, so they never delay scrolling
- *     anywhere else.
+ *     Edge starts on a button, link, field, code or table are not tracked.
+ *   - The same swipe starting anywhere else in the column (iOS 26's content-area
+ *     back swipe) is not claimed at touchstart, so taps, scrolls and selection are
+ *     untouched; it becomes a swipe only once it moves clearly rightward. It may
+ *     start on a list row (rows are buttons): a tap is still a tap, and the drag
+ *     engine swallows the click after a drag. Not from fields, iframes, or content
+ *     scrolled away from its left edge (swipe_anywhere_rules.js).
+ *     All these listeners sit only on the list and reader columns, and only in the
+ *     home-screen app; the mid-screen tracker's touchmove is non-passive but
+ *     returns at once unless a swipe is under way.
  *   - One empty passive touchstart listener on the document switches on :active
  *     in iOS Safari (it never applies :active without some touch listener), so
  *     the CSS pressed states, the only tap feedback a web app gets (no haptics),
@@ -120,8 +124,17 @@
       },
     };
 
+    const anywhere = window.MineruSwipeAnywhere;
     document.querySelectorAll('.list-column, .reader-column').forEach(function (column) {
       window.MineruEdgeSwipeDrag.track(column, swipe);
+      window.MineruEdgeSwipeDrag.track(column, Object.assign({}, swipe, anywhere.ANYWHERE_SWIPE, {
+        claimStart: false,
+        shouldStart: function (touch, event) {
+          if (!isMobileLayout() || touch.clientX <= EDGE_ZONE_PX) return false;
+          return anywhere.canStartAnywhere(event, column, '.chat-view') && !!visibleBackButton(shell);
+        },
+        allowLock: anywhere.anywhereLockAllowed,
+      }));
     });
   }
 

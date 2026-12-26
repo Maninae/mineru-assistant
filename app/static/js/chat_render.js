@@ -6,7 +6,8 @@
  *
  * - Owner text goes in via textContent only (never innerHTML).
  * - Assistant markdown goes through MineruApi.renderMarkdownSafe (DOMPurify),
- *   then tables are wrapped so they scroll sideways inside the bubble.
+ *   then workspace paths and images are fixed up (chat_links.js) and tables are
+ *   wrapped so they scroll sideways inside the bubble.
  * - Status lines arrive as incremental batches (one `status` event per
  *   send_status call), so a turn's status group accumulates lines; while the
  *   turn runs the group shows its latest step (setStatusLive).
@@ -114,10 +115,24 @@
     });
   }
 
+  // Paths and images (chat_links.js). Brief paths need the feed dirs, so bubbles drawn before
+  // /api/feeds answered are linked again once it does (the rewrite is idempotent).
+  function decorateWorkspaceContent(bubble, markdown) {
+    const links = window.MineruChatLinks;
+    if (!links) return;
+    links.decorateBubble(bubble, markdown);
+    links.loadFeedDirs(relinkAllBubbles);
+  }
+
+  function relinkAllBubbles() {
+    document.querySelectorAll('.assistant-bubble').forEach(window.MineruChatLinks.linkifyPaths);
+  }
+
   function buildAssistantRow(markdown, tsSeconds) {
     const bubble = el('div', 'chat-bubble assistant-bubble chat-markdown');
     bubble.innerHTML = renderMarkdownSafe(markdown || '');
     decorateReaderLinks(bubble);
+    decorateWorkspaceContent(bubble, markdown || '');
     wrapTables(bubble);
     return assistantRowAround(bubble, markdown || '', tsSeconds);
   }
