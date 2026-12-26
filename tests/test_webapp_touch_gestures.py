@@ -89,6 +89,23 @@ class TouchGestureTests(unittest.TestCase):
         self.assertIn("MineruEdgeSwipeDrag.track", read("js/chat_outer_pane.js"))
         self.assertIn("MineruEdgeSwipeDrag.track", read("js/shell_edge_back.js"))
 
+    def test_mid_screen_swipes_use_the_shared_start_rules(self):
+        index_html = read("index.html")
+        rules = index_html.index("/static/js/swipe_anywhere_rules.js")
+        self.assertLess(index_html.index("/static/js/edge_swipe_drag.js"), rules)
+        self.assertLess(rules, index_html.index("/static/js/chat_outer_pane.js"))
+        self.assertLess(rules, index_html.index("/static/js/shell_edge_back.js"))
+        rules_js = read("js/swipe_anywhere_rules.js")
+        for skipped in ("input", "textarea", "[contenteditable]", ".chat-selectable", ".chat-action-menu", ".chat-viewer"):
+            self.assertIn(skipped, rules_js)
+        self.assertIn("el.scrollLeft > 0", rules_js)   # a scrolled code block or table scrolls back first
+        for caller in ("js/chat_outer_pane.js", "js/shell_edge_back.js"):
+            caller_js = read(caller)
+            self.assertIn("claimStart: false", caller_js)
+            self.assertIn("anywhere.canStartAnywhere(event", caller_js)
+            self.assertIn("allowLock: anywhere.anywhereLockAllowed", caller_js)
+        self.assertIn("'.chat-composer'", read("js/chat_outer_pane.js"))
+
     def test_edge_swipe_engine_paints_composited_properties_only(self):
         engine_js = read("js/edge_swipe_drag.js")
         # translate (not transform): chat_viewport.js owns the chat view's inline transform.
@@ -158,6 +175,52 @@ class EdgeSwipeDragBehaviourTests(unittest.TestCase):
         report = run_edge_swipe_scenario("reduced_motion")
         self.assertEqual(report["prepare"], 0)
         self.assertEqual(report["completeInstant"], 1)
+
+    # ---- mid-screen (unclaimed) starts: iOS 26's content-area back swipe ----
+
+    def test_mid_screen_swipe_completes_without_claiming_the_touch(self):
+        report = run_edge_swipe_scenario("anywhere_complete")
+        self.assertFalse(report["startPrevented"])   # taps, long presses and scrolls start normally
+        self.assertGreater(report["movesPrevented"], 0)   # once sideways, the page does not scroll too
+        self.assertEqual(report["complete"], 1)
+        self.assertFalse(report["scriptClickSwallowed"])   # the caller's own back-button click lands
+        self.assertTrue(report["clickSwallowed"])   # the row or link under the finger does not open
+        self.assertFalse(report["secondClickSwallowed"])
+        self.assert_clean_end(report)
+
+    def test_mid_screen_vertical_start_never_becomes_a_swipe(self):
+        report = run_edge_swipe_scenario("anywhere_vertical_then_sideways")
+        self.assertEqual(report["prepare"], 0)
+        self.assertEqual(report["movesPrevented"], 0)
+
+    def test_mid_screen_axis_rule_is_one_and_a_half_times(self):
+        self.assertEqual(run_edge_swipe_scenario("anywhere_slope_inside")["complete"], 1)   # 15 px right, 9 down
+        outside = run_edge_swipe_scenario("anywhere_slope_outside")   # 15 px right, 11 down
+        self.assertEqual(outside["prepare"], 0)
+        self.assertEqual(outside["movesPrevented"], 0)
+
+    def test_mid_screen_tap_stays_a_tap(self):
+        report = run_edge_swipe_scenario("anywhere_below_lock_distance")
+        self.assertEqual(report["prepare"], 0)
+        self.assertFalse(report["clickSwallowed"])
+
+    def test_a_tap_right_after_a_drag_is_not_swallowed(self):
+        self.assertFalse(run_edge_swipe_scenario("anywhere_tap_after_drag")["clickSwallowed"])
+
+    def test_mid_screen_move_while_ios_already_scrolls_is_not_a_swipe(self):
+        self.assertEqual(run_edge_swipe_scenario("anywhere_already_scrolling")["prepare"], 0)
+
+    def test_mid_screen_swipe_is_off_while_pinch_zoomed(self):
+        rules_js = read("js/swipe_anywhere_rules.js")
+        self.assertIn("window.visualViewport.scale > ZOOMED_SCALE", rules_js)
+        self.assertEqual(rules_js.count("pageIsZoomed()"), 3)   # defined, checked at start and at lock
+        self.assertIn("lockDistancePx: 13", rules_js)   # past the bubble long press's 12 px give-up
+
+    def test_mid_screen_long_press_then_move_is_not_a_swipe(self):
+        self.assertEqual(run_edge_swipe_scenario("anywhere_held_then_moved")["prepare"], 0)
+
+    def test_mid_screen_swipe_honours_the_callers_veto(self):
+        self.assertEqual(run_edge_swipe_scenario("anywhere_lock_refused")["prepare"], 0)
 
 
 if __name__ == "__main__":

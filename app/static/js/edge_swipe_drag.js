@@ -13,6 +13,10 @@
  *                  -1 left swipe brings the front pane in from the right edge
  *     claimStart:  preventDefault the starting touch (keeps iOS's history Back out)
  *     shouldStart(touch, event) -> bool
+ *     lockDistancePx, maxSlope (optional): movement before choosing an axis, and the largest
+ *                  |dy| / |dx| that still reads as sideways (defaults 8 px, 0.6)
+ *     maxHoldMs (optional): a touch that rests this long before moving is a press, never a swipe
+ *     allowLock() (optional) -> bool, asked once the touch reads as sideways, before prepare()
  *     prepare()    -> scene or null, called once the swipe is known to be sideways:
  *                     { front, back: [elements], dimZIndex, restore() }
  *                     prepare makes both panes visible; restore() undoes exactly that.
@@ -29,6 +33,9 @@
  * - A focused field is blurred as the swipe starts, so the keyboard closes first.
  * - A second finger, touchcancel, a hidden page or a rotation cancels the drag (it springs back).
  * - prefers-reduced-motion: no drag paint; past the distance the panes switch at once.
+ * - An unclaimed start (a swipe from mid-screen) keeps its touchstart passive, so taps, long
+ *   presses and scrolls behave normally; after such a drag the click that follows is swallowed,
+ *   so a link or row under the finger does not open too.
  */
 (function () {
   'use strict';
@@ -48,6 +55,7 @@
   const SETTLE_EASING = 'cubic-bezier(0.22, 0.8, 0.28, 1)';
   const SETTLE_FALLBACK_SLACK_MS = 120;  // transitionend can be skipped (hidden tab); finish anyway
   const NAVIGATION_WAIT_MS = 700;        // complete() that never calls done() still cleans up
+  const CLICK_SWALLOW_MS = 400;          // after an unclaimed drag, the next click is not a tap
 
   let dimLayer = null;
   let busy = false;                       // one swipe at a time, across every tracked target
@@ -167,6 +175,26 @@
     if (cancelActiveDrag && window.innerWidth !== activeDragWidth) cancelDragOnPageChange();
   });
 
+  // One capture-phase click blocker after an unclaimed drag (its touchstart was never cancelled).
+  // Only the finger's own click: complete() may click a back button itself, and that must land.
+  // iOS usually sends no click after a moved finger, so the next touchstart disarms it: the
+  // dragged finger's click always comes before any new touch, and a fresh tap must work.
+  function swallowNextClick() {
+    function disarm() {
+      document.removeEventListener('click', block, true);
+      document.removeEventListener('touchstart', disarm, true);
+    }
+    function block(event) {
+      if (!event.isTrusted) return;
+      event.preventDefault();
+      event.stopPropagation();
+      disarm();
+    }
+    document.addEventListener('click', block, true);
+    document.addEventListener('touchstart', disarm, { capture: true, passive: true });
+    window.setTimeout(disarm, CLICK_SWALLOW_MS);
+  }
+
   function findTouch(list, identifier) {
     for (let i = 0; i < list.length; i += 1) if (list[i].identifier === identifier) return list[i];
     return null;
@@ -175,6 +203,9 @@
   function track(target, config) {
     const direction = config.direction;
     const startCover = direction > 0 ? 1 : 0;
+    const lockDistance = config.lockDistancePx || DIRECTION_LOCK_PX;
+    const maxSlope = config.maxSlope || SWIPE_MAX_SLOPE;
+    const maxHoldMs = config.maxHoldMs || 0;
     // { id, x, y, phase: 'pending' | 'drag' | 'instant', scene, samples, dx, frame, releaseTime }
     let gesture = null;
 
@@ -194,8 +225,15 @@
     }
 
     function lockDirection(dx, dy, event) {
-      if (Math.abs(dy) > Math.abs(dx) * SWIPE_MAX_SLOPE || dx * direction <= 0) {
+      if (Math.abs(dy) > Math.abs(dx) * maxSlope || dx * direction <= 0) {
         gesture = null;   // a scroll, or the other way: not this swipe
+        return;
+      }
+      // An unclaimed move that is no longer cancelable means iOS is already scrolling: let it.
+      const scrolling = !config.claimStart && !event.cancelable;
+      const held = scrolling || (maxHoldMs && event.timeStamp - gesture.startTime > maxHoldMs);
+      if (held || (config.allowLock && !config.allowLock())) {
+        gesture = null;   // a long press (menu, selection) that then moved, or the caller said no
         return;
       }
       if (prefersReducedMotion()) {
@@ -227,13 +265,15 @@
       if (current.phase === 'instant') {
         const dx = touch ? touch.clientX - current.x : 0;
         const dy = touch ? touch.clientY - current.y : 0;
-        if (!cancelled && dx * direction >= INSTANT_MIN_DISTANCE_PX && Math.abs(dy) <= Math.abs(dx) * SWIPE_MAX_SLOPE) {
+        if (!cancelled && dx * direction >= INSTANT_MIN_DISTANCE_PX && Math.abs(dy) <= Math.abs(dx) * maxSlope) {
+          if (!config.claimStart) swallowNextClick();
           config.completeInstant();
         }
         return;
       }
       if (current.phase !== 'drag') return;
       cancelActiveDrag = null;
+      if (!config.claimStart) swallowNextClick();
       const scene = current.scene;
       const fromCover = coverFor(current.dx, scene.width);
       const velocity = cancelled ? 0 : releaseVelocity(current.samples, current.releaseTime);
@@ -273,6 +313,7 @@
       }
       if (!config.shouldStart(touch, event)) return;
       gesture = { id: touch.identifier, x: touch.clientX, y: touch.clientY, phase: 'pending', scene: null,
+        startTime: event.timeStamp,
         samples: [{ x: touch.clientX, t: event.timeStamp }], dx: 0, frame: 0, releaseTime: 0 };
       if (config.claimStart) event.preventDefault();
     }, { passive: !config.claimStart });
@@ -291,7 +332,7 @@
       gesture.samples.push({ x: touch.clientX, t: event.timeStamp });
       if (gesture.samples.length > 12) gesture.samples.shift();
       if (gesture.phase === 'pending') {
-        if (Math.max(Math.abs(dx), Math.abs(dy)) < DIRECTION_LOCK_PX) return;
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < lockDistance) return;
         lockDirection(dx, dy, event);
         return;
       }
