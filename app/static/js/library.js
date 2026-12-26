@@ -118,6 +118,9 @@
         ? [{ label: 'Retry', onClick: function () { loadDirectory(); } }, { label: 'Back to Library', onClick: function () { navigateTo(''); } }]
         : [{ label: 'Back to Library', onClick: function () { navigateTo(''); } }];
       target.appendChild(buildErrorCard(`Library error. ${loadError.message || ''}`.trim(), actions));
+      // The error card lives in the list column: never leave an earlier file showing over it.
+      window.MineruShell.clearReader();
+      window.MineruShell.setStackLevel(window.MineruShell.isMobile() ? 1 : null);
     }
   }
 
