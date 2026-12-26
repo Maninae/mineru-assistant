@@ -39,7 +39,8 @@ SIDECAR_LOCK = threading.Lock()
 CLIENT_MSG_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{8,64}")
 
 KINDS = ("photo", "voice", "video", "document")
-ORIGINS = ("upload", "outbound")
+# upload: the web composer; outbound: a delivery script; mirror: a Telegram photo the daemon copied in.
+ORIGINS = ("upload", "outbound", "mirror")
 STATES = ("pending", "sent")
 
 UPLOAD_MIME_EXT = {
@@ -53,6 +54,11 @@ OUTBOUND_MIME_EXT = {
     "photo": {("image/jpeg", ".jpg"), ("image/png", ".png"), ("image/gif", ".gif"), ("image/webp", ".webp")},
     "video": {("video/mp4", ".mp4"), ("video/quicktime", ".mov")},
 }
+# Telegram photos mirrored by the daemon: always a checked JPEG it already fetched.
+MIRROR_MIME_EXT = {
+    "photo": {("image/jpeg", ".jpg")},
+}
+MIME_EXT_BY_ORIGIN = {"upload": UPLOAD_MIME_EXT, "outbound": OUTBOUND_MIME_EXT, "mirror": MIRROR_MIME_EXT}
 SIDECAR_KEYS = frozenset({"v", "media_id", "kind", "mime", "ext", "size", "created", "origin", "state",
                           "client_msg_id", "duration_s", "width", "height", "name"})
 
@@ -140,7 +146,7 @@ def validate_sidecar(record: object, expected_media_id: str) -> Optional[Dict]:
     kind, origin, state = record["kind"], record["origin"], record["state"]
     if kind not in KINDS or origin not in ORIGINS or state not in STATES:
         return None
-    allowed_pairs = (UPLOAD_MIME_EXT if origin == "upload" else OUTBOUND_MIME_EXT).get(kind, set())
+    allowed_pairs = MIME_EXT_BY_ORIGIN[origin].get(kind, set())
     if (record["mime"], record["ext"]) not in allowed_pairs:
         return None
     if type(record["size"]) is not int or record["size"] < 0:
@@ -152,7 +158,9 @@ def validate_sidecar(record: object, expected_media_id: str) -> Optional[Dict]:
     if client_msg_id is not None and (not isinstance(client_msg_id, str)
                                       or CLIENT_MSG_ID_PATTERN.fullmatch(client_msg_id) is None):
         return None
-    if origin == "outbound" and state != "sent":
+    if origin in ("outbound", "mirror") and state != "sent":
+        return None
+    if origin == "mirror" and (client_msg_id is not None or record["width"] is None or record["height"] is None):
         return None
     duration = record["duration_s"]
     if duration is not None and (type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0):

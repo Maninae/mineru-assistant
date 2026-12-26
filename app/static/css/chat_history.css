@@ -1,0 +1,54 @@
+/*
+ * Rows that did not come from this web chat (chat_origin_rows.js) and the history edge row
+ * (chat_history.js). Origin labels are quiet on purpose: caption size, muted, no accent.
+ */
+
+/* Scroll position is corrected by chat_history.js; native anchoring would double it (Chromium). */
+.chat-scroll { overflow-anchor: none; }
+
+/* ---- origin labels ------------------------------------------------------ */
+
+.chat-origin-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  opacity: 0.85;
+  white-space: nowrap;
+}
+.chat-origin-label[hidden] { display: none; }
+.chat-time:not(:empty) + .chat-origin-label::before { content: '\00B7'; margin-right: 4px; }
+/* A grouped row hides its meta line; a labelled one keeps it, label only. */
+.chat-row.grouped.has-origin-label > .chat-meta { display: flex; }
+.chat-row.grouped.has-origin-label > .chat-meta > :not(.chat-origin-label) { display: none; }
+.chat-row.grouped.has-origin-label .chat-origin-label::before { content: none; }
+
+/* ---- mirrored media without a stored file -------------------------------- */
+
+.chat-photo-placeholder { cursor: default; }
+.chat-photo-placeholder .chat-media-expired { min-height: 56px; }
+.chat-row.has-media > .chat-photo-grid.all-missing { width: min(48vw, 180px); }
+.chat-voice-chip .chat-doc-icon { font-size: 20px; }
+
+/* ---- imported rows --------------------------------------------------------- */
+
+.chat-import-chip {
+  align-self: inherit;
+  margin-bottom: 3px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--divider-strong);
+  font-size: var(--font-size-caption);
+  color: var(--text-secondary);
+}
+
+/* ---- the edge row above the log -------------------------------------------- */
+
+.chat-history-edge {
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--font-size-caption);
+  color: var(--text-muted);
+}
+.chat-history-edge[hidden] { display: none; }
+.chat-thread:has(> .chat-log:empty) > .chat-history-edge { display: none; }

@@ -12,6 +12,13 @@
  *   chat_outer_pane.js mobile: header back button + edge swipe to the folder pane
  *   chat_media.js     attachments: 📎 sheet, paste, tray, voice (its own header lists the rest)
  *   chat_bubble_actions.js touch: long-press menu (Copy / Quote / Select) and swipe-to-quote
+ *   chat_origin_rows.js  [origin hook] rows mirrored from Telegram (origin "telegram") and imported ones
+ *   chat_history.js      [origin hook] "Load older": pages older history in above the tail
+ *
+ * [origin hook] Telegram-origin events (applyMirroredEvent) never touch state.turns, the lock
+ * mode, delivery markers or transcripts: they never start typing / the working line, never end
+ * a web turn, never show send state. Every log row carries dataset.ts / dataset.side so
+ * chat_history.js can insert older rows by time and regroup the log.
  *
  * State lives here: the live turns (header "typing" line, live step line, Stop), the lock mode
  * (latest event carrying meta.lock), row grouping. Owner rows live in chat_owner_rows.js.
@@ -37,6 +44,7 @@
     locked: false,
     last: { dayKey: null, side: null, ts: 0, row: null },
     presence: null, unlockTimer: null, lastAppended: null,
+    history: null, mirroredStatus: new Map(),   // [origin hook] turn_id -> step group of a mirrored turn
     initialBatch: false, initialBatchLock: null,
   };
 
@@ -64,6 +72,8 @@
     if (side && prev.side === side && prev.row && ts - prev.ts < GROUP_WINDOW_SECONDS) {
       prev.row.classList.add('grouped');
     }
+    row.dataset.ts = String(ts);   // [origin hook] chat_history.js inserts and regroups by these
+    row.dataset.side = side || '';
     log.appendChild(row);
     state.lastAppended = row;
     state.last = { dayKey: dayKey, side: side, ts: ts, row: side ? row : null };
@@ -80,9 +90,31 @@
     return turn;
   }
 
+  // [origin hook] Telegram traffic mirrored into the log: rows only (chat_origin_rows.js), no turn,
+  // lock or marker state.
+  function applyMirroredEvent(event, ts) {
+    return window.MineruChatOriginRows.applyMirroredEvent(event, ts, {
+      appendRow: appendRow, lastAppended: function () { return state.lastAppended; }, statusGroups: state.mirroredStatus,
+    });
+  }
+
+  // [origin hook] After chat_history.js inserted a page: the append path continues from the DOM's last row.
+  function afterHistoryInsert() {
+    const log = $('chat-log');
+    const lastRow = log.lastElementChild;
+    if (lastRow && lastRow.dataset.ts) {
+      const ts = Number(lastRow.dataset.ts);
+      const side = lastRow.dataset.side || null;
+      state.last = { dayKey: R().dayKey(ts), side: side, ts: ts, row: side ? lastRow : null };
+    }
+    if (log.childElementCount) $('chat-empty').hidden = true;
+  }
+
   function applyEvent(event) {
     const meta = event.meta || {};
     const ts = event.ts || Date.now() / 1000;
+    if (event.origin === 'telegram') return applyMirroredEvent(event, ts);   // [origin hook]
+    if (event.origin === 'import') return false;   // [origin hook] imported rows come only from history
     switch (event.type) {
       case 'user_msg':
         appendRow(state.owner.rowForUserMsg(event, ts), ts, 'owner');
@@ -169,6 +201,7 @@
     let added = false;
     state.initialBatch = !!options.initial;
     state.initialBatchLock = null;
+    if (options.initial) state.history.reset();   // [origin hook] a tail reload starts history over
     events.forEach(function (event) {
       // One malformed event must not hide the rest of the batch.
       try {
@@ -190,6 +223,7 @@
       state.viewport.remember();
       if (added) $('chat-jump').hidden = false;
     }
+    state.history.noteLive(events, !!options.initial);   // [origin hook] after the pin, so near-top is real
   }
 
   // ---- lock, fatal, connection ---------------------------------------------
@@ -357,6 +391,12 @@
       menuButton: $('chat-menu'), chatView: $('chat-view'), sidebar: $('sidebar'), shell: $('app-shell'),
       composer: $('chat-composer'), onOpen: openOuterPane,
     });
+    state.history = window.MineruChatHistory.create({   // [origin hook]
+      scroller: $('chat-scroll'), log: $('chat-log'),
+      buildRow: window.MineruChatHistoryRows.buildHistoryRow, afterInsert: afterHistoryInsert, onFatal: onFatal,
+      isActive: function () { return state.active && !state.fatal; },
+      fallbackBeforeSeq: function () { return (state.stream.lastSeq() || 0) + 1; },
+    });
     state.bubbleActions = window.MineruChatBubbleActions.attach({
       scroller: $('chat-scroll'), input: $('chat-input'), copyText: R().copyText,
     });
@@ -394,6 +434,7 @@
     window.MineruChatBanner.refresh($('chat-banner'));
     state.viewport.pinToBottom();
     state.composer.focusIfDesktop();
+    state.history.check();   // [origin hook] a page fetched while away goes in now
   }
 
   function leave() {

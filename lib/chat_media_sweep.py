@@ -3,7 +3,8 @@
 Rules, each counted in the returned dict:
   - `tmp`: entries in `.tmp/` older than 1 h (an upload in flight is younger than its 600 s deadline).
   - `pending`: uploads never sent, older than 2 h.
-  - `expired`: sent uploads and outbound items older than 30 days.
+  - `expired`: sent uploads, outbound and mirror items older than 30 days (`mirror`, the
+    daemon's copies of Telegram photos, is always `sent` and counts with outbound everywhere).
   - `over_budget`: two separate budgets. While pending uploads exceed PENDING_BUDGET_BYTES
     (1 GiB), the oldest pending ones past their grace; while sent and outbound content
     exceeds STORE_BUDGET_BYTES (2 GiB), the oldest evictable sent/outbound items. Pending

@@ -1,0 +1,342 @@
+/*
+ * "Load older": pages older history into the top of the chat log from GET /api/chat/history
+ * (mirror contract 5c and 6). chat.js owns the live tail; this module owns everything above it.
+ *
+ * - Trigger: #chat-scroll within NEAR_TOP_PX of its top (on scroll, after the tail loads, after
+ *   each inserted page, so a short chat fills itself). One request in flight.
+ * - Cursor: the first call sends before_seq = the smallest seq the client holds (else the
+ *   stream's last seq + 1); later calls echo the server's `next`. Stops when has_more is false.
+ * - Dedupe: live items by seq, imported items by hid.
+ * - Insert by time: each item goes before the first log row whose ts is greater (equal ts:
+ *   before a row with a larger seq), then relayoutLog() rebuilds day separators, grouping
+ *   and the "via Telegram" labels for the whole log.
+ * - Scroll anchoring (#chat-scroll has `overflow-anchor: none`; iOS Safari has no scroll
+ *   anchoring at all): the first visible row and its offset are taken before the DOM change
+ *   and scrollTop is corrected synchronously after it, before paint.
+ * - iOS momentum: WebKit ignores scrollTop writes during a momentum scroll (bug 187449), so a
+ *   fetched page waits while a finger is down or scroll events are still arriving
+ *   (SCROLL_IDLE_MS), then goes in with its correction in one task. Never fights a flick.
+ * - Edge row above the log: fixed height in every state (no shift when its text changes):
+ *   blank while more may exist, "Loading earlier messages" while fetching, "Start of history"
+ *   at the end; hidden only when history is unavailable (404/400) or the log is empty (CSS).
+ * - Errors: 429/503/5xx/network retry with backoff (Retry-After wins, capped); 401 hands the
+ *   page to the lock screen (deps.onFatal('locked')); 404/400 stop quietly.
+ * - reset(): a full transcript reload drops every history row and the cursor.
+ * - The client keeps no row cap, so history rows are never thrown away while the page lives.
+ */
+(function () {
+  'use strict';
+
+  const NEAR_TOP_PX = 600;
+  const PAGE_LIMIT = 50;
+  const SCROLL_IDLE_MS = 150;
+  const FLUSH_POLL_MS = 100;
+  const BACKOFF_STEPS_MS = [1000, 2000, 4000, 8000, 16000, 30000];
+  const RETRY_AFTER_MAX_MS = 60000;
+  const GROUP_WINDOW_SECONDS = 120;
+  const HID_PATTERN = /^[0-9a-f]{24}$/;
+  const MAX_SEQ = 9007199254740992;   // 2^53, the route's bound
+  const EDGE_TEXT = {
+    more: '',
+    loading: 'Loading earlier messages\u2026',
+    retrying: 'Couldn\u2019t load earlier messages. Retrying\u2026',
+    end: 'Start of history',
+  };
+
+  function finite(value) { return typeof value === 'number' && isFinite(value); }
+
+  function rowTs(node) { return Number(node.dataset.ts); }
+
+  function isRowNode(node) { return !!node && !node.classList.contains('chat-day'); }
+
+  // Day separators, grouping and mirrored-turn labels for the whole log, from each row's dataset.
+  function relayoutLog(log) {
+    const R = window.MineruChatRender;
+    Array.prototype.slice.call(log.querySelectorAll(':scope > .chat-day')).forEach(function (sep) { sep.remove(); });
+    let dayKey = null;
+    Array.prototype.slice.call(log.children).forEach(function (node) {
+      const ts = finite(rowTs(node)) ? rowTs(node) : Date.now() / 1000;
+      const key = R.dayKey(ts);
+      if (key !== dayKey) {
+        log.insertBefore(R.buildDaySeparator(ts), node);
+        dayKey = key;
+      }
+    });
+    const nodes = log.children;
+    for (let i = 0; i < nodes.length; i += 1) {
+      const node = nodes[i];
+      if (!node.dataset.side) continue;
+      const next = nodes[i + 1];
+      const grouped = !!next && !!next.dataset.side && next.dataset.side === node.dataset.side
+        && rowTs(next) - rowTs(node) < GROUP_WINDOW_SECONDS;
+      node.classList.toggle('grouped', grouped);
+    }
+    log.querySelectorAll(':scope > .chat-row[data-origin="telegram"][data-side="assistant"]').forEach(function (row) {
+      window.MineruChatOriginRows.refreshAssistantLabel(row);
+    });
+  }
+
+  // deps: {scroller, log, buildRow(event) -> Element|null, afterInsert(), onFatal(kind), isActive()}
+  function create(deps) {
+    const scroller = deps.scroller;
+    const log = deps.log;
+    const edge = document.createElement('div');
+    edge.className = 'chat-history-edge';
+    edge.setAttribute('role', 'status');
+    log.parentNode.insertBefore(edge, log);
+
+    let minSeq = null;          // smallest seq the live tail handed over
+    let tailLoaded = false;
+    let cursor = null;          // {before_seq, before_ts, before_hid} after the first page
+    let hasMore = true;
+    let stopped = false;        // 404/400/bad response: history unavailable for this page
+    let inflight = false;
+    let pending = null;         // a fetched page waiting for the scroll to settle
+    let failures = 0;
+    let retryTimer = null;
+    let flushTimer = null;
+    let generation = 0;
+    let touching = false;
+    let lastScrollAt = 0;
+    let checkFrame = 0;
+    const seenSeq = new Set();
+    const seenHid = new Set();
+
+    function setEdge(stateName) {
+      edge.dataset.state = stateName;
+      edge.textContent = EDGE_TEXT[stateName] || '';
+      edge.hidden = stateName === 'off';   // an empty chat hides it in CSS (`:has(.chat-log:empty)`)
+    }
+    setEdge('more');
+
+    // ---- scroll anchoring -------------------------------------------------------
+
+    // Runs `mutate` and keeps the first visible row where it was on screen.
+    function anchored(mutate) {
+      const top = scroller.getBoundingClientRect().top;
+      let anchor = null;
+      let offset = 0;
+      for (let node = log.firstElementChild; node; node = node.nextElementSibling) {
+        if (!isRowNode(node)) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.bottom > top + 1) { anchor = node; offset = rect.top - top; break; }
+      }
+      const fromBottom = scroller.scrollHeight - scroller.scrollTop;
+      mutate();
+      if (anchor && anchor.isConnected) {
+        const delta = anchor.getBoundingClientRect().top - top - offset;
+        if (delta) scroller.scrollTop += delta;
+      } else {
+        scroller.scrollTop = scroller.scrollHeight - fromBottom;
+      }
+    }
+
+    // ---- inserting a page --------------------------------------------------------
+
+    function itemKey(item) {
+      if (item.origin === 'import') return HID_PATTERN.test(item.hid || '') ? 'h:' + item.hid : null;
+      return finite(item.seq) ? 's:' + item.seq : null;
+    }
+
+    function comesBefore(item, node) {
+      const ts = rowTs(node);
+      if (!finite(ts)) return false;
+      if (ts > item.ts) return true;
+      return ts === item.ts && finite(item.seq) && finite(Number(node.dataset.seq)) && Number(node.dataset.seq) > item.seq;
+    }
+
+    function insertItems(items) {
+      let inserted = 0;
+      let node = log.firstElementChild;
+      items.forEach(function (item) {
+        let row = null;
+        try { row = deps.buildRow(item); } catch (_) { row = null; }
+        if (!row) return;
+        row.dataset.history = '1';
+        if (!row.dataset.ts) row.dataset.ts = String(item.ts);
+        if (finite(item.seq)) row.dataset.seq = String(item.seq);
+        // Items come oldest first, so the scan resumes where the previous one went in.
+        while (node && (!isRowNode(node) || !comesBefore(item, node))) node = node.nextElementSibling;
+        log.insertBefore(row, node);
+        inserted += 1;
+      });
+      return inserted;
+    }
+
+    function usableItems(items) {
+      return items.filter(function (item) {
+        if (!item || typeof item !== 'object' || typeof item.type !== 'string' || !finite(item.ts)) return false;
+        const key = itemKey(item);
+        if (!key) return false;
+        const seen = item.origin === 'import' ? seenHid : seenSeq;
+        const id = key.slice(2);
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+    }
+
+    function isIdle() {
+      return !touching && Date.now() - lastScrollAt >= SCROLL_IDLE_MS;
+    }
+
+    function flush() {
+      flushTimer = null;
+      if (!pending) return;
+      if (!deps.isActive() || !isIdle()) { scheduleFlush(); return; }
+      const page = pending;
+      pending = null;
+      if (page.generation !== generation) return;
+      anchored(function () {
+        if (insertItems(usableItems(page.items))) relayoutLog(log);
+        cursor = page.next;
+        hasMore = page.hasMore;
+        setEdge(hasMore ? 'more' : 'end');
+        deps.afterInsert();
+      });
+      scheduleCheck();
+    }
+
+    function scheduleFlush() {
+      if (!flushTimer) flushTimer = window.setTimeout(flush, FLUSH_POLL_MS);
+    }
+
+    // ---- fetching ----------------------------------------------------------------
+
+    function requestCursor() {
+      if (cursor) return cursor;
+      const fallback = deps.fallbackBeforeSeq();
+      return { before_seq: minSeq !== null ? minSeq : fallback, before_ts: null, before_hid: null };
+    }
+
+    function buildUrl(c) {
+      let url = '/api/chat/history?before_seq=' + c.before_seq;
+      if (c.before_ts !== null && c.before_hid !== null) {
+        url += '&before_ts=' + encodeURIComponent(String(c.before_ts)) + '&before_hid=' + c.before_hid;
+      }
+      return url + '&limit=' + PAGE_LIMIT;
+    }
+
+    // `next` must be a cursor the route accepts, and must move (else the page would repeat forever).
+    function parseNext(next, sent) {
+      if (!next || typeof next !== 'object') return null;
+      const seq = next.before_seq;
+      if (!Number.isInteger(seq) || seq < 0 || seq > MAX_SEQ) return null;
+      const hasImported = next.before_ts !== null && next.before_ts !== undefined;
+      if (hasImported !== (next.before_hid !== null && next.before_hid !== undefined)) return null;
+      if (hasImported && (!finite(next.before_ts) || !HID_PATTERN.test(String(next.before_hid)))) return null;
+      const parsed = { before_seq: seq, before_ts: hasImported ? next.before_ts : null, before_hid: hasImported ? next.before_hid : null };
+      if (parsed.before_seq === sent.before_seq && parsed.before_ts === sent.before_ts && parsed.before_hid === sent.before_hid) return 'same';
+      return parsed;
+    }
+
+    function retryDelay(response) {
+      const header = response && response.headers ? response.headers.get('Retry-After') : null;
+      const seconds = header && /^\d{1,5}$/.test(header.trim()) ? Number(header.trim()) : null;
+      const backoff = BACKOFF_STEPS_MS[Math.min(failures - 1, BACKOFF_STEPS_MS.length - 1)];
+      return seconds !== null ? Math.min(Math.max(seconds * 1000, backoff), RETRY_AFTER_MAX_MS) : backoff;
+    }
+
+    function scheduleRetry(response) {
+      failures += 1;
+      setEdge('retrying');
+      window.clearTimeout(retryTimer);
+      retryTimer = window.setTimeout(function () { retryTimer = null; check(); }, retryDelay(response));
+    }
+
+    function stopQuietly() {
+      stopped = true;
+      anchored(function () { setEdge('off'); });
+    }
+
+    async function fetchPage() {
+      inflight = true;
+      const myGeneration = generation;
+      const sent = requestCursor();
+      setEdge('loading');
+      let response = null;
+      let data = null;
+      try {
+        response = await fetch(buildUrl(sent), { credentials: 'same-origin', cache: 'no-store' });
+        if (response.ok) data = await response.json();
+      } catch (_) {
+        response = null;   // network error, or a body cut mid-read
+      }
+      inflight = false;
+      if (myGeneration !== generation) { scheduleCheck(); return; }
+      if (response && response.status === 401) { stopped = true; deps.onFatal('locked'); return; }
+      if (response && (response.status === 404 || response.status === 400)) { stopQuietly(); return; }
+      if (!response || response.status === 429 || response.status >= 500 || (response.ok && !data)) {
+        scheduleRetry(response);
+        return;
+      }
+      if (!response.ok || !data || !Array.isArray(data.items)) { stopQuietly(); return; }
+      failures = 0;
+      const next = parseNext(data.next, sent);
+      if (next === null) { stopQuietly(); return; }
+      const more = data.has_more === true && next !== 'same';
+      pending = { generation: myGeneration, items: data.items, next: next === 'same' ? sent : next, hasMore: more };
+      flush();
+    }
+
+    function nearTop() {
+      return scroller.scrollTop <= NEAR_TOP_PX;
+    }
+
+    function check() {
+      checkFrame = 0;
+      if (pending) { scheduleFlush(); return; }
+      if (stopped || !hasMore || inflight || retryTimer || !tailLoaded || !deps.isActive()) return;
+      if (!nearTop()) {
+        if (edge.dataset.state === 'loading') setEdge('more');
+        return;
+      }
+      fetchPage();
+    }
+
+    function scheduleCheck() {
+      if (!checkFrame) checkFrame = window.requestAnimationFrame(check);
+    }
+
+    scroller.addEventListener('scroll', function () {
+      lastScrollAt = Date.now();
+      scheduleCheck();
+    }, { passive: true });
+    scroller.addEventListener('touchstart', function () { touching = true; }, { passive: true });
+    scroller.addEventListener('touchend', function () { touching = false; lastScrollAt = Date.now(); }, { passive: true });
+    scroller.addEventListener('touchcancel', function () { touching = false; }, { passive: true });
+
+    // ---- coordinator hooks --------------------------------------------------------
+
+    // Every event the live stream handed over (rows or not): the smallest seq is the first cursor.
+    function noteLive(events, initial) {
+      (events || []).forEach(function (event) {
+        if (event && finite(event.seq) && (minSeq === null || event.seq < minSeq)) minSeq = event.seq;
+      });
+      if (initial) tailLoaded = true;
+      scheduleCheck();
+    }
+
+    // A full reload of the transcript: drop the history rows, start the cursor over.
+    function reset() {
+      generation += 1;
+      pending = null;
+      cursor = null;
+      hasMore = true;
+      stopped = false;
+      failures = 0;
+      minSeq = null;
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
+      seenSeq.clear();
+      seenHid.clear();
+      log.querySelectorAll(':scope > [data-history="1"]').forEach(function (row) { row.remove(); });
+      relayoutLog(log);
+      setEdge('more');
+    }
+
+    return { noteLive, reset, check: scheduleCheck, edge: edge };
+  }
+
+  window.MineruChatHistory = { create, relayoutLog };
+})();

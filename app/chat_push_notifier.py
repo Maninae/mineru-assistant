@@ -7,7 +7,9 @@ sends one push: body = a plain-text preview of the turn's last bubble (markdown
 stripped, whitespace collapsed, at most PREVIEW_MAX_CHARS with an ellipsis), url
 `#chat`, tag `chat`. The owner chose this short lock-screen preview. A standalone
 `media` event (a script's photo or video, `turn_id` null) pushes too: its caption
-preview, else "Sent a photo" / "Sent a video".
+preview, else "Sent a photo" / "Sent a video". Events mirrored from Telegram
+(origin `telegram`) never push and never feed a turn's preview (the owner already
+saw them on Telegram, and a web turn sharing their turn id must not push their text).
 
 - Sending spawns `scripts/push_send.py` the way `deliver-output.py` does
   (`/usr/bin/python3`, the whole ambient env) with the body on STDIN
@@ -50,6 +52,8 @@ NOTIFIER_POLL_SECONDS = 0.5
 NOTIFIER_ERROR_BACKOFF_SECONDS = 30.0
 # Open turns remembered at once (a turn whose end never arrives must not grow memory).
 MAX_OPEN_TURNS = 64
+# Events copied into the log from another transport: never pushed, never a preview.
+MIRRORED_ORIGINS = frozenset({"telegram"})
 
 # Only PREVIEW_MAX_CHARS survive, so never scan more than this much markdown: the
 # strip below is linear in its input and this cap bounds the input (a reply can be
@@ -177,6 +181,8 @@ class ChatPushNotifier:
 
     def observe(self, event: Dict) -> None:
         """Feed one log event; sends a push on a qualifying turn_end or standalone media event."""
+        if event.get("origin") in MIRRORED_ORIGINS:
+            return
         event_type = event.get("type")
         turn_id = event.get("turn_id")
         if event_type == "media" and turn_id is None:

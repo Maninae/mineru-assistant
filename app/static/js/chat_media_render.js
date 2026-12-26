@@ -395,5 +395,7 @@
 
   window.MineruChatMediaRender = {
     buildOwnerMediaRow, buildMediaEventRow, applyTranscript, applyDeliveryMarker, normalizeAttachments, mediaUrl,
+    // [origin hook] chat_origin_rows.js builds mirrored rows from these pieces.
+    buildPhotoGrid, buildDocument, buildTranscriptToggle, setMediaActionSources,
   };
 })();

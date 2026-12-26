@@ -16,6 +16,11 @@ a client retry re-spools it. An id whose latest delivery marker is `undelivered`
 or a pending file), never by the compaction inference, and its entry keeps
 `marker_open` so a later successful (or duplicate) send appends `delivered`.
 
+Events mirrored from Telegram (origin `telegram`) never count: only a `user_msg` with
+origin `webchat` is a web message, and an ack or delivery marker with a mirrored origin
+is ignored (the daemon never writes web-only meta on mirrored events; this is defense in
+depth against one that did).
+
 The same scan seeds the pause/unlock ledgers (`spool_only_ids`): ids an ack
 names or a pending file carries that no `user_msg` uses, so a client retrying
 an unlock across a restart does not hand the daemon the passphrase twice.
@@ -35,6 +40,9 @@ IDEMPOTENCY_SEED_EVENTS = 500
 IDEMPOTENCY_LEDGER_MAX = 2000
 SPOOL_NAME_ID_SEPARATOR = "-"
 SPOOL_NAME_SUFFIX = ".json"
+WEB_USER_MSG_ORIGIN = "webchat"
+# Events the daemon copies into the web log from another transport: never web messages.
+MIRRORED_ORIGINS = frozenset({"telegram"})
 
 
 def pending_spool_ids_in_order(chat_dir: Path) -> List[str]:
@@ -96,18 +104,22 @@ def scan_log_for_seed(chat_dir: Path) -> LogSeedScan:
     for event in chat_event_log.iter_log_events(Path(chat_dir) / chat_event_log.LOG_FILENAME):
         meta = event.get("meta") if isinstance(event.get("meta"), dict) else {}
         event_type = event.get("type")
-        if event_type == "user_msg" and chat_spool.is_valid_client_id(meta.get("client_msg_id")):
+        mirrored = event.get("origin") in MIRRORED_ORIGINS
+        if event_type == "user_msg":
+            if event.get("origin") != WEB_USER_MSG_ORIGIN or not chat_spool.is_valid_client_id(meta.get("client_msg_id")):
+                continue
             body = event.get("body") if isinstance(event.get("body"), str) else ""
             scan.recent_user_msgs.append((meta["client_msg_id"], event["seq"], body, attachment_ids_of(meta)))
             scan.user_msg_ids.add(meta["client_msg_id"])
         elif event_type in chat_event_log.EPHEMERAL_EVENT_TYPES:
             if scan.oldest_ephemeral_seq is None:
                 scan.oldest_ephemeral_seq = event["seq"]
-            if event_type == "ack" and isinstance(meta.get("client_msg_ids"), list):
+            # A mirrored ephemeral still dates the compaction point; only its ack payload is ignored.
+            if event_type == "ack" and not mirrored and isinstance(meta.get("client_msg_ids"), list):
                 for acked in meta["client_msg_ids"]:
                     scan.acked_ids.pop(str(acked), None)
                     scan.acked_ids[str(acked)] = None
-        else:
+        elif not mirrored:
             marker = chat_delivery_markers.marker_of_event(event)
             if marker is not None:
                 scan.latest_marker[marker[1]] = marker[0]

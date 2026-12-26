@@ -45,6 +45,7 @@ import brief_answer_endpoint
 import bounded_http_server
 from bounded_http_server import ThreadingHttpServer  # noqa: F401  (re-exported: tests and main use server.ThreadingHttpServer)
 import chat_endpoints
+import chat_history_endpoint
 import chat_media_endpoint
 import chat_media_retention
 import chat_presence
@@ -101,6 +102,7 @@ ROUTES: List[Tuple[str, re.Pattern, Callable, bool]] = [
     ("POST", re.compile(r"^/api/chat/unlock/?$"), chat_endpoints.handle_chat_unlock, True),
     ("POST", re.compile(r"^/api/chat/presence/?$"), chat_endpoints.handle_chat_presence, True),
     ("GET", re.compile(r"^/api/chat/events/?$"), chat_endpoints.handle_chat_events, False),
+    ("GET", re.compile(r"^/api/chat/history/?$"), chat_history_endpoint.handle_chat_history, False),
     ("GET", re.compile(r"^/api/chat/stream/?$"), chat_stream.handle_chat_stream, False),
     # Phase 3 media: the streamed upload (`streams_body`) and the read route (GET and HEAD, single Range).
     ("POST", re.compile(r"^/api/chat/upload/?$"), chat_upload_endpoint.handle_chat_upload, False),
