@@ -1,6 +1,6 @@
 """`GET`/`HEAD /api/chat/media/<media_id>` (app/CLAUDE.md contract #20): serve stored chat media.
 
-- Behind the gate like every chat route; a present `Sec-Fetch-Site` other than
+- Only while chat is allowed (`requires_chat`), like every chat route; a present `Sec-Fetch-Site` other than
   same-origin/none is 403.
 - 404 (the dispatcher's own body) for: an id that does not fullmatch 24 hex, no valid
   sidecar, a `document` (never served back), an upload still `pending`, and a content
@@ -97,7 +97,7 @@ def media_busy():
 
 
 def handle_chat_media(match, _query, headers=None, **_kwargs):
-    if not unlock_gate.is_gate_enabled():
+    if not unlock_gate.chat_allowed():
         return unknown_route()
     if is_cross_site_fetch(headers):
         return chat_error(403, "forbidden")
@@ -175,5 +175,5 @@ def build_media_response(sidecar: Dict, fd: int, size: int, headers):
                              deadline_seconds=deadline_seconds)
 
 
-handle_chat_media.requires_gate = True
+handle_chat_media.requires_chat = True
 handle_chat_media.wants_headers = True

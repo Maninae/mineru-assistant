@@ -36,7 +36,7 @@ class ChatMobileLayoutTests(unittest.TestCase):
     def test_typing_line_is_driven_by_turn_state(self):
         chat_js = (STATIC_DIR / "js" / "chat.js").read_text()
         self.assertIn("$('chat-header-typing')", chat_js)
-        self.assertIn("R().setStatusLive(turn.statusEl, running)", chat_js)
+        self.assertIn("R().setStatusLive(turn.statusEl, running)", (STATIC_DIR / "js" / "chat_events.js").read_text())
 
     def test_edge_swipe_only_in_standalone_app(self):
         outer_js = (STATIC_DIR / "js" / "chat_outer_pane.js").read_text()

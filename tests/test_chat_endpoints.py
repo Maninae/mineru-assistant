@@ -442,3 +442,41 @@ class PresenceTest(ChatHttpTestBase):
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class EventsIdentityTest(ChatHttpTestBase):
+    """`gate` and `log_id` on events responses (contract #22: the client's on-device copy is keyed by them)."""
+
+    def events(self):
+        status, _, body = self.get("/api/chat/events?tail=5")
+        self.assertEqual(status, 200)
+        return json.loads(body)
+
+    def test_gate_field_and_stable_log_id(self):
+        self.publish_lock_state("unlocked")
+        first = self.events()
+        self.assertEqual(first["gate"], "on")
+        self.assertRegex(first["log_id"], r"^[0-9a-f]{16}$")
+        self.send("identity01")
+        self.assertEqual(self.events()["log_id"], first["log_id"])   # appends keep the id
+
+    def test_log_id_changes_when_the_log_is_replaced(self):
+        self.publish_lock_state("unlocked")
+        self.send("identity02")
+        before = self.events()["log_id"]
+        log_path = self.chat_dir / chat_event_log.LOG_FILENAME
+        replacement = self.chat_dir / "replacement.jsonl"
+        replacement.write_bytes(log_path.read_bytes().split(b"\n", 1)[1])   # drop line 1, new inode
+        os.chmod(replacement, 0o600)
+        os.replace(replacement, log_path)
+        self.assertNotEqual(self.events()["log_id"], before)
+
+    def test_head_seq_is_the_real_log_head_even_past_the_cursor(self):
+        # `last_seq` echoes `after` when nothing is newer; `head_seq` lets a client see its cache is ahead.
+        head = self.publish_lock_state("unlocked")
+        status, _, body = self.get("/api/chat/events?after=%d" % (head + 50))
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["last_seq"], head + 50)
+        self.assertEqual(data["head_seq"], head)
+        self.assertEqual(self.events()["head_seq"], head)

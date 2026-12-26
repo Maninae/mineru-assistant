@@ -271,14 +271,8 @@
     if (feedIdByDir) return;
     if (onReady) readyCallbacks.add(onReady);
     if (!feedLoad) {
-      feedLoad = window.MineruApi.apiGet('/api/feeds').then(function (data) {
-        const map = Object.create(null);
-        ((data && data.feeds) || []).forEach(function (feed) {
-          (feed.dirs || []).forEach(function (dir) {
-            if (typeof dir === 'string' && /^[a-z][a-z0-9_]*$/.test(dir) && LIBRARY_ROOTS.indexOf(dir) < 0) map[dir] = feed.id;
-          });
-        });
-        feedIdByDir = map;
+      feedLoad = window.MineruApi.sharedFeeds().then(function (data) {
+        feedIdByDir = feedMapFrom(data);
         const callbacks = Array.from(readyCallbacks);
         readyCallbacks.clear();
         callbacks.forEach(function (callback) { callback(); });
@@ -291,8 +285,28 @@
     linkifyPaths(bubble);
   }
 
+  function feedMapFrom(data) {
+    const map = Object.create(null);
+    ((data && data.feeds) || []).forEach(function (feed) {
+      if (!feed || typeof feed.id !== 'string') return;
+      (feed.dirs || []).forEach(function (dir) {
+        if (typeof dir === 'string' && /^[a-z][a-z0-9_]*$/.test(dir) && LIBRARY_ROOTS.indexOf(dir) < 0) map[dir] = feed.id;
+      });
+    });
+    return map;
+  }
+
+  // The on-device copy of the feed dirs (chat_cache.js meta `feeds`), so cached bubbles link
+  // without a /api/feeds round trip; `replace` adopts a live answer over it.
+  function seedFeedDirs(data, replace) {
+    if (!feedIdByDir || replace) feedIdByDir = feedMapFrom(data);
+  }
+
   // setFeedDirsForTest: the node harness only (tests/js/chat_links_harness.js).
   function setFeedDirsForTest(map) { feedIdByDir = map; }
 
-  window.MineruChatLinks = { decorateBubble, linkifyPaths, loadFeedDirs, resolvePathString, findPathLinks, setFeedDirsForTest };
+  window.MineruChatLinks = {
+    decorateBubble, linkifyPaths, loadFeedDirs, resolvePathString, findPathLinks, setFeedDirsForTest,
+    seedFeedDirs,
+  };
 })();

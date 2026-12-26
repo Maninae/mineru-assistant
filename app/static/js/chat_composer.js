@@ -19,6 +19,11 @@
  *   the mode before it). That report only sets the mode: it is not a switch, so
  *   the first passphrase typed right after page load is accepted, and the
  *   desktop focus asked for at open (focusIfDesktop) happens only after it.
+ * - A report from the on-device cache (setLocked(x, {provisional: true})) is a first
+ *   report too, so Owen can type at once; but while it is provisional, Unlock and Stop
+ *   are refused (a passphrase or a pause is never sent on a cached state), and Send
+ *   relies on the server's 423 if the session is in fact locked. The first live report
+ *   ends it: the same mode just confirms, a different one is a switch (below).
  * - A later lock-mode switch (either way) NEVER moves focus to the other field:
  *   the focused field is blurred, the passphrase field is cleared, a message
  *   draft is kept hidden (never sent as a passphrase). For MODE_SWITCH_GUARD_MS
@@ -41,6 +46,7 @@
     let switchedAt = 0;   // performance.now() of the last lock-mode switch (0: none yet)
     let guardTimer = null;
     let lockKnown = false;   // set by the first lock report
+    let provisional = false; // the mode came from the on-device cache, not yet from the server
     let focusWanted = false; // focusIfDesktop() asked before the first report
     let guardHint = '';
     input.disabled = true;
@@ -78,11 +84,13 @@
       button.setAttribute('aria-label', showStop ? 'Stop' : (locked ? 'Unlock' : 'Send'));
       const empty = locked ? !pass.value : (!input.value.trim() && !chips);
       const uploading = chips > 0 && !callbacks.attachments.ready();
-      button.disabled = showStop ? stopping : (empty || uploading || inSwitchGuard());
+      const unconfirmed = provisional && (locked || showStop);   // no passphrase or pause on a cached state
+      button.disabled = showStop ? (stopping || unconfirmed) : (empty || uploading || inSwitchGuard() || unconfirmed);
     }
 
     function submit() {
       if (!locked && button.classList.contains('stop')) {   // Stop passes the guard and needs no lock report
+        if (provisional) return;   // ...but not a cached one: a turn shown from cache may be long over
         stopping = true;
         refreshButton();
         callbacks.onStop();
@@ -91,6 +99,7 @@
       if (!lockKnown) return;
       if (inSwitchGuard()) return;   // the mode just changed under the owner's fingers
       if (locked) {
+        if (provisional) return;   // the passphrase waits for the server to confirm the lock
         const passphrase = pass.value;
         pass.value = '';
         refreshButton();
@@ -146,9 +155,16 @@
     }
 
     // The first report sets the mode without a guard; later changes are switches.
-    function setLocked(isLocked) {
+    // options.provisional: the report came from the on-device cache (see the header).
+    function setLocked(isLocked, options) {
+      const fromCache = !!(options && options.provisional);
+      if (!fromCache && provisional) {
+        provisional = false;
+        if (locked === isLocked) { refreshButton(); return; }   // the server agrees with the cache
+      }
       if (!lockKnown) {
         lockKnown = true;
+        provisional = fromCache;
         locked = isLocked;
         showMode();
         input.disabled = false;
@@ -201,6 +217,8 @@
         if (fineKeyboard() && !inSwitchGuard()) (locked ? pass : input).focus();
       },
       lockKnown: function () { return lockKnown; },
+      isProvisional: function () { return provisional; },
+      isEmpty: function () { return !input.value.trim() && !pass.value; },
       fields: [input, pass],
     };
   }

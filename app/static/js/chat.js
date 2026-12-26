@@ -1,6 +1,11 @@
 /*
  * Chat tab coordinator: owns the chat view's state and wires the helpers.
  *
+ *   chat_cache.js     on-device history (gate off only): rendered at boot, then only newer events fetched
+ *   chat_events.js    one log event -> rows / turn / lock / ack updates (appendRow, the turn table)
+ *   chat_boot.js      draws the cached history at boot; forgets it on a log reset or when chat goes away
+ *   chat_pending_store.js sends not yet confirmed, kept across reloads
+ *   chat_ack_marks.js the spinner / check / double-check beside owner messages
  *   chat_stream.js    tail + SSE + catch-up; hands over each event once, in seq order
  *   chat_outbox.js    POSTs with retry, keyed by client_msg_id
  *   chat_owner_rows.js owner rows: optimistic sends, echoes, undelivered/delivered markers
@@ -24,9 +29,12 @@
   'use strict';
 
   const R = () => window.MineruChatRender;
-  const GROUP_WINDOW_SECONDS = 120;
-  // A turn with no event for this long is treated as over (guards a lost turn_end).
-  const STALE_TURN_SECONDS = 15 * 60;
+  const Cache = () => window.MineruChatCache;
+  const Pending = () => window.MineruChatPendingStore;
+  // "Connecting…" only after this long without a live connection.
+  const CONNECTING_HINT_DELAY_MS = 1500;
+  // A 401 waits at most this long for the cache wipe before going to the lock screen.
+  const LOCK_WIPE_WAIT_MS = 2000;
   const UNLOCK_HINT_TIMEOUT_MS = 20000;
   const JUMP_BUTTON_SLACK_PX = 240;
 
@@ -38,6 +46,11 @@
     last: { dayKey: null, side: null, ts: 0, row: null },
     presence: null, unlockTimer: null, lastAppended: null,
     initialBatch: false, initialBatchLock: null,
+    logTarget: null,           // where appendRow writes (#chat-log, or a fragment for older cached rows)
+    gate: null,                // 'off' | 'on' once the server said (cached: 'off')
+    cacheEnabled: false, liveSeen: false, replaying: false, olderReplay: false,
+    connTimer: null, boot: null, events: null,
+    renderGeneration: 0,       // bumped when rendered rows are forgotten: idle chunks of an older render stop
   };
 
   // Chat chrome nodes are captured once in init(), before any bubble exists, so a
@@ -51,107 +64,12 @@
   const nodes = {};
   function $(id) { return nodes[id]; }
 
-  // ---- event application ---------------------------------------------------
+  // ---- event application (chat_events.js) -------------------------------------
 
-  function appendRow(row, ts, side) {
-    const log = $('chat-log');
-    const dayKey = R().dayKey(ts || Date.now() / 1000);
-    if (dayKey !== state.last.dayKey) {
-      log.appendChild(R().buildDaySeparator(ts || Date.now() / 1000));
-      state.last = { dayKey: dayKey, side: null, ts: 0, row: null };
-    }
-    const prev = state.last;
-    if (side && prev.side === side && prev.row && ts - prev.ts < GROUP_WINDOW_SECONDS) {
-      prev.row.classList.add('grouped');
-    }
-    log.appendChild(row);
-    state.lastAppended = row;
-    state.last = { dayKey: dayKey, side: side, ts: ts, row: side ? row : null };
-  }
-
-  function turnFor(turnId, ts) {
-    const key = turnId || 'none';
-    let turn = state.turns.get(key);
-    if (!turn) {
-      turn = { lastTs: ts, ended: false, statusEl: null };
-      state.turns.set(key, turn);
-    }
-    turn.lastTs = Math.max(turn.lastTs || 0, ts || 0);
-    return turn;
-  }
-
-  function applyEvent(event) {
-    const meta = event.meta || {};
-    const ts = event.ts || Date.now() / 1000;
-    switch (event.type) {
-      case 'user_msg':
-        appendRow(state.owner.rowForUserMsg(event, ts), ts, 'owner');
-        return true;
-      case 'bubble_final':
-        appendRow(R().buildAssistantRow(event.body || '', ts), ts, 'assistant');
-        if (event.turn_id) turnFor(event.turn_id, ts);
-        if (meta.lock === 'unlocked') applyLockEvent(false);
-        return true;
-      case 'delivery':
-        if (event.body) appendRow(R().buildAssistantRow(event.body, ts), ts, 'assistant');
-        return !!event.body;
-      case 'notice': {
-        // A lock-state or delivery-marker notice may carry no body: it draws nothing.
-        const text = typeof event.body === 'string' ? event.body.trim() : '';
-        state.owner.applyMarker(meta);
-        window.MineruChatMediaRender.applyDeliveryMarker(meta);   // media hook: "Transcribing…" only while delivered
-        if (meta.transcript) window.MineruChatMediaRender.applyTranscript(meta.transcript);   // media hook
-        if (text) appendRow(R().buildNoticeRow(event.body, meta.level), ts, null);
-        if (meta.lock === 'locked' || meta.lock === 'unlocked') applyLockEvent(meta.lock === 'locked');
-        return !!text;
-      }
-      case 'media':   // media hook: an outbound photo or video from a delivery script
-        appendRow(window.MineruChatMediaRender.buildMediaEventRow(event, ts), ts, 'assistant');
-        return true;
-      case 'turn_start':
-        turnFor(event.turn_id, ts).ended = false;
-        return false;
-      case 'typing':
-        turnFor(event.turn_id, ts);
-        return false;
-      case 'status': {
-        // Only TOOL lines are steps (notices arrive as notice events); no tool line, no row.
-        const toolLines = R().toolLinesOnly(meta.lines);
-        if (!toolLines.length) return false;
-        const turn = turnFor(event.turn_id, ts);
-        // Outside a turn (null turn_id) a group is reused only while it is still the newest row.
-        const reusable = event.turn_id ? turn.statusEl : (turn.statusEl === state.lastAppended ? turn.statusEl : null);
-        if (!reusable) {
-          turn.statusEl = R().buildStatusGroup();
-          appendRow(turn.statusEl, ts, null);
-        }
-        R().appendStatusLines(turn.statusEl, toolLines);
-        return false;
-      }
-      case 'turn_end':
-        turnFor(event.turn_id, ts).ended = true;
-        return false;
-      default:
-        return false; // ack, bubble_delta: nothing to draw in Phase 2
-    }
-  }
-
-  // One pass over the turns: drops ended ones, marks each turn's step line live or settled,
-  // and reports whether any real turn is still running.
-  function sweepTurns() {
-    const now = Date.now() / 1000;
-    let live = false;
-    state.turns.forEach(function (turn, key) {
-      const running = !turn.ended && now - turn.lastTs <= STALE_TURN_SECONDS && key !== 'none';
-      if (turn.statusEl) R().setStatusLive(turn.statusEl, running);
-      if (turn.ended && key !== 'none') state.turns.delete(key);
-      if (running) live = true;
-    });
-    return live;
-  }
+  function applyAll(events) { return state.events.applyAll(events); }
 
   function refreshTurnUi() {
-    const live = sweepTurns();
+    const live = state.events.sweepTurns();
     const typing = $('chat-header-typing');
     if (typing.hidden === live) typing.hidden = !live;
     state.composer.setTurnActive(live);
@@ -166,17 +84,20 @@
 
   function onStreamEvents(events, options) {
     const wasNearBottom = state.viewport.isNearBottom();
-    let added = false;
     state.initialBatch = !!options.initial;
     state.initialBatchLock = null;
-    events.forEach(function (event) {
-      // One malformed event must not hide the rest of the batch.
-      try {
-        if (applyEvent(event)) added = true;
-      } catch (_) { /* skipped */ }
-    });
+    state.replaying = !!options.initial;
+    const added = applyAll(events);
+    state.replaying = false;
     state.initialBatch = false;
     if (state.initialBatchLock !== null) setLocked(state.initialBatchLock, { verdict: true });
+    if (state.cacheEnabled && events.length) {
+      Cache().putEvents(events, { lastSeq: state.stream.lastSeq() });
+    }
+    if (!state.liveSeen) {
+      state.liveSeen = true;   // first server batch: history is now known, so leftovers can be judged
+      if (state.cacheEnabled) Pending().list().then(state.boot.restorePendingRows);
+    }
     state.owner.rearm();   // releases only what this page sent and a 423 held (never history)
     refreshTurnUi();
     if (options.initial) {
@@ -196,13 +117,17 @@
 
   // options.verdict: a lock event from the log (ends a pending "Checking…").
   // Lock reports from hello / events responses only move the mode when it changed.
+  // options.provisional: the lock state cached on the device (contract #22), until the server reports.
   function setLocked(locked, options) {
     const verdict = !!(options && options.verdict);
-    const changed = state.locked !== locked || !state.composer.lockKnown();   // the first report always reaches the composer
+    const provisional = !!(options && options.provisional);
+    const confirming = !provisional && state.composer.isProvisional();   // the first live report after a cached one
+    const changed = state.locked !== locked || !state.composer.lockKnown() || confirming;   // the first report always reaches the composer
     if (!changed && !verdict) return;
     state.locked = locked;
     window.clearTimeout(state.unlockTimer);
-    state.composer.setLocked(locked);
+    state.composer.setLocked(locked, { provisional: provisional });
+    if (state.cacheEnabled && !provisional) Cache().setMeta('lock', locked ? 'locked' : 'unlocked');
     state.media.setLocked(locked);   // media hook
     if (!changed) state.composer.showHint('');   // a same-mode verdict ends "Checking…"; a switch shows its own hint
     if (!locked) { state.owner.rearm(); state.media.rearm(); }
@@ -210,14 +135,23 @@
 
   function onFatal(kind) {
     if (state.fatal) return;
-    state.fatal = kind;
     if (kind === 'locked') {
-      // Same place the gate sends any navigation: the lock screen.
-      window.location.assign('/lock#chat');
+      // A 401: the server now has a passphrase gate. Nothing stays on this device, nor on screen.
+      state.fatal = kind;
+      state.stream.stop();
+      stopPresence();
+      // Same place the gate sends any navigation: the lock screen, once the store is empty
+      // (a navigation aborts an unfinished IndexedDB transaction). Bounded, so a stuck wipe still moves on.
+      const toLock = function () { window.location.assign('/lock#chat'); };
+      Promise.race([state.boot.forgetEverything(), new Promise(function (resolve) { window.setTimeout(resolve, LOCK_WIPE_WAIT_MS); })])
+        .then(toLock, toLock);
       return;
     }
+    state.fatal = kind;
     state.stream.stop();
     stopPresence();
+    // Chat is turned off on the server: the cached history goes, so the notice below is what shows.
+    state.boot.forgetEverything();
     state.composer.setEnabled(false);
     $('chat-header-typing').hidden = true;
     $('chat-conn').hidden = true;
@@ -227,10 +161,63 @@
     $('chat-empty').hidden = true;
   }
 
+  // "Connecting…" waits CONNECTING_HINT_DELAY_MS (a cached chat is already usable) and is a quiet dot.
   function onConnection(connection) {
     const pill = $('chat-conn');
-    pill.hidden = connection === 'live';
-    pill.textContent = connection === 'offline' ? 'Offline · retrying' : 'Connecting…';
+    window.clearTimeout(state.connTimer);
+    state.connTimer = null;
+    if (connection === 'live') { pill.hidden = true; return; }
+    const show = function () {
+      pill.classList.toggle('chat-conn-dot', connection !== 'offline');
+      pill.textContent = connection === 'offline' ? 'Offline · retrying' : '';
+      pill.setAttribute('aria-label', connection === 'offline' ? 'Offline, retrying' : 'Connecting');
+      pill.title = connection === 'offline' ? 'Offline · retrying' : 'Connecting…';
+      pill.hidden = false;
+    };
+    if (connection === 'offline' || !pill.hidden) { show(); return; }
+    state.connTimer = window.setTimeout(show, CONNECTING_HINT_DELAY_MS);
+  }
+
+  // Events responses say whether the passphrase gate is off (cache allowed) and which log this is.
+  function onServerInfo(info) {
+    if (info.gate === 'off' && state.gate !== 'off') {
+      state.gate = 'off';
+      state.cacheEnabled = true;
+      Pending().setEnabled(true);
+    } else if (info.gate === 'on' && state.gate !== 'on') {
+      state.gate = 'on';   // the operator locks this app: keep nothing on the device
+      state.cacheEnabled = false;
+      Pending().setEnabled(false);
+      Cache().wipe(true);
+    }
+    // Written on every report: a log reset wipes meta, and the next open needs gate + logId to use the cache.
+    if (state.cacheEnabled) {
+      Cache().setMeta('gate', 'off');
+      if (info.logId) Cache().setMeta('logId', info.logId);
+    }
+    if (!state.feedsRefreshed) {
+      state.feedsRefreshed = true;
+      refreshFeedDirs();
+    }
+    window.dispatchEvent(new CustomEvent('mineru-chat-live'));
+  }
+
+  // The live feed dirs for path links (one shared /api/feeds), kept on the device as ids and dirs only.
+  function refreshFeedDirs() {
+    window.MineruApi.sharedFeeds().then(function (data) {
+      const minimal = { feeds: ((data && data.feeds) || []).map(function (feed) {
+        return { id: feed && feed.id, dirs: (feed && Array.isArray(feed.dirs)) ? feed.dirs : [] };
+      }) };
+      if (window.MineruChatLinks && window.MineruChatLinks.seedFeedDirs) window.MineruChatLinks.seedFeedDirs(minimal, true);
+      if (state.cacheEnabled) Cache().setMeta('feeds', minimal);
+    }).catch(function () { /* the links wait for the next open */ });
+  }
+
+  // Every enter() waits for the same cache boot, so cached rows can never land on top of a live tail.
+  async function bootThenStart() {
+    await state.boot.boot();
+    if (!state.active || state.fatal) return;
+    state.stream.start();
   }
 
   // ---- composer actions ----------------------------------------------------
@@ -324,12 +311,12 @@
       sendGroup: sendAttachmentGroup,
     });
     state.viewport = window.MineruChatViewport.attach($('chat-view'), state.composer.fields, $('chat-scroll'));
-    state.owner = window.MineruChatOwnerRows.create({
-      pendingEl: $('chat-pending'),
-      isLocked: function () { return state.locked; },
-      onLocked: onOwnerLocked,
-      restoreDraft: function (text) { state.composer.restoreDraft(text); },
-      restoreAttachments: function (records) { state.media.restore(records); },   // media hook
+    state.owner = createOwnerRows();
+    state.events = window.MineruChatEvents.create({ state: state, node: $, applyLockEvent: applyLockEvent });
+    state.boot = window.MineruChatBoot.create({
+      state: state, node: $, applyAll: applyAll, setLocked: setLocked,
+      applyDeliveryState: function (events) { state.events.applyDeliveryState(events); },
+      refreshTurnUi: refreshTurnUi, createOwnerRows: createOwnerRows,
     });
     state.outbox = window.MineruChatOutbox.create({
       onState: function (id, outboxState, entry) {
@@ -341,6 +328,7 @@
     state.owner.attachOutbox(state.outbox);
     state.stream = window.MineruChatStream.create({
       onEvents: onStreamEvents, onConnection: onConnection, onFatal: onFatal,
+      onServerInfo: onServerInfo, onLogReset: function () { state.boot.logReset(); },
       onLock: function (lock, info) {
         const firstReport = !state.composer.lockKnown();
         setLocked(lock === 'locked');
@@ -379,6 +367,28 @@
     window.setInterval(function () { if (state.active) refreshTurnUi(); }, 30000);
   }
 
+  function createOwnerRows() {
+    return window.MineruChatOwnerRows.create({
+      pendingEl: $('chat-pending'),
+      isLocked: function () { return state.locked; },
+      onLocked: onOwnerLocked,
+      restoreDraft: function (text) { state.composer.restoreDraft(text); },
+      restoreAttachments: function (records) { state.media.restore(records); },   // media hook
+    });
+  }
+
+  // sw_update.js reloads into a new build on its own only when nothing would be lost or yanked:
+  // no draft, nothing sending, no attachment chip, no voice note being recorded, no keyboard up
+  // in the composer, and (with the chat open) the reader at the newest message.
+  function isIdleForReload() {
+    if (!state.initialized) return true;
+    if (!state.composer.isEmpty() || state.outbox.inFlight()) return false;
+    if (state.media && (state.media.attachments.count() || state.media.isRecording())) return false;
+    const focused = document.activeElement;
+    if (focused && (focused === $('chat-input') || focused === $('chat-pass'))) return false;
+    return !state.active || state.viewport.isNearBottom();
+  }
+
   function enter() {
     if (!state.initialized) init();
     const shell = $('app-shell');
@@ -389,9 +399,11 @@
     if (state.active) return;
     state.active = true;
     if (state.fatal) return;
-    state.stream.start();
+    bootThenStart();
     startPresence();
-    window.MineruChatBanner.refresh($('chat-banner'));
+    // The notifications banner waits for the first live answer (it never competes with history).
+    if (state.liveSeen) window.MineruChatBanner.refresh($('chat-banner'));
+    else window.addEventListener('mineru-chat-live', function () { if (state.active) window.MineruChatBanner.refresh($('chat-banner')); }, { once: true });
     state.viewport.pinToBottom();
     state.composer.focusIfDesktop();
   }
@@ -426,5 +438,5 @@
     window.MineruShell.setStackLevel(0);
   }
 
-  window.MineruChat = { enter, leave, openOuterPane };
+  window.MineruChat = { enter, leave, openOuterPane, isIdleForReload };
 })();

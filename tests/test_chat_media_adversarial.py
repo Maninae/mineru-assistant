@@ -200,9 +200,9 @@ class GateOnlyServicesTest(ChatMediaHttpTestBase):
         with mock.patch.object(server.chat_endpoints, "seed_idempotency_ledger") as seed, \
                 mock.patch.object(server.chat_push_notifier, "start_chat_push_notifier") as push, \
                 mock.patch.object(server.chat_media_retention, "start_media_retention") as retention:
-            self.assertFalse(server.start_gate_only_services(False))
+            self.assertFalse(server.start_chat_services(False))
             self.assertEqual((seed.call_count, push.call_count, retention.call_count), (0, 0, 0))
-            self.assertTrue(server.start_gate_only_services(True))
+            self.assertTrue(server.start_chat_services(True))
             self.assertEqual((seed.call_count, push.call_count, retention.call_count), (1, 1, 1))
 
 

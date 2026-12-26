@@ -1,7 +1,7 @@
 """HTTP layer for the web chat (contract #19): send, pause, unlock, events, presence.
 
-The SSE route lives in chat_stream.py. Every route here is marked `requires_gate`
-(the dispatcher answers its unknown-route 404 while the passphrase gate is off),
+The SSE route lives in chat_stream.py. Every route here is marked `requires_chat`
+(the dispatcher answers its unknown-route 404 unless `unlock_gate.chat_allowed()`),
 the POSTs `requires_origin` (Origin must be present and allowlisted), and every
 response is `Cache-Control: no-store`.
 
@@ -156,7 +156,7 @@ def spool_logged_send(client_msg_id: str, entry: Dict) -> None:
 
 def handle_chat_send(_match, _query, raw_body: bytes, **_kwargs) -> Response:
     """POST /api/chat/send {client_msg_id, text, attachments?} -> {ok, seq, client_msg_id, duplicate}."""
-    if not unlock_gate.is_gate_enabled():
+    if not unlock_gate.chat_allowed():
         return unknown_route()
     retry_after = SEND_LIMITER.try_acquire()
     if retry_after is not None:
@@ -244,7 +244,7 @@ def spool_without_event(kind: str, client_msg_id: str, text: Optional[str] = Non
 
 def handle_chat_pause(_match, _query, raw_body: bytes, **_kwargs) -> Response:
     """POST /api/chat/pause {client_msg_id} -> {ok}. Shares the send rate limit."""
-    if not unlock_gate.is_gate_enabled():
+    if not unlock_gate.chat_allowed():
         return unknown_route()
     retry_after = SEND_LIMITER.try_acquire()
     if retry_after is not None:
@@ -257,7 +257,7 @@ def handle_chat_pause(_match, _query, raw_body: bytes, **_kwargs) -> Response:
 
 def handle_chat_unlock(_match, _query, raw_body: bytes, **_kwargs) -> Response:
     """POST /api/chat/unlock {client_msg_id, passphrase} -> {ok}. The passphrase is never logged."""
-    if not unlock_gate.is_gate_enabled():
+    if not unlock_gate.chat_allowed():
         return unknown_route()
     retry_after = UNLOCK_LIMITER.try_acquire()
     if retry_after is not None:
@@ -274,7 +274,7 @@ def handle_chat_unlock(_match, _query, raw_body: bytes, **_kwargs) -> Response:
 
 def handle_chat_presence(_match, _query, raw_body: bytes, **_kwargs) -> Response:
     """POST /api/chat/presence {client_id, visible} -> {ok}."""
-    if not unlock_gate.is_gate_enabled():
+    if not unlock_gate.chat_allowed():
         return unknown_route()
     retry_after = PRESENCE_LIMITER.try_acquire()
     if retry_after is not None:
@@ -302,8 +302,8 @@ def parse_bounded_int(query: Dict, name: str, default: Optional[int], low: int, 
 
 
 def handle_chat_events(_match, query: Dict, headers=None, **_kwargs) -> Response:
-    """GET /api/chat/events?after=N&limit=M | ?tail=N -> {events, last_seq, has_more}."""
-    if not unlock_gate.is_gate_enabled():
+    """GET /api/chat/events?after=N&limit=M | ?tail=N -> {events, last_seq, has_more, lock, gate, log_id, head_seq}."""
+    if not unlock_gate.chat_allowed():
         return unknown_route()
     if is_cross_site_fetch(headers):
         return chat_error(403, "forbidden")
@@ -321,20 +321,26 @@ def handle_chat_events(_match, query: Dict, headers=None, **_kwargs) -> Response
             if after_seq is None or limit is None:
                 return chat_error(400, "bad after or limit")
             events, has_more = chat_event_log.read_events_after(CHAT_DIR, after_seq, limit)
-        lock = current_lock_state()
+        head = chat_log_head.head_for(CHAT_DIR).snapshot()
     except OSError as read_error:
         logger.error("chat events read failed (%s)", type(read_error).__name__)
         return chat_error(500, "chat unavailable")
     # The cursor only ever advances to an event the client actually received (13B).
     last_seq = max((event["seq"] for event in events), default=after_seq)
-    return chat_json_response({"events": events, "last_seq": last_seq, "has_more": has_more, "lock": lock})
+    # `gate`, `log_id` and `head_seq` (the log's real highest seq) tell the client whether, and against which
+    # log, it may keep chat on the device (#22); a cache whose lastSeq is past head_seq is stale.
+    return chat_json_response({
+        "events": events, "last_seq": last_seq, "has_more": has_more, "lock": head["lock"],
+        "gate": "on" if unlock_gate.is_gate_enabled() else "off", "log_id": head["log_id"],
+        "head_seq": head["last_seq"],
+    })
 
 
 # Dispatcher contract attributes (see server.py).
 for post_handler in (handle_chat_send, handle_chat_pause, handle_chat_unlock, handle_chat_presence):
     post_handler.requires_origin = True
-    post_handler.requires_gate = True
+    post_handler.requires_chat = True
 handle_chat_send.max_body_bytes = MAX_SEND_BODY_BYTES
 handle_chat_unlock.max_body_bytes = MAX_UNLOCK_BODY_BYTES
-handle_chat_events.requires_gate = True
+handle_chat_events.requires_chat = True
 handle_chat_events.wants_headers = True

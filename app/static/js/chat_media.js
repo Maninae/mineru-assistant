@@ -201,6 +201,8 @@
       rearm: tray.rearm,
       refresh: refresh,
       leave: function () { closeSheet(); voice.leave(); },
+      // A voice note being started, recorded or stopped (it reaches the tray only once stopped).
+      isRecording: function () { return voice.isRecording(); },
     };
   }
 

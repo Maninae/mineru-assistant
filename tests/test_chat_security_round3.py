@@ -42,6 +42,12 @@ import server as server_module  # noqa: E402,F401  (loads the dispatcher and its
 import unlock_gate  # noqa: E402
 from lib import chat_event_log  # noqa: E402
 
+
+def without_log_id(snapshot):
+    """The head snapshot minus `log_id` (asserted in test_chat_endpoints.EventsIdentityTest)."""
+    return {key: value for key, value in snapshot.items() if key != "log_id"}
+
+
 LOG_BYTES_PER_REQUEST_LIMIT = 1024
 
 
@@ -262,10 +268,10 @@ class R3N16TruncationTest(Round3Base):
             handle.write((json.dumps({"v": 1, "seq": 1, "ts": 1.0, "type": "notice", "origin": "webchat",
                                       "meta": {"lock": "locked"}}) + "\n").encode())
         self.assertEqual(os.stat(log_path).st_ino, inode)
-        self.assertEqual(head.snapshot(), {"last_seq": 1, "lock": "locked"})
+        self.assertEqual(without_log_id(head.snapshot()), {"last_seq": 1, "lock": "locked"})
         with open(log_path, "r+b") as handle:
             handle.truncate(0)
-        self.assertEqual(head.snapshot(), {"last_seq": 0, "lock": None})
+        self.assertEqual(without_log_id(head.snapshot()), {"last_seq": 0, "lock": None})
         self.assertEqual(self.send("r3_n16_msg01")[0], 423)   # unknown fails closed
 
 
