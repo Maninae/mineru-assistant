@@ -34,7 +34,7 @@ import collections
 import datetime
 import re
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional
 
 from lib import chat_history_store
 
@@ -145,39 +145,86 @@ class WallClockResolver:
         return local_timestamp(self.source_date, hour, minute, self.zone, fold)
 
 
-def candidate_segments(text: str) -> List[List]:
-    """[name, HH, MM, header line, body lines] per line shaped like a header, in file order."""
-    segments: List[List] = []
+class Segment:
+    """One header-shaped line and the lines after it, with lengths kept up to date (linear folding).
+
+    `parts` is a list of lines and folded-in Segments (a tree, flattened once at the end), so folding
+    a segment into the one before it is O(1) however often it cascades.
+    """
+
+    def __init__(self, name: str, hh: str, mm: str, header_line: str, header_end: int) -> None:
+        self.name, self.hh, self.mm = name, hh, mm
+        self.header_end = header_end
+        self.parts: List = [header_line]
+        self.text_length = len(header_line)    # len("\n".join(all lines))
+        self.trailing_blank_length = 0          # chars after the last non-blank line (header line counts)
+
+    def append_line(self, line: str) -> None:
+        self.parts.append(line)
+        self.text_length += 1 + len(line)
+        self.trailing_blank_length = 0 if line.strip() else self.trailing_blank_length + 1 + len(line)
+
+    def fold_in(self, other: "Segment") -> None:
+        """Append `other`'s whole text (its header line included) as plain lines of this entry."""
+        self.parts.append(other)
+        self.text_length += 1 + other.text_length
+        self.trailing_blank_length = other.trailing_blank_length   # other's header line is non-blank
+
+    def body_length(self) -> int:
+        """Length of the body after its trailing blank lines are stripped (header text excluded)."""
+        return max(0, self.text_length - self.trailing_blank_length - self.header_end)
+
+    def lines(self) -> List[str]:
+        flat: List[str] = []
+        stack = [iter(self.parts)]
+        while stack:
+            item = next(stack[-1], None)
+            if item is None:
+                stack.pop()
+            elif isinstance(item, Segment):
+                stack.append(iter(item.parts))
+            else:
+                flat.append(item)
+        return flat
+
+    def body(self) -> str:
+        lines = self.lines()
+        lines[0] = lines[0][self.header_end:]
+        return "\n".join(strip_trailing_blank_lines(lines))
+
+
+def candidate_segments(text: str) -> Iterator[Segment]:
+    """A Segment per line shaped like a header, in file order (each complete when yielded)."""
+    current: Optional[Segment] = None
     for line in text.split("\n"):
         if line.endswith("\r"):
             line = line[:-1]   # CRLF files parse like LF
         header = ENTRY_HEADER.match(line)
         if header is not None and int(header.group(2)) < 24 and int(header.group(3)) < 60:
-            segments.append([header.group(1), header.group(2), header.group(3), line, [line[header.end():]]])
-        elif segments:
-            segments[-1][4].append(line)
-    return segments
-
-
-def segment_body(segment: List) -> str:
-    return "\n".join(strip_trailing_blank_lines(segment[4]))
+            if current is not None:
+                yield current
+            current = Segment(header.group(1), header.group(2), header.group(3), line, header.end())
+        elif current is not None:
+            current.append_line(line)
+    if current is not None:
+        yield current
 
 
 def raw_entries(text: str, agent_name: str, counts: "collections.Counter"):
     """(name, HH, MM, body) per real header, in file order (forged long agent headers folded back)."""
-    kept: List[List] = []
+    kept: List[Segment] = []
     for segment in candidate_segments(text):
         kept.append(segment)
         # An agent entry longer than the daemon can write is pasted text, not a header: its line and
         # body go back into the entry before it (or are dropped before the first entry). Repeat,
         # since folding can make the receiving agent entry too long in turn.
-        while kept and kept[-1][0] == agent_name and len(segment_body(kept[-1])) > MAX_ASSISTANT_BODY_CHARS:
+        while kept and kept[-1].name == agent_name and kept[-1].body_length() > MAX_ASSISTANT_BODY_CHARS:
             forged = kept.pop()
             counts["refused_long_assistant"] += 1
             if kept:
-                kept[-1][4].extend([forged[3]] + forged[4][1:])
+                kept[-1].fold_in(forged)
     for segment in kept:
-        yield segment[0], segment[1], segment[2], segment_body(segment)
+        yield segment.name, segment.hh, segment.mm, segment.body()
 
 
 def parse_transcript(path: Path, owner_name: str, agent_name: str, zone: datetime.tzinfo,

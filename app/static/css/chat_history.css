@@ -55,3 +55,11 @@
 
 /* Plain-text assistant bubbles (imported rows, unparseable markdown): keep the line breaks. */
 .chat-bubble.chat-plain { white-space: pre-wrap; }
+/* "Couldn't load earlier messages · Retry": muted like the row, the tap target only slightly stronger. */
+.chat-history-retry {
+  font: inherit;
+  color: var(--text-secondary);
+  font-weight: 600;
+  padding: 6px 4px;
+  margin: -6px 0;
+}

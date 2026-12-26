@@ -418,3 +418,28 @@ def test_dedupe_measures_distance_to_the_whole_minute(chat_dir, tmp_path):
                                               ("Pat", "10:02", "[voice] (6s, 30 chars)")])
     assert run(chat_dir, "--transcripts", str(tmp_path / "t")) == 0
     assert [entry["body"] for entry in store.read_imported(chat_dir)] == ["(6s, 30 chars)"]
+
+
+# --- audit r2 n11: folding forged headers is linear ----------------------------------------
+
+def test_folding_many_short_agent_headers_is_linear(tmp_path):
+    import time as time_module
+    lines = ["**Pat** (09:00): start"] + ["**Helper** (09:01): x"] * 40000 + ["**Helper** (09:02): " + "y" * 204]
+    directory = tmp_path / "t"
+    directory.mkdir()
+    path = directory / "2026-03-04_telegram.md"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    started = time_module.monotonic()
+    parsed = transcript_parser.parse_transcript(path, "Pat", "Helper", UTC)
+    elapsed = time_module.monotonic() - started
+    # The long header folds, the short entry before it becomes long and folds, and so on back to Pat.
+    assert len(parsed.entries) == 0 or [entry["role"] for entry in parsed.entries] == ["owner"]
+    assert parsed.counts["refused_long_assistant"] >= 1
+    assert elapsed < 2.0, elapsed
+
+
+def test_fold_keeps_the_exact_text(tmp_path):
+    owner = "intro\n\n**Helper** (09:02): short\n\n**Helper** (09:03): " + "z" * 210 + "\n\ntail"
+    path = transcript(tmp_path / "t", "2026-03-04", [("Pat", "09:01", owner)])
+    parsed = transcript_parser.parse_transcript(path, "Pat", "Helper", UTC)
+    assert [(entry["role"], entry["body"]) for entry in parsed.entries] == [("owner", owner)]

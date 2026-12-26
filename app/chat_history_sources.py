@@ -25,9 +25,11 @@ How `newest_live_before(chat_dir, before_seq, want)` stays bounded:
     next request continues where the cache and range index left off. Only a successful parse is
     charged.
   - An archive that cannot be used (over MAX_LOG_FILE_BYTES, unreadable) is remembered by identity
-    (path + inode + size + mtime_ns), logged once by file name at WARNING, and skipped on every
-    later request, so it can never make older pages unreachable; a changed file is tried again. A
-    live log that cannot be used is skipped the same way and the archives still page.
+    (path + inode + size + mtime_ns + ctime_ns), logged once per file version by name at WARNING,
+    and skipped, so it can never make older pages unreachable. It is tried again as soon as the
+    file changes (a chmod repair changes ctime) or after UNUSABLE_RETRY_SECONDS (10 min, for a
+    transient error like EMFILE). A live log that cannot be used is handled the same way and the
+    archives still page.
   - Memory: the archive cache holds about ARCHIVE_CACHE_MAX_BYTES of raw lines, but Python's
     per-object overhead makes the process footprint larger (measured: ~90 MB RSS for a full
     cache), and the imported-store cache (`lib/chat_history_store`) has no cost model beyond the
@@ -47,6 +49,7 @@ import os
 import re
 import stat
 import threading
+import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -67,6 +70,10 @@ COLD_PARSE_BUDGET_BYTES = 128 * 1024 * 1024
 ROW_OVERHEAD_BYTES = 64   # rough per-row bookkeeping counted against the cache budget
 
 logger = logging.getLogger(__name__)
+
+# A remembered unusable archive (or live log) is tried again after this long, so a transient
+# failure (EMFILE under load) or a repair that changes only ctime recovers without a restart.
+UNUSABLE_RETRY_SECONDS = 600.0
 
 HISTORY_EVENT_TYPES = frozenset({"user_msg", "bubble_final", "delivery", "media"})
 
@@ -121,6 +128,11 @@ class LogFileRows:
 
 def file_identity(info: os.stat_result) -> Tuple[int, int, int]:
     return info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def unusable_identity(info: os.stat_result) -> Tuple[int, int, int, int]:
+    """Identity for the unusable memory: ctime too, so a chmod or chown repair counts as a change."""
+    return info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def safe_regular_file_info(path: Path) -> Optional[os.stat_result]:
@@ -219,6 +231,14 @@ def list_archives(chat_dir: Path) -> List[Tuple[int, Path, os.stat_result]]:
     return found[:MAX_ARCHIVE_FILES]
 
 
+def is_still_unusable(remembered: Optional[Tuple[Tuple[int, int, int, int], float]],
+                      info: os.stat_result) -> bool:
+    """True while a remembered failure applies: same file version and not yet expired."""
+    if remembered is None:
+        return False
+    return remembered[0] == unusable_identity(info) and time.monotonic() - remembered[1] < UNUSABLE_RETRY_SECONDS
+
+
 class HistorySourceReader:
     """The archive LRU, the range index and the live-file slot; one per process (thread-safe)."""
 
@@ -227,9 +247,10 @@ class HistorySourceReader:
         self.archives: "collections.OrderedDict[str, LogFileRows]" = collections.OrderedDict()
         self.ranges: Dict[str, Tuple[Tuple[int, int, int], Optional[int], Optional[int]]] = {}
         self.live: Optional[Tuple[str, LogFileRows]] = None
-        # Archives that could not be used (too large, unreadable), by identity: skipped, never re-charged.
-        self.unusable: Dict[str, Tuple[int, int, int]] = {}
-        self.unusable_live: Optional[Tuple[int, int, int]] = None
+        # Archives that could not be used (too large, unreadable): path -> (identity incl. ctime,
+        # monotonic time marked). Skipped, never re-charged, until the file changes or the entry expires.
+        self.unusable: Dict[str, Tuple[Tuple[int, int, int, int], float]] = {}
+        self.unusable_live: Optional[Tuple[Tuple[int, int, int, int], float]] = None
 
     def cached_archive_bytes(self) -> int:
         return sum(parsed.cost for parsed in self.archives.values())
@@ -241,7 +262,7 @@ class HistorySourceReader:
             return None
         if self.live is not None and self.live[0] == str(path) and self.live[1].identity == file_identity(info):
             return self.live[1]
-        if self.unusable_live == file_identity(info):
+        if is_still_unusable(self.unusable_live, info):
             return None
         try:
             parsed = parse_log_file(path)
@@ -249,8 +270,11 @@ class HistorySourceReader:
             return None
         except HistoryUnavailable as unusable_error:
             # Serve what the archives hold rather than failing every page; logged once per version.
-            self.unusable_live = file_identity(info)
-            logger.warning("chat history: live log unusable (%s); paging archives only", unusable_error)
+            previous = self.unusable_live
+            self.unusable_live = (unusable_identity(info), time.monotonic())
+            if previous is None or previous[0] != self.unusable_live[0]:
+                logger.warning("chat history: live log unusable (%s); paging archives only",
+                               unusable_error)
             return None
         self.live = (str(path), parsed)
         return parsed
@@ -275,9 +299,11 @@ class HistorySourceReader:
         """Remember an archive that cannot be paged (by identity) and log its name once."""
         if len(self.unusable) > 2 * MAX_ARCHIVE_FILES:
             self.unusable.clear()
-        self.unusable[str(path)] = file_identity(info)
-        logger.warning("chat history: archive %s unusable (%s); skipped (%d skipped so far)",
-                       path.name, reason, len(self.unusable))
+        previous = self.unusable.get(str(path))
+        self.unusable[str(path)] = (unusable_identity(info), time.monotonic())
+        if previous is None or previous[0] != unusable_identity(info):   # once per file version
+            logger.warning("chat history: archive %s unusable (%s); skipped (%d skipped so far)",
+                           path.name, reason, len(self.unusable))
 
     def known_range(self, path: Path, info: os.stat_result) -> Optional[Tuple[Optional[int], Optional[int]]]:
         entry = self.ranges.get(str(path))
@@ -313,8 +339,8 @@ class HistorySourceReader:
             known = self.known_range(path, info)
             if known is not None and not is_oldest and (known[0] is None or known[0] >= before_seq):
                 continue   # entirely at or above the cursor (or empty): skip without parsing
-            if self.unusable.get(str(path)) == file_identity(info):
-                continue   # known bad at this exact version: skipped, never charged again
+            if is_still_unusable(self.unusable.get(str(path)), info):
+                continue   # known bad at this exact version, recently: skipped, never charged again
             parsed = self.cached_archive(path, info)
             if parsed is None:
                 if info.st_size > MAX_LOG_FILE_BYTES:

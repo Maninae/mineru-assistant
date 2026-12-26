@@ -113,6 +113,16 @@ ROUTES: List[Tuple[str, re.Pattern, Callable, bool]] = [
 NO_STORE_PATH_PREFIX = "/api/chat/"
 
 
+def drop_blank_query_values(strict_query: Dict[str, List[str]]) -> Dict[str, List[str]]:
+    """`parse_qs(raw)` derived from `parse_qs(raw, keep_blank_values=True)` (blank values dropped)."""
+    view: Dict[str, List[str]] = {}
+    for name, values in strict_query.items():
+        kept = [value for value in values if value]
+        if kept:
+            view[name] = kept
+    return view
+
+
 # --- Passphrase-gate exemption allowlist -------------------------------------
 #
 # When the gate is enabled (Keychain has the hash), every request outside this
@@ -404,9 +414,10 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
                     self.write_response(status, headers_out, body)
                     return
 
-        query = urllib.parse.parse_qs(split.query)
-        # Handlers with strict params see blank values (`?limit=`) instead of having them dropped.
+        # One parse per request: strict handlers (`keep_blank_query_values`) see blank values
+        # (`?limit=`); every other handler gets the usual view with blank pairs dropped.
         strict_query = urllib.parse.parse_qs(split.query, keep_blank_values=True)
+        default_query = drop_blank_query_values(strict_query)
         for route_method, pattern, handler, wants_body in ROUTES:
             if route_method != method:
                 continue
@@ -416,6 +427,7 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
             # Chat requires the gate: while it is off the route does not exist (same 404).
             if getattr(handler, "requires_gate", False) and not unlock_gate.is_gate_enabled():
                 continue
+            query = strict_query if getattr(handler, "keep_blank_query_values", False) else default_query
             try:
                 if getattr(handler, "streams_body", False):
                     self.run_streamed_body_handler(handler, match, query, host_header)
@@ -445,8 +457,7 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
                             handler_kwargs["client_source"] = self.client_source_from_headers(self.headers)
                         status, headers_out, body = handler(match, query, raw_body, **handler_kwargs)
                 elif getattr(handler, "wants_headers", False):
-                    handler_query = strict_query if getattr(handler, "keep_blank_query_values", False) else query
-                    result = handler(match, handler_query, headers=self.headers)
+                    result = handler(match, query, headers=self.headers)
                     if isinstance(result, StreamingResponse):
                         self.write_streaming_response(result)
                         return

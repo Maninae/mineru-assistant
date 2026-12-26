@@ -193,7 +193,10 @@
 
   // A mirrored reply bubble. Its label starts visible; refreshAssistantLabel decides.
   function buildMirroredAssistantRow(event) {
-    const row = R().buildAssistantRow(typeof event.body === 'string' ? event.body : '', event.ts);
+    const body = typeof event.body === 'string' ? event.body : '';
+    let row;
+    // Markdown that marked cannot parse (deep `> ` nesting overflows its stack) shows as plain text.
+    try { row = R().buildAssistantRow(body, event.ts); } catch (_) { row = R().buildPlainAssistantRow(body, event.ts); }
     stampRow(row, event, 'assistant');
     addOriginLabel(row, LABEL_TELEGRAM, false);
     return row;
@@ -229,7 +232,7 @@
     row.classList.toggle('has-origin-label', !continues);
   }
 
-  // An imported transcript row: owner text or assistant markdown, a media chip, "Imported".
+  // An imported transcript row: owner or assistant text (plain, never markdown), a media chip, "Imported".
   // Null when the entry has neither text nor a media kind.
   function buildImportedRow(event) {
     const meta = event.meta && typeof event.meta === 'object' ? event.meta : {};

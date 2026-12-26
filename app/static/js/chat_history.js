@@ -24,7 +24,8 @@
  * - Errors: 429/503/5xx/network retry: Retry-After sets the pace (1-60 s, backoff not grown),
  *   else backoff 1, 2, 4 ... 30 s; 401 hands the
  *   page to the lock screen (deps.onFatal('locked')); 404/400 stop quietly. A request still open
- *   after FETCH_TIMEOUT_MS is aborted and retried.
+ *   after FETCH_TIMEOUT_MS is aborted and retried. After MAX_CONSECUTIVE_FAILURES failures in a row
+ *   the edge row reads "Couldn't load earlier messages · Retry" and nothing is asked until a tap.
  * - reset(): a full transcript reload drops every history row and the cursor.
  * - The client keeps no row cap, so history rows are never thrown away while the page lives.
  */
@@ -39,6 +40,7 @@
   const FLUSH_POLL_MS = 100;
   const BACKOFF_STEPS_MS = [1000, 2000, 4000, 8000, 16000, 30000];
   const RETRY_AFTER_MIN_MS = 1000;
+  const MAX_CONSECUTIVE_FAILURES = 30;   // then a quiet Retry row instead of asking forever
   const RETRY_AFTER_MAX_MS = 60000;
   const GROUP_WINDOW_SECONDS = 120;
   const HID_PATTERN = /^[0-9a-f]{24}$/;
@@ -47,6 +49,7 @@
     more: '',
     loading: 'Loading earlier messages\u2026',
     retrying: 'Couldn\u2019t load earlier messages. Retrying\u2026',
+    paused: 'Couldn\u2019t load earlier messages \u00B7 ',
     end: 'Start of history',
   };
 
@@ -100,6 +103,8 @@
     let inflight = false;
     let pending = null;         // a fetched page waiting for the scroll to settle
     let failures = 0;
+    let consecutiveFailures = 0;   // every failed request for the current cursor, paced or not
+    let paused = false;
     let retryTimer = null;
     let flushTimer = null;
     let generation = 0;
@@ -113,6 +118,14 @@
     function setEdge(stateName) {
       edge.dataset.state = stateName;
       edge.textContent = EDGE_TEXT[stateName] || '';
+      if (stateName === 'paused') {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'chat-history-retry';
+        retry.textContent = 'Retry';
+        retry.addEventListener('click', resume);
+        edge.appendChild(retry);
+      }
       edge.hidden = stateName === 'off';   // an empty chat hides it in CSS (`:has(.chat-log:empty)`)
     }
     setEdge('more');
@@ -252,6 +265,8 @@
     }
 
     function scheduleRetry(response) {
+      consecutiveFailures += 1;
+      if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) { pause(); return; }
       let delay = retryAfterMs(response);
       if (delay === null) {
         failures += 1;
@@ -260,6 +275,19 @@
       setEdge('retrying');
       window.clearTimeout(retryTimer);
       retryTimer = window.setTimeout(function () { retryTimer = null; check(); }, delay);
+    }
+
+    // Too many failures in a row for one cursor: stop asking until the owner taps Retry.
+    function pause() {
+      paused = true;
+      setEdge('paused');
+    }
+
+    function resume() {
+      paused = false;
+      consecutiveFailures = 0;
+      setEdge('loading');
+      if (!inflight && !retryTimer) fetchPage();
     }
 
     function stopQuietly() {
@@ -296,6 +324,7 @@
       }
       if (!response.ok || !data || !Array.isArray(data.items)) { stopQuietly(); return; }
       failures = 0;
+      consecutiveFailures = 0;
       const next = parseNext(data.next, sent);
       if (next === null) { stopQuietly(); return; }
       const more = data.has_more === true && next !== 'same';
@@ -310,7 +339,7 @@
     function check() {
       checkFrame = 0;
       if (pending) { scheduleFlush(); return; }
-      if (stopped || !hasMore || inflight || retryTimer || !tailLoaded || !deps.isActive()) return;
+      if (stopped || paused || !hasMore || inflight || retryTimer || !tailLoaded || !deps.isActive()) return;
       if (!nearTop()) {
         if (edge.dataset.state === 'loading') setEdge('more');
         return;
@@ -357,7 +386,9 @@
       cursor = null;
       hasMore = true;
       stopped = false;
+      paused = false;
       failures = 0;
+      consecutiveFailures = 0;
       minSeq = null;
       window.clearTimeout(retryTimer);
       retryTimer = null;

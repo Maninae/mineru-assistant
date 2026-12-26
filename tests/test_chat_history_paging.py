@@ -441,3 +441,39 @@ class ChatHistoryHttpTests(ChatHttpTestBase):
 
     def test_post_is_not_a_route(self):
         self.assertEqual(self.post("/api/chat/history?before_seq=1", {})[0], 404)
+
+
+# --- audit r2 n8: unusable memory recovers without a restart -------------------------------
+
+def test_a_chmod_repair_brings_an_archive_back_at_once(chat_dir):
+    bad = write_archive(chat_dir, [event(seq) for seq in range(1, 4)])
+    write_live(chat_dir, [event(9)])
+    reader = sources.HistorySourceReader()
+    os.chmod(bad, 0)
+    try:
+        assert [item["seq"] for item in page(chat_dir, before_seq=10, reader=reader)["items"]] == [9]
+    finally:
+        os.chmod(bad, 0o600)   # changes ctime only: same inode, size and mtime
+    assert [item["seq"] for item in page(chat_dir, before_seq=10, reader=reader)["items"]] == [1, 2, 3, 9]
+
+
+def test_a_transient_open_error_is_retried_after_the_expiry(chat_dir):
+    write_archive(chat_dir, [event(seq) for seq in range(1, 4)])
+    write_live(chat_dir, [event(9)])
+    reader = sources.HistorySourceReader()
+    real_open = os.open
+    failures = {"left": 1}
+
+    def flaky_open(path, *args, **kwargs):
+        if "archive" in str(path) and failures["left"]:
+            failures["left"] -= 1
+            raise OSError(24, "Too many open files")
+        return real_open(path, *args, **kwargs)
+
+    clock = {"now": 1000.0}
+    with mock.patch.object(sources.time, "monotonic", lambda: clock["now"]):
+        with mock.patch.object(sources.os, "open", flaky_open):
+            assert [item["seq"] for item in page(chat_dir, before_seq=10, reader=reader)["items"]] == [9]
+        assert [item["seq"] for item in page(chat_dir, before_seq=10, reader=reader)["items"]] == [9]
+        clock["now"] += sources.UNUSABLE_RETRY_SECONDS + 1
+        assert [item["seq"] for item in page(chat_dir, before_seq=10, reader=reader)["items"]] == [1, 2, 3, 9]
