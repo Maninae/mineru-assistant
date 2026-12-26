@@ -6,6 +6,10 @@
  *   - appendRow():  writes into state.logTarget (a fragment for older cached rows) or #chat-log,
  *                   adding day separators and grouping same-side rows within GROUP_WINDOW_SECONDS.
  *   - sweepTurns(): drops ended turns, marks step lines live or settled, reports a live turn.
+ *   - applyDeliveryState(): only the owner-state side of events (delivery markers, transcripts,
+ *                   acks), in log order. The cache boot runs it over the older cached part BEFORE the
+ *                   newer first paint, and sets state.olderReplay while drawing that part later, so an
+ *                   older marker or ack can never land after a newer one (chat_boot.js).
  *
  * ctx: {state, node(id), applyLockEvent(locked)}
  */
@@ -50,6 +54,18 @@
       return turn;
     }
 
+    // Delivery markers, transcripts and acks of one event (the owner-state part, no rows).
+    function applyOwnerState(event) {
+      const meta = event.meta || {};
+      if (event.type === 'notice') {
+        state.owner.applyMarker(meta);
+        window.MineruChatMediaRender.applyDeliveryMarker(meta);   // media hook: "Transcribing…" only while delivered
+        if (meta.transcript) window.MineruChatMediaRender.applyTranscript(meta.transcript);   // media hook
+      } else if (event.type === 'ack') {
+        Marks().applyAck(meta, { instant: state.replaying });
+      }
+    }
+
     function applyEvent(event) {
       const meta = event.meta || {};
       const ts = event.ts || Date.now() / 1000;
@@ -68,9 +84,7 @@
         case 'notice': {
           // A lock-state or delivery-marker notice may carry no body: it draws nothing.
           const text = typeof event.body === 'string' ? event.body.trim() : '';
-          state.owner.applyMarker(meta);
-          window.MineruChatMediaRender.applyDeliveryMarker(meta);   // media hook: "Transcribing…" only while delivered
-          if (meta.transcript) window.MineruChatMediaRender.applyTranscript(meta.transcript);   // media hook
+          if (!state.olderReplay) applyOwnerState(event);
           if (text) appendRow(R().buildNoticeRow(event.body, meta.level), ts, null);
           if (meta.lock === 'locked' || meta.lock === 'unlocked') applyLockEvent(meta.lock === 'locked');
           return !!text;
@@ -102,7 +116,7 @@
           turnFor(event.turn_id, ts).ended = true;
           return false;
         case 'ack':
-          Marks().applyAck(meta, { instant: state.replaying });
+          if (!state.olderReplay) applyOwnerState(event);
           return false;
         default:
           return false; // bubble_delta: nothing to draw
@@ -134,7 +148,13 @@
       return added;
     }
 
-    return { applyAll, sweepTurns };
+    function applyDeliveryState(events) {
+      events.forEach(function (event) {
+        try { applyOwnerState(event); } catch (_) { /* skipped, like applyAll */ }
+      });
+    }
+
+    return { applyAll, sweepTurns, applyDeliveryState };
   }
 
   window.MineruChatEvents = { create };

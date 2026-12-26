@@ -48,7 +48,7 @@
     initialBatch: false, initialBatchLock: null,
     logTarget: null,           // where appendRow writes (#chat-log, or a fragment for older cached rows)
     gate: null,                // 'off' | 'on' once the server said (cached: 'off')
-    cacheEnabled: false, liveSeen: false, replaying: false,
+    cacheEnabled: false, liveSeen: false, replaying: false, olderReplay: false,
     connTimer: null, boot: null, events: null,
     renderGeneration: 0,       // bumped when rendered rows are forgotten: idle chunks of an older render stop
   };
@@ -315,6 +315,7 @@
     state.events = window.MineruChatEvents.create({ state: state, node: $, applyLockEvent: applyLockEvent });
     state.boot = window.MineruChatBoot.create({
       state: state, node: $, applyAll: applyAll, setLocked: setLocked,
+      applyDeliveryState: function (events) { state.events.applyDeliveryState(events); },
       refreshTurnUi: refreshTurnUi, createOwnerRows: createOwnerRows,
     });
     state.outbox = window.MineruChatOutbox.create({

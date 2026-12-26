@@ -441,3 +441,66 @@ def test_no_self_reload_while_recording(app, tmp_path):
         assert page.evaluate("window.MineruChat.isIdleForReload()")
         context.close()
         launched.close()
+
+
+def warm_reopen_and_tick(app, page, marker_text: str):
+    """Reload from the cache, let every idle older chunk land, then force one stream batch (refreshTurnUi)."""
+    page.reload(wait_until="commit")
+    until(page, CACHE_RENDERED)
+    page.wait_for_timeout(2500)   # idle chunks of the older cached part (requestIdleCallback timeout 500 ms each)
+    app.events.append_event(app.chat, "delivery", "daemon", body=marker_text)
+    until(page, "document.querySelector('#chat-log').textContent.includes(%r)" % marker_text)
+    page.wait_for_timeout(300)
+
+
+def test_ended_long_turn_across_the_paint_split_stays_ended(app, browser):
+    # More events than the first paint holds, so turn_start lands in an older idle chunk.
+    app.events.append_event(app.chat, "turn_start", "daemon", turn_id="turnLongX")
+    for index in range(100):
+        app.events.append_event(app.chat, "status", "daemon", turn_id="turnLongX",
+                                meta={"lines": [{"kind": "tool", "label": "Bash", "code": "step %d" % index}]})
+    app.events.append_event(app.chat, "bubble_final", "daemon", body="Done with the long turn", turn_id="turnLongX")
+    app.events.append_event(app.chat, "turn_end", "daemon", turn_id="turnLongX")
+    context = new_context(browser)
+    page = cold_open(context, app)
+    until(page, "document.querySelector('#chat-log').textContent.includes('Done with the long turn')")
+    assert page.evaluate("document.getElementById('chat-header-typing').hidden")
+    page.wait_for_timeout(500)   # let the cache write land
+    warm_reopen_and_tick(app, page, "tick after the long turn")
+    assert page.evaluate("document.querySelector('#chat-log').textContent.includes('step 0')")
+    assert page.evaluate("document.getElementById('chat-header-typing').hidden")
+    assert page.evaluate("!document.getElementById('chat-send').classList.contains('stop')")
+    assert page.evaluate("!document.querySelector('.chat-status-group.live, .chat-status.live')")
+    context.close()
+
+
+def owner_row_js(text: str) -> str:
+    return ("[...document.querySelectorAll('#chat-log .chat-row.owner')]"
+            ".find(r => r.textContent.includes(%r))" % text)
+
+
+def test_older_markers_and_acks_never_override_newer_ones(app, browser):
+    # Both owner messages and their first states sit in the older idle-rendered part; the newer state is
+    # in the first paint. The cache render must end on the newer state, like the server render does.
+    app.events.append_event(app.chat, "user_msg", "webchat", body="Old message later delivered",
+                            meta={"client_msg_id": "olddeliv0001"})
+    app.events.append_event(app.chat, "notice", "daemon", meta={"undelivered": "olddeliv0001"})
+    app.events.append_event(app.chat, "user_msg", "webchat", body="Old message later received",
+                            meta={"client_msg_id": "oldrecvd0001"})
+    app.events.append_event(app.chat, "ack", "daemon", meta={"client_msg_ids": ["oldrecvd0001"], "state": "cleared"})
+    for index in range(100):
+        app.events.append_event(app.chat, "bubble_final", "daemon", body="Filler answer %d" % index)
+    app.events.append_event(app.chat, "notice", "daemon", meta={"delivered": "olddeliv0001"})
+    app.events.append_event(app.chat, "ack", "daemon", meta={"client_msg_ids": ["oldrecvd0001"], "state": "received"})
+    context = new_context(browser)
+    page = cold_open(context, app)
+    until(page, "document.querySelector('#chat-log').textContent.includes('Filler answer 99')")
+    delivered_row = owner_row_js("Old message later delivered")
+    received_row = owner_row_js("Old message later received")
+    assert page.evaluate("!(%s).querySelector('.chat-retry')" % delivered_row)
+    assert page.evaluate("!!(%s).querySelector('.chat-ack-received')" % received_row)
+    page.wait_for_timeout(500)
+    warm_reopen_and_tick(app, page, "tick after the markers")
+    assert page.evaluate("!(%s).querySelector('.chat-retry')" % delivered_row)
+    assert page.evaluate("!!(%s).querySelector('.chat-ack-received')" % received_row)
+    context.close()

@@ -5,6 +5,10 @@
  *   - boot():            ONE shared promise per page. It reads the cache (chat_cache.js started the
  *                        read when it loaded), renders the newest FIRST_PAINT_EVENTS at once and the
  *                        rest in idle chunks, seeds the stream's cursor and the composer's lock state.
+ *                        Older chunks are drawn AFTER newer events, so they must not touch live state:
+ *                        their delivery markers and acks are applied in log order before the first
+ *                        paint (applyDeliveryState), and their turns go to a throwaway table whose
+ *                        step groups are settled (an ended turn never comes back as running).
  *                        Every enter() awaits the same promise before starting the stream, so a quick
  *                        leave / re-enter can never draw the cached rows on top of a live tail.
  *   - logReset():        the server's log is not the cached one: cache, rows and owner state go.
@@ -12,7 +16,8 @@
  *                        and every rendered row go, so nothing cached stays on screen.
  *   - restorePendingRows(): sends a reload left unconfirmed come back as "Not sent · Retry".
  *
- * ctx: {state, node(id), applyAll(events), setLocked(locked, options), refreshTurnUi(), createOwnerRows()}
+ * ctx: {state, node(id), applyAll(events), applyDeliveryState(events), setLocked(locked, options),
+ *       refreshTurnUi(), createOwnerRows()}
  */
 (function () {
   'use strict';
@@ -46,18 +51,32 @@
     }
 
     // Older cached events go into a fragment, then above what is on screen without moving it.
+    // Rows only: markers and acks were applied before the first paint, turns land in a throwaway table.
     function renderOlderChunk(older) {
       const fragment = document.createDocumentFragment();
       const savedLast = state.last;
       const savedAppended = state.lastAppended;
+      const liveTurns = state.turns;
+      const olderTurns = new Map();
       state.logTarget = fragment;
       state.last = emptyLast();
+      state.turns = olderTurns;
       state.replaying = true;
+      state.olderReplay = true;
       state.initialBatch = true;   // lock events in old history never move the mode
-      ctx.applyAll(older);
-      state.initialBatch = false;
-      state.initialBatchLock = null;
-      state.replaying = false;
+      try {
+        ctx.applyAll(older);
+      } finally {
+        state.initialBatch = false;
+        state.initialBatchLock = null;
+        state.olderReplay = false;
+        state.replaying = false;
+        state.turns = liveTurns;
+      }
+      // Whatever older turns are still "running", the newer part (and the live stream) owns the truth.
+      olderTurns.forEach(function (turn) {
+        if (turn.statusEl) window.MineruChatRender.setStatusLive(turn.statusEl, false);
+      });
       const olderDay = state.last.dayKey;
       state.logTarget = null;
       state.last = savedLast;
@@ -87,6 +106,8 @@
       const split = Math.max(0, events.length - FIRST_PAINT_EVENTS);
       state.replaying = true;
       state.initialBatch = true;
+      // The older part's markers and acks first, in log order, so the newer part's always win.
+      ctx.applyDeliveryState(events.slice(0, split));
       ctx.applyAll(events.slice(split));
       state.initialBatch = false;   // history locks are ignored here: the cached `lock` is the state
       state.initialBatchLock = null;
