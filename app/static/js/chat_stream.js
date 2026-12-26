@@ -7,7 +7,7 @@
  * - open:     GET /api/chat/events?tail=300, then SSE /api/chat/stream?after=<lastSeq>.
  *             With the on-device cache seeded (seed()), GET events?after=<cached lastSeq>
  *             instead; a different `log_id` (the log was replaced or rewritten) or a
- *             server cursor behind the cache calls onLogReset() and falls back to the tail.
+ *             server `head_seq` behind the cache calls onLogReset() and falls back to the tail.
  * - hidden:   close SSE (visibilitychange hidden, pagehide).
  * - visible:  wait 750 ms, GET events?after=<lastSeq> (loop while has_more), reopen SSE.
  *             `pageshow` counts only when the page came back from the back/forward cache
@@ -99,7 +99,8 @@
     function cacheIsStale(data) {
       if (seededLogId === null) return false;
       const logChanged = typeof data.log_id === 'string' && data.log_id !== seededLogId;
-      const behind = typeof data.last_seq === 'number' && data.last_seq < seededLastSeq;
+      // head_seq is the log's real highest seq (last_seq only echoes `after` when nothing is newer).
+      const behind = typeof data.head_seq === 'number' && data.head_seq < seededLastSeq;
       return logChanged || behind;
     }
 

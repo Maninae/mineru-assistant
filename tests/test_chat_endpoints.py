@@ -470,3 +470,13 @@ class EventsIdentityTest(ChatHttpTestBase):
         os.chmod(replacement, 0o600)
         os.replace(replacement, log_path)
         self.assertNotEqual(self.events()["log_id"], before)
+
+    def test_head_seq_is_the_real_log_head_even_past_the_cursor(self):
+        # `last_seq` echoes `after` when nothing is newer; `head_seq` lets a client see its cache is ahead.
+        head = self.publish_lock_state("unlocked")
+        status, _, body = self.get("/api/chat/events?after=%d" % (head + 50))
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["last_seq"], head + 50)
+        self.assertEqual(data["head_seq"], head)
+        self.assertEqual(self.events()["head_seq"], head)

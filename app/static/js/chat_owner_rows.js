@@ -112,7 +112,13 @@
     function rowForUserMsg(event, ts) {
       const id = (event.meta || {}).client_msg_id;
       let row = id ? ownerRows.get(id) : null;
-      if (row) {
+      if (row && restored.has(id)) {
+        // A restored row is only a label ("📎 2 attachments"): the echo carries the real body and media.
+        row.remove();
+        row = R().buildOwnerRow(event.body || '', ts, (event.meta || {}).attachments, id);
+        restored.delete(id);
+        if (outbox.has(id)) { ownerRows.set(id, row); echoed.add(id); } else ownerRows.delete(id);
+      } else if (row) {
         echoed.add(id);
         if (!outbox.has(id)) settle(id);
       } else {

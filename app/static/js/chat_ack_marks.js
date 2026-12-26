@@ -10,13 +10,15 @@
  *
  * Keyed by client_msg_id. Acks are ephemeral events that also replay from the
  * on-device cache, so a reloaded page shows the right mark. A state never moves
- * backwards (a late POST 200 after `received` keeps two checks). Stateless DOM
- * helpers; chat_owner_rows.js and chat.js call in.
+ * backwards (a late POST 200 after `received` keeps two checks), with one exception:
+ * `cleared` takes back sent / received (the session dropped the message; the daemon
+ * sends it on a restart-cut turn, a lock, a failure), and a later `received` moves it
+ * on again. Stateless DOM helpers; chat_owner_rows.js and chat.js call in.
  */
 (function () {
   'use strict';
 
-  // cleared sits below received: a message the session bailed on can be picked up again after an unlock.
+  // cleared sits below received, so a message the session bailed on can be picked up again after an unlock.
   const ORDER = { failed: 0, sending: 1, sent: 2, cleared: 2.5, received: 3, done: 4 };
   const LABELS = { sending: 'Sending', sent: 'Sent', received: 'Received by Mineru' };
   const FADE_MS = 700;
@@ -95,7 +97,10 @@
     const state = meta.state;
     if (state !== 'received' && state !== 'done' && state !== 'cleared') return;
     meta.client_msg_ids.forEach(function (id) {
-      if (typeof id === 'string') advance(id, state, options);
+      if (typeof id !== 'string') return;
+      // cleared overrides any earlier mark except done (a finished turn already used the message).
+      const takesBack = state === 'cleared' && states.get(id) !== 'done';
+      advance(id, state, takesBack ? Object.assign({}, options, { force: true }) : options);
     });
   }
 

@@ -302,7 +302,7 @@ def parse_bounded_int(query: Dict, name: str, default: Optional[int], low: int, 
 
 
 def handle_chat_events(_match, query: Dict, headers=None, **_kwargs) -> Response:
-    """GET /api/chat/events?after=N&limit=M | ?tail=N -> {events, last_seq, has_more, lock, gate, log_id}."""
+    """GET /api/chat/events?after=N&limit=M | ?tail=N -> {events, last_seq, has_more, lock, gate, log_id, head_seq}."""
     if not unlock_gate.chat_allowed():
         return unknown_route()
     if is_cross_site_fetch(headers):
@@ -327,10 +327,12 @@ def handle_chat_events(_match, query: Dict, headers=None, **_kwargs) -> Response
         return chat_error(500, "chat unavailable")
     # The cursor only ever advances to an event the client actually received (13B).
     last_seq = max((event["seq"] for event in events), default=after_seq)
-    # `gate` and `log_id` tell the client whether, and against which log, it may keep chat on the device (#22).
+    # `gate`, `log_id` and `head_seq` (the log's real highest seq) tell the client whether, and against which
+    # log, it may keep chat on the device (#22); a cache whose lastSeq is past head_seq is stale.
     return chat_json_response({
         "events": events, "last_seq": last_seq, "has_more": has_more, "lock": head["lock"],
         "gate": "on" if unlock_gate.is_gate_enabled() else "off", "log_id": head["log_id"],
+        "head_seq": head["last_seq"],
     })
 
 

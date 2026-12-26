@@ -4,10 +4,13 @@
  * The service worker serves the shell from its cache, so a launch after a deploy
  * still shows the OLD build while the new worker installs. When it activates it
  * posts `mineru-sw-updated`; this module then:
- *   - reloads at once if nothing would be lost (empty composer, nothing sending,
- *     no attachment chips: MineruChat.isIdleForReload),
- *   - otherwise shows a quiet "Update ready · Reload" row and reloads by itself
- *     as soon as the page goes idle.
+ *   - reloads at once if nothing would be lost or yanked (MineruChat.isIdleForReload:
+ *     no draft, nothing sending, no attachment chip, no voice note recording, no
+ *     keyboard up in the composer, the reader at the newest message),
+ *   - otherwise shows a quiet "Update ready · Reload" row and never reloads by
+ *     itself: the button does it, or the next launch opens on the new build
+ *     (the new worker is already active). A page busy now is never reloaded
+ *     later out from under a reply Owen is waiting for.
  * Backstop: every chat API response carries `X-App-Build`. A build different
  * from the page's on two launches in a row asks the worker to update and takes
  * the same path, so a worker that missed an update cannot pin an old shell.
@@ -18,13 +21,11 @@
   'use strict';
 
   const MISMATCH_KEY = 'mineru-build-mismatch-launches';
-  const IDLE_RECHECK_MS = 4000;
   const BUILD_RE = /^[0-9a-f]{16}$/;
 
   let pageBuild = null;
   let updateReady = false;
   let row = null;
-  let recheckTimer = null;
   let serverBuildNoted = false;
 
   function askControllerBuild() {
@@ -61,17 +62,16 @@
     composer.insertBefore(row, composer.firstChild);
   }
 
-  function reloadWhenIdle() {
-    window.clearTimeout(recheckTimer);
+  // Reload now if the page is idle; otherwise offer the row and leave it to Owen (or the next launch).
+  function reloadIfIdleElseOffer() {
     if (idle()) { window.location.reload(); return; }
     showRow();
-    recheckTimer = window.setTimeout(reloadWhenIdle, IDLE_RECHECK_MS);
   }
 
   function onUpdated(buildId) {
     if (!BUILD_RE.test(String(buildId)) || !pageBuild || buildId === pageBuild || updateReady) return;
     updateReady = true;
-    reloadWhenIdle();
+    reloadIfIdleElseOffer();
   }
 
   function readMismatchCount() {
@@ -97,7 +97,7 @@
     if (launches >= 2 && !updateReady) {
       updateReady = true;
       writeMismatchCount(0);
-      reloadWhenIdle();
+      reloadIfIdleElseOffer();
     }
   }
 

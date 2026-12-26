@@ -6,7 +6,9 @@
   no hash means option A (briefs open on the tailnet, chat 404s), so an install
   that never configured anything never serves an open AI session.
 - `off`: the operator chose no passphrase. No Keychain read, no lock screen, and
-  web chat is ON: the tailnet (`tailscale serve`, never Funnel) is the boundary.
+  web chat is ON: the tailnet (`tailscale serve`, never Funnel) is the boundary,
+  enforced per request by `request_admitted_without_gate` (Funnel traffic carries
+  no identity header, so a `tailscale funnel` on the port publishes nothing).
 - `on`: the hash is required; a missing hash fails closed (gate on, every unlock fails).
 - Anything else: a warning, then `auto`.
 
@@ -31,6 +33,11 @@ TAILNET_NAME_SUFFIX = ".ts.net"
 # `tailscale serve` sets this for requests from user-owned devices and replaces any copy the client sent.
 TAILSCALE_USER_LOGIN_HEADER = "Tailscale-User-Login"
 LOOPBACK_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "[::1]"})
+# Serve always sets this; a request without it reached the loopback port directly (a process on this Mac).
+FORWARDED_FOR_HEADER = "X-Forwarded-For"
+# The one-time /secret flow keeps its own token and blocks (secret_store_endpoint.py), gate or not.
+SECRET_EXACT_PATHS = frozenset({"/secret", "/secret/"})
+SECRET_PATH_PREFIXES = ("/api/secret/", "/static/secret/")
 
 CONFIGURED_MODE: Optional[str] = None
 
@@ -90,7 +97,35 @@ def request_is_owner_without_gate(headers, host: Optional[str]) -> bool:
     Connection hygiene only (#10a: owner connections are never evicted); never
     authentication. The login value is never logged or returned.
     """
-    login = headers.get(TAILSCALE_USER_LOGIN_HEADER) if headers is not None else None
-    if isinstance(login, str) and login.strip():
+    if has_tailnet_login(headers):
         return True
     return hostname_without_port((host or "").strip().lower()) in LOOPBACK_HOSTNAMES
+
+
+def has_tailnet_login(headers) -> bool:
+    """True when `tailscale serve` vouched for a user-owned device (Funnel and tagged nodes never get one)."""
+    login = headers.get(TAILSCALE_USER_LOGIN_HEADER) if headers is not None else None
+    return isinstance(login, str) and bool(login.strip())
+
+
+def is_direct_loopback(headers, host: Optional[str]) -> bool:
+    """A loopback Host with no forwarding header: a local process, not anything that came through serve."""
+    if headers is not None and headers.get(FORWARDED_FOR_HEADER) is not None:
+        return False
+    return hostname_without_port((host or "").strip().lower()) in LOOPBACK_HOSTNAMES
+
+
+def is_secret_path(path: str) -> bool:
+    """The /secret store routes and their own static files."""
+    return path in SECRET_EXACT_PATHS or path.startswith(SECRET_PATH_PREFIXES)
+
+
+def request_admitted_without_gate(headers, host: Optional[str], path: str) -> bool:
+    """Gate off by config: may this request reach any route? (The per-request Funnel guard.)
+
+    - a tailnet user device: serve sets `Tailscale-User-Login` and strips client copies;
+    - a direct loopback connection (no `X-Forwarded-For`; a Funnel client can forge Host, not that);
+    - the /secret routes, which keep their own one-time token and blocks.
+    Everything else (Funnel, tagged devices) is refused. The login value is never logged.
+    """
+    return has_tailnet_login(headers) or is_direct_loopback(headers, host) or is_secret_path(path)

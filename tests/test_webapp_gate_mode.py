@@ -220,6 +220,80 @@ class OwnerConnectionTest(ChatHttpTestBase):
         self.assertEqual(seen, [True])
 
 
+class GateOffFunnelGuardTest(ChatHttpTestBase):
+    """Gate off: only a tailnet user device (`Tailscale-User-Login`) or a direct loopback connection gets in.
+
+    Funnel (public) traffic carries no identity header, so it is refused even on a `.ts.net` Host.
+    """
+
+    TAILNET_HOST = "audit-box.tailabc.ts.net"
+
+    def setUp(self):
+        super().setUp()
+        webapp_gate_mode.set_mode("off")
+        unlock_gate.GATE_ENABLED_CACHE = None
+        patcher = mock.patch.object(unlock_gate, "read_passphrase_hash_from_keychain", raise_if_called)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        hosts = set(server.MineruRequestHandler.allowed_hosts)
+        server.MineruRequestHandler.allowed_hosts = hosts | {self.TAILNET_HOST}
+        self.addCleanup(setattr, server.MineruRequestHandler, "allowed_hosts", hosts)
+        self.publish_lock_state("unlocked")
+
+    def tearDown(self):
+        webapp_gate_mode.set_mode(None)
+        super().tearDown()
+
+    def tailnet_request(self, method, path, headers=None, body=None):
+        merged = {"X-Forwarded-For": "100.64.0.9"}
+        merged.update(headers or {})
+        return self.fx.request(method, path, host=self.TAILNET_HOST, body=body, extra_headers=merged)
+
+    def test_tailnet_host_without_login_is_refused(self):
+        unknown_status, _, unknown_body = self.fx.request("GET", "/api/does-not-exist")
+        for path in ("/", "/api/chat/events?tail=1", "/api/feeds", "/static/js/chat.js", "/sw.js"):
+            status, _, body = self.tailnet_request("GET", path, headers={"Accept": "text/html"})
+            self.assertEqual((status, body), (unknown_status, unknown_body), path)
+        status, _, _ = self.tailnet_request("POST", "/api/chat/send",
+                                            headers={"Content-Type": "application/json",
+                                                     "Origin": "https://" + self.TAILNET_HOST},
+                                            body=json.dumps({"client_msg_id": "funnel001", "text": "hi"}).encode())
+        self.assertEqual(status, 404)
+        self.assertEqual(self.user_msg_events(), [])
+        self.assertTrue(any("no tailnet login" in line for line in self.log_lines))
+
+    def test_tailnet_host_with_login_is_admitted(self):
+        status, _, body = self.tailnet_request("GET", "/api/chat/events?tail=1",
+                                               headers={"Tailscale-User-Login": LOGIN_VALUE})
+        self.assertEqual(status, 200, body)
+        self.assertFalse(any(LOGIN_VALUE in line for line in self.log_lines))
+
+    def test_loopback_host_through_a_proxy_is_refused(self):
+        # A Funnel client can put any Host it likes; serve still sets X-Forwarded-For.
+        status, _, _ = self.fx.request("GET", "/api/chat/events?tail=1",
+                                       extra_headers={"X-Forwarded-For": "203.0.113.7"})
+        self.assertEqual(status, 404)
+
+    def test_direct_loopback_is_admitted(self):
+        status, _, _ = self.get("/api/chat/events?tail=1", cookie=False)
+        self.assertEqual(status, 200)
+
+    def test_secret_routes_keep_their_own_guard(self):
+        status, _, _ = self.tailnet_request("GET", "/secret", headers={"Accept": "text/html"})
+        self.assertNotEqual(status, 404)
+
+    def test_guard_rules(self):
+        admitted = webapp_gate_mode.request_admitted_without_gate
+        self.assertTrue(admitted({"Tailscale-User-Login": LOGIN_VALUE}, "box.tail1.ts.net", "/"))
+        self.assertFalse(admitted({}, "box.tail1.ts.net", "/"))
+        self.assertFalse(admitted({"Tailscale-User-Login": " "}, "box.tail1.ts.net", "/api/chat/send"))
+        self.assertTrue(admitted({}, "127.0.0.1:5195", "/"))
+        self.assertFalse(admitted({"X-Forwarded-For": "1.2.3.4"}, "127.0.0.1:5195", "/"))
+        for path in ("/secret", "/secret/", "/api/secret/check", "/api/secret/store", "/static/secret/secret.js"):
+            self.assertTrue(admitted({}, "box.tail1.ts.net", path), path)
+        self.assertFalse(admitted({}, "box.tail1.ts.net", "/secretx"))
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     import unittest

@@ -416,6 +416,12 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
                                      and webapp_gate_mode.request_is_owner_without_gate(self.headers, host_header))
         if self.request_is_owner and tracker is not None:
             tracker.mark_owner(connection_record)
+        # Gate off by config: the tailnet is the boundary, checked on every request (Funnel never gets in).
+        if (webapp_gate_mode.is_gate_off_by_config()
+                and not webapp_gate_mode.request_admitted_without_gate(self.headers, host_header, split.path)):
+            log_for_request(logger, False, logging.INFO, "gate off: refused a request with no tailnet login (Funnel or tagged device?)")
+            self.write_response(*error_response(404, "not found"))
+            return
         if unlock_gate.is_gate_enabled():
             if not is_request_exempt_when_locked(method, split.path):
                 if not self.request_is_owner:

@@ -142,10 +142,9 @@ html.chat-open body {
   flex: none;
 }
 
-/* ---- one-line rows above the composer: update ready, session expired ---- */
+/* ---- one-line row above the composer: update ready ---- */
 
-.chat-update-ready,
-.chat-expired {
+.chat-update-ready {
   max-width: 820px;
   margin: 0 auto 6px;
   padding: 0 4px;
@@ -155,8 +154,7 @@ html.chat-open body {
   font-size: 13px;
   color: var(--text-secondary);
 }
-.chat-update-ready button,
-.chat-expired button {
+.chat-update-ready button {
   font: inherit;
   font-weight: 600;
   color: var(--accent);

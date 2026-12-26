@@ -6,11 +6,14 @@ loopback port with MINERU_WEBAPP_PASSPHRASE_GATE=off and a temp chat dir; the te
 itself plays the daemon by appending acks to that log. Nothing touches a real
 workspace or a live service. Skipped when Playwright is not installed.
 
-1. cold load installs the full shell cache    5. a replaced log wipes the cache
-2. offline warm open: cached history, typing  6. one changed JS byte: new build, old cache gone
-3. spinner -> one check -> two checks -> gone 7. /secret never gets the shell or a cache entry
-4. offline send: Not sent/Retry after reload, 8. one SSE stream per open
-   never auto-resent; a tap sends it once with its original id
+1. cold load installs the full shell cache    5. a replaced log wipes the cache, and the next open
+2. offline warm open: cached history, typing     still paints from the new cache
+3. spinner -> one check -> two checks -> gone; 6. one changed JS byte: new build, old cache gone
+   received -> cleared drops the mark          7. /secret never gets the shell or a cache entry
+4. offline send: Not sent/Retry after reload,  8. one SSE stream per open
+   never auto-resent; a tap sends it once      9. chat turned off / gate switched on: cached rows go
+   with its original id; its echo replaces    10. no self-reload while recording, typing or scrolled up
+   the placeholder row
 
 Run: /usr/bin/python3 -m pytest tests/frontend/test_fast_start_smoke.py -q
 """
@@ -55,6 +58,7 @@ class ScratchApp:
         self.port = free_port()
         self.log_path = root / "server.log"
         self.process = None
+        self.gate_mode = "off"
         sys.path.insert(0, str(self.engine))
         from lib import chat_event_log   # the copy's own log helper
         self.events = chat_event_log
@@ -72,7 +76,7 @@ class ScratchApp:
     def start(self) -> None:
         env = dict(os.environ, MINERU_HOME=str(self.home), MINERU_APP_STATE_DIR=str(self.state),
                    MINERU_CHAT_DIR=str(self.chat), MINERU_WEBAPP_PORT=str(self.port), MINERU_TAILNET_HOSTNAME="",
-                   MINERU_SERVE_HOSTNAMES="", MINERU_WEBAPP_PASSPHRASE_GATE="off",
+                   MINERU_SERVE_HOSTNAMES="", MINERU_WEBAPP_PASSPHRASE_GATE=self.gate_mode,
                    PASSPHRASE_KEYCHAIN_SERVICE="scratch-nonexistent", MINERU_KEYCHAIN_ACCOUNT="scratch-nonexistent")
         log = open(self.log_path, "ab")
         # The push notifier would spawn push_send.py: stub it before main() runs.
@@ -135,6 +139,15 @@ def browser():
         launched = playwright.chromium.launch()
         yield launched
         launched.close()
+
+
+def cached_event_count(page) -> int:
+    return page.evaluate("""() => new Promise(resolve => {
+      const req = indexedDB.open('mineru-chat');
+      req.onsuccess = () => { const c = req.result.transaction('events').objectStore('events').count();
+        c.onsuccess = () => resolve(c.result); };
+      req.onerror = () => resolve(-1);
+    })""")
 
 
 def new_context(browser):
@@ -286,3 +299,145 @@ def test_one_stream_per_open(app, browser):
     page.wait_for_timeout(2500)   # past the old 750 ms pageshow resync
     assert app.log_count("GET /api/chat/stream") - before == 1
     context.close()
+
+
+def test_ack_cleared_takes_back_received(app, browser):
+    context = new_context(browser)
+    page = cold_open(context, app)
+    page.fill("#chat-input", "smoke cleared mark")
+    page.click("#chat-send")
+    until(page, "document.querySelector('.chat-ack-sent')")
+    events = list(app.events.iter_log_events(app.chat / app.events.LOG_FILENAME))
+    client_msg_id = [e for e in events if e["type"] == "user_msg"][-1]["meta"]["client_msg_id"]
+    app.events.append_event(app.chat, "ack", "daemon", meta={"client_msg_ids": [client_msg_id], "state": "received"})
+    until(page, "document.querySelector('.chat-ack-received')")
+    app.events.append_event(app.chat, "ack", "daemon", meta={"client_msg_ids": [client_msg_id], "state": "cleared"})
+    until(page, "!document.querySelector('.chat-ack')")
+    page.wait_for_timeout(500)
+    context.set_offline(True)
+    page.reload(wait_until="commit")
+    until(page, CACHE_RENDERED)
+    page.wait_for_timeout(300)
+    assert page.evaluate("!document.querySelector('.chat-ack-received')")
+    context.set_offline(False)
+    app.events.append_event(app.chat, "ack", "daemon", meta={"client_msg_ids": [client_msg_id], "state": "received"})
+    until(page, "document.querySelector('.chat-ack-received')")   # picked up again after an unlock
+    context.close()
+
+
+def test_next_open_after_a_log_reset_still_uses_the_cache(app, browser):
+    context = new_context(browser)
+    page = cold_open(context, app)
+    page.wait_for_timeout(500)
+    page.close()
+    log_path = app.chat / app.events.LOG_FILENAME
+    replacement = app.chat / "replacement.jsonl"
+    replacement.write_text(json.dumps({"v": 1, "seq": 900, "ts": time.time(), "type": "bubble_final",
+                                       "origin": "daemon", "body": "Fresh log after compaction"}) + "\n")
+    os.chmod(replacement, 0o600)
+    os.replace(replacement, log_path)
+    page = context.new_page()
+    page.goto(app.url + "/#chat")
+    until(page, "document.querySelector('#chat-log').textContent.includes('Fresh log after compaction')")
+    page.wait_for_timeout(800)
+    context.set_offline(True)
+    page.reload(wait_until="commit")
+    until(page, CACHE_RENDERED)   # the reset's wipe did not leave the cache unusable
+    assert page.evaluate("document.querySelector('#chat-log').textContent.includes('Fresh log after compaction')")
+    context.close()
+
+
+def test_echo_replaces_a_restored_placeholder_row(app, browser):
+    context = new_context(browser)
+    page = cold_open(context, app)
+    page.wait_for_timeout(500)
+    context.set_offline(True)
+    page.fill("#chat-input", "smoke restored row")
+    page.click("#chat-send")
+    page.wait_for_timeout(800)
+    page.reload(wait_until="commit")
+    until(page, CACHE_RENDERED)
+    until(page, "document.querySelector('#chat-pending .chat-retry')")
+    original_id = page.evaluate("""() => new Promise(resolve => {
+      const req = indexedDB.open('mineru-chat');
+      req.onsuccess = () => { const all = req.result.transaction('pending').objectStore('pending').getAll();
+        all.onsuccess = () => resolve(all.result[0].client_msg_id); };
+    })""")
+    # The POST did land before the reload: its echo arrives with the server's body.
+    app.events.append_event(app.chat, "user_msg", "webchat", body="smoke restored row (as logged)",
+                            meta={"client_msg_id": original_id})
+    context.set_offline(False)
+    until(page, "document.querySelector('#chat-log').textContent.includes('smoke restored row (as logged)')")
+    until(page, "!document.querySelector('#chat-pending .chat-row')")
+    assert page.evaluate("document.querySelectorAll('[data-client-msg-id=%s]').length" % json.dumps(original_id)) <= 1
+    context.close()
+
+
+def test_chat_turned_off_clears_cached_rows(app, browser):
+    context = new_context(browser)
+    page = cold_open(context, app)
+    page.wait_for_timeout(500)
+    page.close()
+    app.stop()
+    app.gate_mode = "auto"   # no Keychain hash: chat routes are the unknown-route 404
+    app.start()
+    page = context.new_page()
+    page.goto(app.url + "/#chat")
+    until(page, "!document.getElementById('chat-unavailable').hidden")
+    until(page, "document.querySelectorAll('#chat-log .chat-row').length === 0")
+    page.wait_for_timeout(300)
+    assert cached_event_count(page) == 0
+    context.close()
+
+
+def test_gate_switched_on_clears_rows_and_goes_to_lock(app, browser):
+    context = new_context(browser)
+    page = cold_open(context, app)
+    page.wait_for_timeout(500)
+    page.close()
+    app.stop()
+    app.gate_mode = "on"   # no hash: fails closed, every chat request 401
+    app.start()
+    page = context.new_page()
+    page.goto(app.url + "/#chat")
+    until(page, "location.pathname === '/lock'")
+    page.wait_for_timeout(300)
+    assert cached_event_count(page) == 0
+    context.close()
+
+
+def test_no_self_reload_while_busy(app, browser):
+    context = new_context(browser)
+    page = cold_open(context, app)
+    page.wait_for_timeout(300)
+    assert page.evaluate("window.MineruChat.isIdleForReload()")
+    page.focus("#chat-input")
+    assert not page.evaluate("window.MineruChat.isIdleForReload()")   # keyboard up
+    page.evaluate("document.activeElement.blur()")
+    page.evaluate("document.getElementById('chat-scroll').scrollTop = 0")
+    page.wait_for_timeout(200)
+    assert not page.evaluate("window.MineruChat.isIdleForReload()")   # reading older messages
+    page.evaluate("const s = document.getElementById('chat-scroll'); s.scrollTop = s.scrollHeight")
+    page.wait_for_timeout(200)
+    assert page.evaluate("window.MineruChat.isIdleForReload()")
+    context.close()
+
+
+def test_no_self_reload_while_recording(app, tmp_path):
+    with playwright_sync.sync_playwright() as playwright:
+        launched = playwright.chromium.launch(args=["--use-fake-ui-for-media-stream",
+                                                    "--use-fake-device-for-media-stream"])
+        context = launched.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True,
+                                       permissions=["microphone"])
+        page = cold_open(context, app)
+        page.wait_for_timeout(300)
+        if page.evaluate("document.getElementById('chat-mic').hidden"):
+            pytest.skip("voice notes not offered in this Chromium")
+        page.click("#chat-mic")
+        until(page, "!document.getElementById('chat-voice-bar').hidden")
+        assert not page.evaluate("window.MineruChat.isIdleForReload()")
+        page.click("#chat-voice-cancel")
+        until(page, "document.getElementById('chat-voice-bar').hidden")
+        assert page.evaluate("window.MineruChat.isIdleForReload()")
+        context.close()
+        launched.close()
