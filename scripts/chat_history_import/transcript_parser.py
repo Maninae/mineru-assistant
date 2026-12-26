@@ -12,6 +12,15 @@ preamble. Rules:
   - `ts` = the local date + HH:MM in the given zone, plus 0.001 x the entry's index among all
     headers of that minute in file order. `hid` from `lib.chat_history_store.make_hid`.
   - Bodies over the store's 64 KiB limit are skipped (counted), never cut.
+  - CRLF line ends parse like LF (one trailing `\r` per line dropped); a leading UTF-8 BOM is ignored.
+  - DST: the minute is resolved in the zone deterministically. A minute that does not exist (the
+    spring-forward gap) is read with the offset in force before the jump (`fold=0`), so 02:30 in
+    a gap that skips to 03:00 lands one hour later in real time. A minute that happens twice (the
+    fall-back hour) is the first occurrence until the file's times go backwards inside that hour;
+    from then on repeated minutes are the second occurrence, so file order is kept.
+  - Format limit: a body line that itself looks like `**Name** (HH:MM): ` starts a new entry (the
+    daemon's format has no escaping). With an unknown name the rest of the real entry is then
+    counted as `skipped_unknown_name`.
 
 Python 3.9, stdlib only.
 """
@@ -73,7 +82,8 @@ def read_transcript_text(path: Path) -> str:
         raise TranscriptRefused("unreadable")
     if len(raw) > MAX_TRANSCRIPT_BYTES:
         raise TranscriptRefused("too_large")
-    return raw.decode("utf-8", "replace")
+    # utf-8-sig: a leading BOM must not hide the first header.
+    return raw.decode("utf-8-sig", "replace")
 
 
 def split_media_prefix(body: str):
@@ -91,15 +101,48 @@ def strip_trailing_blank_lines(lines: List[str]) -> List[str]:
     return lines[:end]
 
 
-def local_timestamp(source_date: str, hour: int, minute: int, zone: datetime.tzinfo) -> float:
+def local_datetime(source_date: str, hour: int, minute: int, zone: datetime.tzinfo, fold: int = 0) -> datetime.datetime:
     day = datetime.date.fromisoformat(source_date)
-    return datetime.datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone).timestamp()
+    return datetime.datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone, fold=fold)
+
+
+def local_timestamp(source_date: str, hour: int, minute: int, zone: datetime.tzinfo, fold: int = 0) -> float:
+    return local_datetime(source_date, hour, minute, zone, fold).timestamp()
+
+
+def is_repeated_minute(source_date: str, hour: int, minute: int, zone: datetime.tzinfo) -> bool:
+    """True inside a fall-back hour (the wall minute happens twice: the first occurrence has the larger offset)."""
+    first = local_datetime(source_date, hour, minute, zone, 0).utcoffset()
+    second = local_datetime(source_date, hour, minute, zone, 1).utcoffset()
+    return first is not None and second is not None and first > second
+
+
+class WallClockResolver:
+    """Local HH:MM -> timestamp for one file, deterministic in file order (DST rule in the module docstring)."""
+
+    def __init__(self, source_date: str, zone: datetime.tzinfo) -> None:
+        self.source_date = source_date
+        self.zone = zone
+        self.latest_repeated_minute = -1
+        self.past_fall_back = False
+
+    def timestamp(self, hour: int, minute: int) -> float:
+        wall_minute = hour * 60 + minute
+        fold = 0
+        if is_repeated_minute(self.source_date, hour, minute, self.zone):
+            if wall_minute < self.latest_repeated_minute:
+                self.past_fall_back = True   # the clock went back: this and later repeats are the 2nd pass
+            self.latest_repeated_minute = max(self.latest_repeated_minute, wall_minute)
+            fold = 1 if self.past_fall_back else 0
+        return local_timestamp(self.source_date, hour, minute, self.zone, fold)
 
 
 def raw_entries(text: str):
     """(name, HH, MM, body) per header, in file order."""
     current = None
     for line in text.split("\n"):
+        if line.endswith("\r"):
+            line = line[:-1]   # CRLF files parse like LF
         header = ENTRY_HEADER.match(line)
         if header is not None and int(header.group(2)) < 24 and int(header.group(3)) < 60:
             if current is not None:
@@ -116,6 +159,7 @@ def parse_transcript(path: Path, owner_name: str, agent_name: str, zone: datetim
     """Entries of one transcript (rules in the module docstring); raises TranscriptRefused."""
     parsed = ParsedTranscript(transcript_date(path))
     per_minute = collections.Counter()
+    clock = WallClockResolver(parsed.source_date, zone)
     for name, hh, mm, body in raw_entries(read_transcript_text(path)):
         parsed.header_count += 1
         hhmm = "%s:%s" % (hh, mm)
@@ -132,7 +176,7 @@ def parse_transcript(path: Path, owner_name: str, agent_name: str, zone: datetim
         if not chat_history_store.body_fits(body):
             parsed.counts["skipped_too_long"] += 1
             continue
-        ts = round(local_timestamp(parsed.source_date, int(hh), int(mm), zone) + INDEX_TS_STEP * index_in_minute, 3)
+        ts = round(clock.timestamp(int(hh), int(mm)) + INDEX_TS_STEP * index_in_minute, 3)
         if before_ts is not None and ts >= before_ts:
             parsed.counts["skipped_after_cutoff"] += 1
             continue

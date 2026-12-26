@@ -12,10 +12,13 @@ Rules (`M` = the start of the entry's minute):
     a photo entry holding the daemon's default caption with an empty web caption, or any
     voice / document / video entry.
   - assistant: the bubble_final bodies of one turn (`turn_id`; a bubble without one stands
-    alone), joined in seq order, start with the entry's body minus a trailing `...`, both
-    with whitespace runs collapsed to one space and trimmed; some bubble of that turn has ts in
+    alone), joined in seq order, EQUAL the entry's body, or (excerpt: the body ends `...`)
+    START WITH it minus the `...`; both sides with whitespace runs collapsed to one space and
+    trimmed (a short full reply like "Done." never matches a longer turn); some bubble of that turn has ts in
     [M - ASSISTANT_LOOKBACK, M + 60 + OWNER_WINDOW] (the daemon logs the excerpt as the turn
     ends, after its bubbles).
+  - One to one: each web message or turn absorbs at most one entry. All candidate pairs are
+    ranked by distance in time and assigned nearest first (`find_duplicates`).
 
 Python 3.9, stdlib only.
 """
@@ -35,6 +38,7 @@ ASSISTANT_LOOKBACK = 1800.0
 MINUTE = 60.0
 # No turn runs longer than this, so older turns are never scanned.
 MAX_TURN_SECONDS = 6 * 3600.0
+EXCERPT_SUFFIX = "..."
 WHITESPACE_RUN = re.compile(r"\s+")
 DEFAULT_PHOTO_CAPTION = re.compile(r".{1,200} sent (?:this image|[0-9]{1,3} images):")
 METADATA_ONLY_KINDS = frozenset({"voice", "document", "video"})
@@ -120,26 +124,54 @@ class WebChatIndex:
         high = bisect.bisect_right(self.owner_ts, minute_start + MINUTE + OWNER_WINDOW)
         return self.owner_messages[low:high]
 
-    def duplicate_reason(self, entry: Dict) -> Optional[str]:
-        """"duplicate_owner" / "duplicate_assistant" when the web chat already shows this entry, else None."""
+    def owner_matches_for(self, entry: Dict) -> List[Tuple[float, Tuple[str, int]]]:
+        """(distance in s, web event key) for every web message this owner entry could be."""
         minute_start = entry["ts"] - (entry["ts"] % MINUTE)
-        if entry["role"] == "owner":
-            for _, body, kinds in self.owner_candidates(minute_start):
-                if owner_matches(entry, body, kinds):
-                    return "duplicate_owner"
-            return None
-        needle = collapse(entry["body"][:-3] if entry["body"].endswith("...") else entry["body"])
+        low = bisect.bisect_left(self.owner_ts, minute_start - OWNER_WINDOW)
+        high = bisect.bisect_right(self.owner_ts, minute_start + MINUTE + OWNER_WINDOW)
+        return [(abs(ts - entry["ts"]), ("owner", position))
+                for position, (ts, body, kinds) in enumerate(self.owner_messages[low:high], start=low)
+                if owner_matches(entry, body, kinds)]
+
+    def assistant_matches_for(self, entry: Dict) -> List[Tuple[float, Tuple[str, int]]]:
+        """(distance in s, web turn key) for every web turn this assistant entry could be."""
+        minute_start = entry["ts"] - (entry["ts"] % MINUTE)
+        is_excerpt = entry["body"].endswith(EXCERPT_SUFFIX)
+        needle = collapse(entry["body"][:-len(EXCERPT_SUFFIX)] if is_excerpt else entry["body"])
         if not needle:
-            return None
+            return []
         # Turns starting before the window's end; one of their bubbles must land in the window.
         low = bisect.bisect_left(self.turn_first_ts, minute_start - ASSISTANT_LOOKBACK - MAX_TURN_SECONDS)
         high = bisect.bisect_right(self.turn_first_ts, minute_start + MINUTE + OWNER_WINDOW)
-        for first_ts, last_ts, text in self.turns[low:high]:
+        found = []
+        for position, (first_ts, last_ts, text) in enumerate(self.turns[low:high], start=low):
             if last_ts < minute_start - ASSISTANT_LOOKBACK:
                 continue
-            if text.startswith(needle):
-                return "duplicate_assistant"
-        return None
+            if (text.startswith(needle) if is_excerpt else text == needle):
+                found.append((abs(last_ts - entry["ts"]), ("turn", position)))
+        return found
+
+    def find_duplicates(self, entries: List[Dict]) -> Dict[int, str]:
+        """{entry index: "duplicate_owner" | "duplicate_assistant"}, one entry per web event at most.
+
+        Every possible (entry, web event) pair is ranked by distance in time and assigned
+        greedily, nearest first, so a web message or turn absorbs only the transcript entry
+        closest to it and the others stay importable.
+        """
+        pairs = []
+        for entry_index, entry in enumerate(entries):
+            matches = self.owner_matches_for(entry) if entry["role"] == "owner" else self.assistant_matches_for(entry)
+            for distance, web_key in matches:
+                pairs.append((distance, entry["ts"], entry["hid"], entry_index, web_key))
+        pairs.sort(key=lambda pair: pair[:3])
+        used_entries, used_web, reasons = set(), set(), {}
+        for _, _, _, entry_index, web_key in pairs:
+            if entry_index in used_entries or web_key in used_web:
+                continue
+            used_entries.add(entry_index)
+            used_web.add(web_key)
+            reasons[entry_index] = "duplicate_owner" if web_key[0] == "owner" else "duplicate_assistant"
+        return reasons
 
 
 def owner_matches(entry: Dict, web_body: str, web_kinds: frozenset) -> bool:

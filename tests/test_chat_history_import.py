@@ -275,3 +275,92 @@ def test_documented_command_runs_on_system_python(chat_dir, tmp_path):
     assert completed.returncode == 0, completed.stderr
     assert "imported: 1" in completed.stdout
     assert len(store.read_imported(chat_dir)) == 1
+
+
+# --- review round 1: one-to-one dedupe, exact assistant match, CRLF / BOM / DST, --remove -------
+
+def test_one_web_message_hides_at_most_one_entry(chat_dir, tmp_path, capsys):
+    minute = utc_ts("2026-03-04", 10, 0)
+    put_event(chat_dir, "user_msg", "webchat", minute + 90, body="ok", meta={"client_msg_id": "web_00000003"})
+    transcript(tmp_path / "t", "2026-03-04", [("Pat", "10:00", "ok"), ("Pat", "10:01", "ok")])
+    assert run(chat_dir, "--transcripts", str(tmp_path / "t")) == 0
+    assert "skipped_duplicate_owner: 1" in capsys.readouterr().out
+    kept = store.read_imported(chat_dir)
+    # The nearer entry (10:01, the web message's own minute) is the one absorbed.
+    assert [(entry["body"], entry["ts"]) for entry in kept] == [("ok", minute)]
+
+
+def test_one_web_voice_note_hides_at_most_one_entry(chat_dir, tmp_path):
+    minute = utc_ts("2026-03-04", 10, 0)
+    put_event(chat_dir, "user_msg", "webchat", minute + 5, body="",
+              meta={"client_msg_id": "web_00000004", "attachments": [{"kind": "voice"}]})
+    transcript(tmp_path / "t", "2026-03-04", [("Pat", "10:00", "[voice] (3s, 10 chars)"),
+                                              ("Pat", "10:01", "[voice] (4s, 12 chars)")])
+    assert run(chat_dir, "--transcripts", str(tmp_path / "t")) == 0
+    assert [entry["body"] for entry in store.read_imported(chat_dir)] == ["(4s, 12 chars)"]
+
+
+def test_one_web_turn_hides_at_most_one_assistant_entry(chat_dir, tmp_path):
+    minute = utc_ts("2026-03-04", 10, 0)
+    put_event(chat_dir, "bubble_final", "webchat", minute + 10, body="Same words here and more", turn_id="t9")
+    transcript(tmp_path / "t", "2026-03-04", [("Helper", "10:00", "Same words here..."),
+                                              ("Helper", "10:01", "Same words here...")])
+    assert run(chat_dir, "--transcripts", str(tmp_path / "t")) == 0
+    assert len(store.read_imported(chat_dir)) == 1
+
+
+def test_short_complete_reply_needs_an_exact_match(chat_dir, tmp_path):
+    minute = utc_ts("2026-03-04", 10, 0)
+    put_event(chat_dir, "bubble_final", "webchat", minute + 10, body="Done. And then a lot more text", turn_id="t1")
+    put_event(chat_dir, "bubble_final", "webchat", minute + 20, body="All  set.\n", turn_id="t2")
+    transcript(tmp_path / "t", "2026-03-04", [("Helper", "10:00", "Done."), ("Helper", "10:00", "All set.")])
+    assert run(chat_dir, "--transcripts", str(tmp_path / "t")) == 0
+    assert [entry["body"] for entry in store.read_imported(chat_dir)] == ["Done."]
+
+
+def test_crlf_transcripts_parse_like_lf(tmp_path):
+    directory = tmp_path / "t"
+    directory.mkdir()
+    path = directory / "2026-03-04_telegram.md"
+    path.write_bytes(b"# Telegram Conversation\r\n\r\n**Pat** (10:00): hi\r\nthere\r\n\r\n**Helper** (10:01): reply...\r\n\r\n")
+    parsed = transcript_parser.parse_transcript(path, "Pat", "Helper", UTC)
+    assert [(entry["body"], entry["excerpt"]) for entry in parsed.entries] == [("hi\nthere", False), ("reply...", True)]
+
+
+def test_a_bom_does_not_hide_the_first_entry(tmp_path):
+    directory = tmp_path / "t"
+    directory.mkdir()
+    path = directory / "2026-03-04_telegram.md"
+    path.write_bytes(b"\xef\xbb\xbf**Pat** (10:00): first\n\n**Pat** (10:01): second\n\n")
+    parsed = transcript_parser.parse_transcript(path, "Pat", "Helper", UTC)
+    assert [entry["body"] for entry in parsed.entries] == ["first", "second"]
+
+
+def test_dst_fall_back_hour_stays_in_file_order(tmp_path):
+    zone = ZoneInfo("America/Los_Angeles")
+    path = transcript(tmp_path / "t", "2026-11-01", [
+        ("Pat", "01:10", "first pass"), ("Pat", "01:50", "still first"),
+        ("Pat", "01:20", "second pass"), ("Pat", "01:40", "still second"), ("Pat", "02:05", "after"),
+    ])
+    parsed = transcript_parser.parse_transcript(path, "Pat", "Helper", zone)
+    stamps = [entry["ts"] for entry in parsed.entries]
+    assert stamps == sorted(stamps)
+    assert stamps[0] == utc_ts("2026-11-01", 8, 10) and stamps[2] == utc_ts("2026-11-01", 9, 20)
+    again = transcript_parser.parse_transcript(path, "Pat", "Helper", zone)
+    assert [entry["ts"] for entry in again.entries] == stamps
+
+
+def test_dst_gap_minute_is_deterministic(tmp_path):
+    zone = ZoneInfo("America/Los_Angeles")
+    path = transcript(tmp_path / "t", "2026-03-08", [("Pat", "02:30", "in the gap")])
+    parsed = transcript_parser.parse_transcript(path, "Pat", "Helper", zone)
+    # Read with the offset in force before the jump (PST, -8): 02:30 PST == 10:30 UTC.
+    assert parsed.entries[0]["ts"] == utc_ts("2026-03-08", 10, 30)
+
+
+def test_remove_refuses_a_symlinked_history_dir(chat_dir, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    os.symlink(elsewhere, chat_dir / "history")
+    assert run(chat_dir, "--remove") == 1
+    assert os.listdir(elsewhere) == []

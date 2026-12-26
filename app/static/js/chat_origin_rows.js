@@ -227,11 +227,13 @@
   }
 
   // An imported transcript row: owner text or assistant markdown, a media chip, "Imported".
+  // Null when the entry has neither text nor a media kind.
   function buildImportedRow(event) {
     const meta = event.meta && typeof event.meta === 'object' ? event.meta : {};
     const body = typeof event.body === 'string' ? event.body : '';
     const owner = event.type === 'user_msg';
     const chipLabel = typeof meta.media_kind === 'string' ? MEDIA_KIND_LABELS[meta.media_kind] : null;
+    if (!body.trim() && !chipLabel) return null;   // nothing to show
     let row;
     if (owner) {
       row = el('div', 'chat-row owner');

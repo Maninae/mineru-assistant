@@ -62,7 +62,7 @@
   }
 
   function formatSize(bytes) {
-    if (!(bytes >= 0)) return '';
+    if (typeof bytes !== 'number' || !isFinite(bytes) || bytes < 0) return '';   // null / missing size: no size
     if (bytes < 1024) return bytes + ' B';
     if (bytes < MIB) return Math.round(bytes / 1024) + ' KB';
     return (bytes / MIB).toFixed(bytes < 10 * MIB ? 1 : 0) + ' MB';

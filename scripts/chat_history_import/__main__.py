@@ -170,14 +170,13 @@ def parse_all(paths: List[Path], owner: str, agent: str, zone: datetime.tzinfo, 
 
 
 def drop_web_duplicates(entries: List[Dict], chat_dir: Path, counts: "collections.Counter") -> List[Dict]:
-    index = WebChatIndex.from_chat_dir(chat_dir)
+    reasons = WebChatIndex.from_chat_dir(chat_dir).find_duplicates(entries)
     kept = []
-    for entry in entries:
-        reason = index.duplicate_reason(entry)
-        if reason is None:
-            kept.append(entry)
+    for entry_index, entry in enumerate(entries):
+        if entry_index in reasons:
+            counts["skipped_" + reasons[entry_index]] += 1
         else:
-            counts["skipped_" + reason] += 1
+            kept.append(entry)
     return kept
 
 
@@ -197,13 +196,24 @@ def merge_with_store(existing: List[Dict], new_entries: List[Dict],
 
 
 def run_remove(chat_dir: Path) -> int:
-    if not chat_history_store.history_dir_of(chat_dir).is_dir():
+    history_dir = chat_history_store.history_dir_of(chat_dir)
+    if not history_dir.exists() and not history_dir.is_symlink():
         print("removed: 0 (no store)")
         return EXIT_OK
+    if not chat_history_store.check_private_dir(history_dir):
+        raise PermissionError("history dir is not a private directory we own")
     with chat_history_store.history_write_lock(chat_dir):
         moved = chat_history_store.remove_imported(chat_dir)
     print("removed: %d%s" % ((1, " (moved to history/%s)" % moved.name) if moved else (0, " (no store)")))
     return EXIT_OK
+
+
+def remove_or_fail(chat_dir: Path) -> int:
+    try:
+        return run_remove(chat_dir)
+    except (OSError, chat_history_store.HistoryLockTimeout) as failure:
+        print("error: remove failed (%s)" % type(failure).__name__, file=sys.stderr)
+        return EXIT_FAILURE
 
 
 def print_counts(counts: "collections.Counter") -> None:
@@ -247,7 +257,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         chat_dir = resolve_chat_dir(args.chat_dir)
         if args.remove:
-            return run_remove(chat_dir)
+            return remove_or_fail(chat_dir)
         if not args.transcripts:
             raise BadArguments("give at least one --transcripts path")
         workspace = Path(args.workspace or os.environ.get("MINERU_HOME") or "~/.mineru").expanduser()

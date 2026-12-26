@@ -4,9 +4,10 @@
  *
  * - Trigger: #chat-scroll within NEAR_TOP_PX of its top (on scroll, after the tail loads, after
  *   each inserted page, so a short chat fills itself). One request in flight.
- * - Cursor: the first call sends before_seq = the smallest seq the client holds (else the
- *   stream's last seq + 1); later calls echo the server's `next`. Stops when has_more is false.
- * - Dedupe: live items by seq, imported items by hid.
+ * - Cursor: the first call sends before_seq = the smallest seq the client holds, ignoring
+ *   events with meta.lock (compaction's copied lock event keeps its old seq), else the stream's
+ *   last seq + 1; later calls echo the server's `next`. Stops when has_more is false.
+ * - Dedupe: live items by seq (every seq the tail handed over counts as seen), imported by hid.
  * - Insert by time: each item goes before the first log row whose ts is greater (equal ts:
  *   before a row with a larger seq), then relayoutLog() rebuilds day separators, grouping
  *   and the "via Telegram" labels for the whole log.
@@ -15,12 +16,14 @@
  *   and scrollTop is corrected synchronously after it, before paint.
  * - iOS momentum: WebKit ignores scrollTop writes during a momentum scroll (bug 187449), so a
  *   fetched page waits while a finger is down or scroll events are still arriving
- *   (SCROLL_IDLE_MS), then goes in with its correction in one task. Never fights a flick.
+ *   (SCROLL_IDLE_MS), then goes in with its correction in one task. Never fights a flick. A touch
+ *   silent for TOUCH_STALE_MS counts as over (a lost touchend cannot hold a page forever).
  * - Edge row above the log: fixed height in every state (no shift when its text changes):
  *   blank while more may exist, "Loading earlier messages" while fetching, "Start of history"
  *   at the end; hidden only when history is unavailable (404/400) or the log is empty (CSS).
  * - Errors: 429/503/5xx/network retry with backoff (Retry-After wins, capped); 401 hands the
- *   page to the lock screen (deps.onFatal('locked')); 404/400 stop quietly.
+ *   page to the lock screen (deps.onFatal('locked')); 404/400 stop quietly. A request still open
+ *   after FETCH_TIMEOUT_MS is aborted and retried.
  * - reset(): a full transcript reload drops every history row and the cursor.
  * - The client keeps no row cap, so history rows are never thrown away while the page lives.
  */
@@ -30,6 +33,8 @@
   const NEAR_TOP_PX = 600;
   const PAGE_LIMIT = 50;
   const SCROLL_IDLE_MS = 150;
+  const TOUCH_STALE_MS = 5000;
+  const FETCH_TIMEOUT_MS = 20000;
   const FLUSH_POLL_MS = 100;
   const BACKOFF_STEPS_MS = [1000, 2000, 4000, 8000, 16000, 30000];
   const RETRY_AFTER_MAX_MS = 60000;
@@ -97,6 +102,7 @@
     let flushTimer = null;
     let generation = 0;
     let touching = false;
+    let lastTouchAt = 0;
     let lastScrollAt = 0;
     let checkFrame = 0;
     const seenSeq = new Set();
@@ -177,13 +183,17 @@
     }
 
     function isIdle() {
-      return !touching && Date.now() - lastScrollAt >= SCROLL_IDLE_MS;
+      // A touch with no touch event for TOUCH_STALE_MS counts as over (its touchend can be lost
+      // when the touched row is removed mid-touch).
+      const touchActive = touching && Date.now() - lastTouchAt < TOUCH_STALE_MS;
+      return !touchActive && Date.now() - lastScrollAt >= SCROLL_IDLE_MS;
     }
 
     function flush() {
       flushTimer = null;
       if (!pending) return;
-      if (!deps.isActive() || !isIdle()) { scheduleFlush(); return; }
+      if (!deps.isActive()) return;   // enter() calls check(), which flushes the waiting page
+      if (!isIdle()) { scheduleFlush(); return; }
       const page = pending;
       pending = null;
       if (page.generation !== generation) return;
@@ -256,12 +266,18 @@
       setEdge('loading');
       let response = null;
       let data = null;
+      let timeout = 0;
       try {
-        response = await fetch(buildUrl(sent), { credentials: 'same-origin', cache: 'no-store' });
+        // A hung request must not block paging until reload: abort it and retry with backoff.
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        timeout = window.setTimeout(function () { if (controller) controller.abort(); }, FETCH_TIMEOUT_MS);
+        response = await fetch(buildUrl(sent), { credentials: 'same-origin', cache: 'no-store',
+          signal: controller ? controller.signal : undefined });
         if (response.ok) data = await response.json();
       } catch (_) {
-        response = null;   // network error, or a body cut mid-read
+        response = null;   // network error, timeout, or a body cut mid-read
       }
+      window.clearTimeout(timeout);
       inflight = false;
       if (myGeneration !== generation) { scheduleCheck(); return; }
       if (response && response.status === 401) { stopped = true; deps.onFatal('locked'); return; }
@@ -302,16 +318,25 @@
       lastScrollAt = Date.now();
       scheduleCheck();
     }, { passive: true });
-    scroller.addEventListener('touchstart', function () { touching = true; }, { passive: true });
+    scroller.addEventListener('touchstart', function () { touching = true; lastTouchAt = Date.now(); }, { passive: true });
+    scroller.addEventListener('touchmove', function () { lastTouchAt = Date.now(); }, { passive: true });
     scroller.addEventListener('touchend', function () { touching = false; lastScrollAt = Date.now(); }, { passive: true });
     scroller.addEventListener('touchcancel', function () { touching = false; }, { passive: true });
 
     // ---- coordinator hooks --------------------------------------------------------
 
     // Every event the live stream handed over (rows or not): the smallest seq is the first cursor.
+    // Every live seq is also marked seen, so a history page that overlaps the tail draws nothing twice.
+    // Events carrying meta.lock never set the cursor: compaction prepends a copy of the newest lock
+    // event, with its OLD seq, to the live log, and starting below it would skip every archived
+    // event between that seq and the first kept one.
     function noteLive(events, initial) {
       (events || []).forEach(function (event) {
-        if (event && finite(event.seq) && (minSeq === null || event.seq < minSeq)) minSeq = event.seq;
+        if (!event || !finite(event.seq)) return;
+        seenSeq.add(String(event.seq));
+        const meta = event.meta;
+        if (meta && typeof meta === 'object' && 'lock' in meta) return;
+        if (minSeq === null || event.seq < minSeq) minSeq = event.seq;
       });
       if (initial) tailLoaded = true;
       scheduleCheck();
