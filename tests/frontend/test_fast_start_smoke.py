@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""Browser smoke test for the fast start (contracts #21, #22, #19 delivery state). Chromium via Playwright.
+
+Runs a private copy of the app (app/ + lib/ copied into a temp engine root) on a
+loopback port with MINERU_WEBAPP_PASSPHRASE_GATE=off and a temp chat dir; the test
+itself plays the daemon by appending acks to that log. Nothing touches a real
+workspace or a live service. Skipped when Playwright is not installed.
+
+1. cold load installs the full shell cache    5. a replaced log wipes the cache
+2. offline warm open: cached history, typing  6. one changed JS byte: new build, old cache gone
+3. spinner -> one check -> two checks -> gone 7. /secret never gets the shell or a cache entry
+4. offline send: Not sent/Retry after reload, 8. one SSE stream per open
+   never auto-resent; a tap sends it once with its original id
+
+Run: /usr/bin/python3 -m pytest tests/frontend/test_fast_start_smoke.py -q
+"""
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+playwright_sync = pytest.importorskip("playwright.sync_api")
+
+REPO = Path(__file__).resolve().parents[2]
+SERVER_PYTHON = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else sys.executable
+SEED_EVENTS = 120
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class ScratchApp:
+    """One private app instance: an engine copy, a state dir, a server process and its log."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.engine = root / "engine"
+        shutil.copytree(REPO / "app", self.engine / "app", ignore=shutil.ignore_patterns("__pycache__", "qa"))
+        shutil.copytree(REPO / "lib", self.engine / "lib", ignore=shutil.ignore_patterns("__pycache__"))
+        self.home = root / "home"
+        self.home.mkdir()
+        self.state = root / "state"
+        self.state.mkdir(mode=0o700)
+        self.chat = self.state / "chat"
+        self.port = free_port()
+        self.log_path = root / "server.log"
+        self.process = None
+        sys.path.insert(0, str(self.engine))
+        from lib import chat_event_log   # the copy's own log helper
+        self.events = chat_event_log
+        self.chat.mkdir(mode=0o700)
+        self.events.append_event(self.chat, "notice", "webchat", meta={"lock": "unlocked"})
+        for index in range(SEED_EVENTS // 2):
+            self.events.append_event(self.chat, "user_msg", "webchat", body="Seed question %d" % index,
+                                     meta={"client_msg_id": "seedmsg%05d" % index})
+            self.events.append_event(self.chat, "bubble_final", "daemon", body="Seed **answer** %d" % index)
+
+    @property
+    def url(self) -> str:
+        return "http://127.0.0.1:%d" % self.port
+
+    def start(self) -> None:
+        env = dict(os.environ, MINERU_HOME=str(self.home), MINERU_APP_STATE_DIR=str(self.state),
+                   MINERU_CHAT_DIR=str(self.chat), MINERU_WEBAPP_PORT=str(self.port), MINERU_TAILNET_HOSTNAME="",
+                   MINERU_SERVE_HOSTNAMES="", MINERU_WEBAPP_PASSPHRASE_GATE="off",
+                   PASSPHRASE_KEYCHAIN_SERVICE="scratch-nonexistent", MINERU_KEYCHAIN_ACCOUNT="scratch-nonexistent")
+        log = open(self.log_path, "ab")
+        # The push notifier would spawn push_send.py: stub it before main() runs.
+        code = ("import sys; sys.path.insert(0, %r); import chat_push_notifier, server; "
+                "chat_push_notifier.start_chat_push_notifier = lambda *a, **k: None; "
+                "sys.exit(server.main(['--port', %r]))") % (str(self.engine / "app"), str(self.port))
+        self.process = subprocess.Popen([SERVER_PYTHON, "-c", code], env=env, stdout=log, stderr=log,
+                                        cwd=str(self.engine / "app"))
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            try:
+                with socket.create_connection(("127.0.0.1", self.port), timeout=0.5):
+                    return
+            except OSError:
+                time.sleep(0.1)
+        raise RuntimeError("scratch app did not start: " + self.log_path.read_text()[-2000:])
+
+    def stop(self) -> None:
+        if self.process:
+            self.process.terminate()
+            self.process.wait(timeout=10)
+            self.process = None
+
+    def log_count(self, needle: str) -> int:
+        return self.log_path.read_text(errors="replace").count(needle)
+
+    def user_msgs(self, client_msg_id: str) -> int:
+        return sum(1 for event in self.events.iter_log_events(self.chat / self.events.LOG_FILENAME)
+                   if event["type"] == "user_msg" and (event.get("meta") or {}).get("client_msg_id") == client_msg_id)
+
+
+def until(page, expression: str, timeout: float = 15.0):
+    """Poll a page expression (page.evaluate, which the app's CSP allows; wait_for_function needs eval)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            value = page.evaluate("() => (" + expression + ")")
+            if value:
+                return value
+        except Exception:
+            pass
+        time.sleep(0.05)
+    raise AssertionError("timed out: " + expression)
+
+
+CACHE_RENDERED = "performance.getEntriesByName('chat-cache-rendered').length > 0"
+
+
+@pytest.fixture()
+def app(tmp_path):
+    scratch = ScratchApp(tmp_path)
+    scratch.start()
+    yield scratch
+    scratch.stop()
+
+
+@pytest.fixture()
+def browser():
+    with playwright_sync.sync_playwright() as playwright:
+        launched = playwright.chromium.launch()
+        yield launched
+        launched.close()
+
+
+def new_context(browser):
+    return browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+
+
+def cold_open(context, app):
+    page = context.new_page()
+    page.goto(app.url + "/#chat")
+    until(page, "document.querySelectorAll('#chat-log .chat-row').length > 0")
+    until(page, "navigator.serviceWorker.controller !== null")
+    until(page, "caches.keys().then(k => k.length === 1)")
+    return page
+
+
+def test_cold_then_offline_warm_open(app, browser):
+    context = new_context(browser)
+    page = cold_open(context, app)
+    manifest_paths = page.evaluate("""async () => {
+      const name = (await caches.keys())[0];
+      const keys = await (await caches.open(name)).keys();
+      return {name, paths: keys.map(r => new URL(r.url).pathname)};
+    }""")
+    build = page.evaluate("fetch('/api/feeds').then(r => r.headers.get('X-App-Build'))")
+    assert manifest_paths["name"] == "mineru-shell-" + build
+    assert "/" in manifest_paths["paths"] and "/static/js/chat.js" in manifest_paths["paths"]
+    assert not any("lock" in p.rsplit("/", 1)[-1] or "secret" in p for p in manifest_paths["paths"])
+    until(page, "indexedDB.databases().then(d => d.some(x => x.name === 'mineru-chat'))")
+    page.wait_for_timeout(500)   # let the cache write land
+    context.set_offline(True)
+    page.reload(wait_until="commit")
+    until(page, CACHE_RENDERED)
+    timing = page.evaluate("performance.getEntriesByName('chat-cache-rendered')[0].startTime")
+    assert timing < 1000, timing   # target 300 ms on a phone; generous here for loaded CI machines
+    assert page.evaluate("document.querySelectorAll('#chat-log .chat-row').length") > 0
+    page.fill("#chat-input", "typed offline")
+    assert page.input_value("#chat-input") == "typed offline"
+    assert page.evaluate("!document.getElementById('chat-send').disabled")
+    context.close()
+
+
+def test_delivery_marks_advance_with_acks(app, browser):
+    context = new_context(browser)
+    page = cold_open(context, app)
+    page.fill("#chat-input", "smoke delivery marks")
+    page.click("#chat-send")
+    until(page, "document.querySelector('.chat-ack-sending, .chat-ack-sent')")
+    until(page, "document.querySelector('.chat-ack-sent')")
+    client_msg_id = page.evaluate("document.querySelector('.chat-ack-sent').closest('.chat-row').dataset.clientMsgId || null")
+    if not client_msg_id:
+        events = list(app.events.iter_log_events(app.chat / app.events.LOG_FILENAME))
+        client_msg_id = [e for e in events if e["type"] == "user_msg"][-1]["meta"]["client_msg_id"]
+    app.events.append_event(app.chat, "ack", "daemon", meta={"client_msg_ids": [client_msg_id], "state": "received"})
+    until(page, "document.querySelector('.chat-ack-received')")
+    app.events.append_event(app.chat, "ack", "daemon", meta={"client_msg_ids": [client_msg_id], "state": "done"})
+    until(page, "!document.querySelector('.chat-ack')")
+    assert app.user_msgs(client_msg_id) == 1
+    context.close()
+
+
+def test_offline_send_is_never_resent_automatically(app, browser):
+    context = new_context(browser)
+    page = cold_open(context, app)
+    page.wait_for_timeout(500)
+    context.set_offline(True)
+    page.fill("#chat-input", "smoke offline send")
+    page.click("#chat-send")
+    page.wait_for_timeout(800)
+    page.reload(wait_until="commit")
+    until(page, CACHE_RENDERED)
+    until(page, "document.querySelector('#chat-pending .chat-retry')")
+    context.set_offline(False)
+    page.wait_for_timeout(4000)   # a live catch-up happens; nothing may be sent on its own
+    assert app.log_count("POST /api/chat/send") == 0
+    record = page.evaluate("""() => new Promise(resolve => {
+      const req = indexedDB.open('mineru-chat');
+      req.onsuccess = () => { const all = req.result.transaction('pending').objectStore('pending').getAll();
+        all.onsuccess = () => resolve(all.result); };
+    })""")
+    assert len(record) == 1
+    original_id = record[0]["client_msg_id"]
+    page.click("#chat-pending .chat-retry")
+    until(page, "document.querySelector('.chat-ack-sent, .chat-ack-received') || !document.querySelector('#chat-pending .chat-row')")
+    page.wait_for_timeout(1000)
+    assert app.user_msgs(original_id) == 1
+    assert app.log_count("POST /api/chat/send") == 1
+    context.close()
+
+
+def test_replaced_log_wipes_the_cache(app, browser):
+    context = new_context(browser)
+    page = cold_open(context, app)
+    page.wait_for_timeout(500)
+    page.close()
+    log_path = app.chat / app.events.LOG_FILENAME
+    replacement = app.chat / "replacement.jsonl"
+    replacement.write_text(json.dumps({"v": 1, "seq": 900, "ts": time.time(), "type": "bubble_final",
+                                       "origin": "daemon", "body": "Only message of the new log"}) + "\n")
+    os.chmod(replacement, 0o600)
+    os.replace(replacement, log_path)
+    page = context.new_page()
+    page.goto(app.url + "/#chat")
+    until(page, "document.querySelector('#chat-log').textContent.includes('Only message of the new log')")
+    page.wait_for_timeout(500)
+    assert page.evaluate("document.querySelector('#chat-log').textContent.includes('Seed question')") is False
+    context.close()
+
+
+def test_changed_js_byte_installs_a_new_build(app, browser):
+    context = new_context(browser)
+    page = cold_open(context, app)
+    old_name = page.evaluate("caches.keys().then(k => k[0])")
+    page.close()
+    app.stop()
+    target = app.engine / "app" / "static" / "js" / "chat_banner.js"
+    target.write_bytes(target.read_bytes() + b"\n")
+    app.start()
+    page = context.new_page()
+    page.goto(app.url + "/#chat")
+    until(page, "caches.keys().then(k => k.length === 1 && k[0] !== %s)" % json.dumps(old_name), timeout=20)
+    until(page, "document.querySelectorAll('#chat-log .chat-row').length > 0")
+    context.close()
+
+
+def test_secret_never_gets_the_shell_or_a_cache_entry(app, browser):
+    context = new_context(browser)
+    page = cold_open(context, app)
+    page.goto(app.url + "/secret#not-a-real-token")
+    page.wait_for_timeout(800)
+    assert page.evaluate("!document.getElementById('chat-view')")
+    paths = page.evaluate("""async () => {
+      const out = [];
+      for (const name of await caches.keys()) for (const r of await (await caches.open(name)).keys()) out.push(new URL(r.url).pathname);
+      return out;
+    }""")
+    assert not any("secret" in path for path in paths)
+    context.close()
+
+
+def test_one_stream_per_open(app, browser):
+    context = new_context(browser)
+    page = cold_open(context, app)
+    page.wait_for_timeout(500)
+    page.close()
+    before = app.log_count("GET /api/chat/stream")
+    page = context.new_page()
+    page.goto(app.url + "/#chat")
+    until(page, CACHE_RENDERED)
+    page.wait_for_timeout(2500)   # past the old 750 ms pageshow resync
+    assert app.log_count("GET /api/chat/stream") - before == 1
+    context.close()

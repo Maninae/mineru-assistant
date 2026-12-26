@@ -54,6 +54,7 @@
     gate: null,                // 'off' | 'on' once the server said (cached: 'off')
     cacheEnabled: false, booted: false, liveSeen: false, replaying: false,
     connTimer: null, expiredRow: null,
+    renderGeneration: 0,       // bumped by onLogReset: idle chunks of an older render stop
   };
 
   // Chat chrome nodes are captured once in init(), before any bubble exists, so a
@@ -339,6 +340,7 @@
 
   // The server's log is not the one the cache came from: forget the cache and the rows drawn from it.
   function onLogReset() {
+    state.renderGeneration += 1;
     Cache().wipe(false);
     $('chat-log').innerHTML = '';
     state.turns.clear();
@@ -418,8 +420,9 @@
     try { performance.mark('chat-cache-rendered'); } catch (_) { /* old browsers */ }
     Pending().list().then(restorePendingRows);
     let older = events.slice(0, split);
+    const generation = state.renderGeneration;
     function nextChunk() {
-      if (!older.length) return;
+      if (!older.length || generation !== state.renderGeneration) return;
       const chunk = older.slice(-IDLE_CHUNK_EVENTS);
       older = older.slice(0, -IDLE_CHUNK_EVENTS);
       renderOlderChunk(chunk, function () { if (older.length) whenIdle(nextChunk); });
