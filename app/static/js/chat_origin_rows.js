@@ -5,8 +5,11 @@
  *
  * - Read-only rows: no delivery state, no Retry, never registered with chat_owner_rows.js or
  *   the outbox. Long-press Copy / Quote still work (Quote only writes the composer).
- * - Every string goes in via textContent; assistant markdown only through
+ * - Every string goes in via textContent; mirrored assistant markdown only through
  *   MineruApi.renderMarkdownSafe (DOMPurify), via MineruChatRender.buildAssistantRow.
+ * - Imported assistant rows are PLAIN TEXT (pre-wrap, no markdown, no links): a line inside a
+ *   pasted owner message can forge an assistant entry in a transcript, and marked's cost on
+ *   hostile bodies (16 KiB of `[a](`) can freeze the tab.
  * - Mirrored attachments may carry `media_id: null` (only photos are copied; a failed copy
  *   is null too): photo -> a quiet "Photo" tile (never "Expired"), voice -> a chip with the
  *   duration and no player, document -> the normal chip, video -> a "Video" chip. A mirrored
@@ -246,7 +249,7 @@
       }
       row.appendChild(R().buildMeta(0));
     } else {
-      row = R().buildAssistantRow(body, event.ts);
+      row = R().buildPlainAssistantRow(body, event.ts);   // plain text: a transcript line can forge an entry
       if (chipLabel) row.insertBefore(el('span', 'chat-import-chip', chipLabel), row.firstChild);
     }
     row.classList.add('imported');

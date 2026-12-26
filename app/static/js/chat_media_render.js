@@ -275,6 +275,10 @@
       refreshTranscriptToggle(slot);
     });
     slot.mineruToggle = toggle;
+    // Set the clamp class now, before observing: if the first observer callback added it, the slot
+    // would resize inside its own callback (WebKit reports a ResizeObserver loop error). A slot that
+    // already holds text when built (a mirrored voice note, a history row) hit exactly that.
+    refreshTranscriptToggle(slot);
     // Layout (first attach, width change, font load) decides whether the text overflows.
     if (window.ResizeObserver) new ResizeObserver(function () { refreshTranscriptToggle(slot); }).observe(slot);
     return toggle;

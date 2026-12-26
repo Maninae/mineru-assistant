@@ -13,6 +13,13 @@
 
   const R = () => window.MineruChatRender;
   const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
+  const HID_PATTERN = /^[0-9a-f]{24}$/;
+
+  // Markdown that marked cannot parse (deep `> ` nesting overflows its stack) shows as plain text
+  // rather than leaving a gap in history.
+  function assistantRow(body, ts) {
+    try { return R().buildAssistantRow(body, ts); } catch (_) { return R().buildPlainAssistantRow(body, ts); }
+  }
 
   function buildWebRow(event, meta, ts) {
     switch (event.type) {
@@ -22,10 +29,10 @@
           meta.attachments, typeof id === 'string' && CLIENT_ID_PATTERN.test(id) ? id : null) };
       }
       case 'bubble_final':
-        return { side: 'assistant', row: R().buildAssistantRow(typeof event.body === 'string' ? event.body : '', ts) };
+        return { side: 'assistant', row: assistantRow(typeof event.body === 'string' ? event.body : '', ts) };
       case 'delivery':
         return typeof event.body === 'string' && event.body
-          ? { side: 'assistant', row: R().buildAssistantRow(event.body, ts) } : null;
+          ? { side: 'assistant', row: assistantRow(event.body, ts) } : null;
       case 'notice': {
         if (meta.transcript) window.MineruChatMediaRender.applyTranscript(meta.transcript);
         const text = typeof event.body === 'string' ? event.body.trim() : '';
@@ -42,6 +49,8 @@
     const O = window.MineruChatOriginRows;
     const meta = event.meta && typeof event.meta === 'object' ? event.meta : {};
     if (event.origin === 'import') {
+      // Only the store's rows (a hid, never a seq) are imported; a live event claiming the origin draws nothing.
+      if ('seq' in event || typeof event.hid !== 'string' || !HID_PATTERN.test(event.hid)) return null;
       return event.type === 'user_msg' || event.type === 'bubble_final' ? O.buildImportedRow(event) : null;
     }
     if (event.origin === 'telegram') {

@@ -115,19 +115,31 @@
   }
 
   function buildAssistantRow(markdown, tsSeconds) {
-    const row = el('div', 'chat-row assistant');
     const bubble = el('div', 'chat-bubble assistant-bubble chat-markdown');
     bubble.innerHTML = renderMarkdownSafe(markdown || '');
-    bubble.mineruCopySource = markdown || '';   // the long-press Copy copies the source, like the Copy button
     decorateReaderLinks(bubble);
     wrapTables(bubble);
+    return assistantRowAround(bubble, markdown || '', tsSeconds);
+  }
+
+  // [origin hook] An assistant bubble as plain text (no markdown, no links): imported rows, and the
+  // fallback when markdown cannot parse a body.
+  function buildPlainAssistantRow(text, tsSeconds) {
+    const bubble = el('div', 'chat-bubble assistant-bubble chat-plain');
+    bubble.textContent = text || '';
+    return assistantRowAround(bubble, text || '', tsSeconds);
+  }
+
+  function assistantRowAround(bubble, source, tsSeconds) {
+    const row = el('div', 'chat-row assistant');
+    bubble.mineruCopySource = source;   // the long-press Copy copies the source, like the Copy button
     row.appendChild(bubble);
     const meta = buildMeta(tsSeconds);
     const copy = el('button', 'chat-copy', 'Copy');
     copy.type = 'button';
     copy.setAttribute('aria-label', 'Copy message');
     copy.addEventListener('click', function () {
-      copyText(markdown || '').then(function () {
+      copyText(source).then(function () {
         copy.textContent = 'Copied';
         window.setTimeout(function () { copy.textContent = 'Copy'; }, 1500);
       }).catch(function () { copy.textContent = 'Copy failed'; });
@@ -226,7 +238,7 @@
 
   window.MineruChatRender = {
     el, dayKey, buildDaySeparator, buildOwnerRow, setOwnerRowState, buildMeta,
-    buildAssistantRow, buildNoticeRow, buildStatusGroup, appendStatusLines, setStatusLive, toolLinesOnly,
+    buildAssistantRow, buildPlainAssistantRow, buildNoticeRow, buildStatusGroup, appendStatusLines, setStatusLive, toolLinesOnly,
     copyText,
   };
 })();

@@ -52,3 +52,6 @@
 }
 .chat-history-edge[hidden] { display: none; }
 .chat-thread:has(> .chat-log:empty) > .chat-history-edge { display: none; }
+
+/* Plain-text assistant bubbles (imported rows, unparseable markdown): keep the line breaks. */
+.chat-bubble.chat-plain { white-space: pre-wrap; }

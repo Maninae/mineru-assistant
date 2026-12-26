@@ -21,7 +21,8 @@
  * - Edge row above the log: fixed height in every state (no shift when its text changes):
  *   blank while more may exist, "Loading earlier messages" while fetching, "Start of history"
  *   at the end; hidden only when history is unavailable (404/400) or the log is empty (CSS).
- * - Errors: 429/503/5xx/network retry with backoff (Retry-After wins, capped); 401 hands the
+ * - Errors: 429/503/5xx/network retry: Retry-After sets the pace (1-60 s, backoff not grown),
+ *   else backoff 1, 2, 4 ... 30 s; 401 hands the
  *   page to the lock screen (deps.onFatal('locked')); 404/400 stop quietly. A request still open
  *   after FETCH_TIMEOUT_MS is aborted and retried.
  * - reset(): a full transcript reload drops every history row and the cursor.
@@ -37,6 +38,7 @@
   const FETCH_TIMEOUT_MS = 20000;
   const FLUSH_POLL_MS = 100;
   const BACKOFF_STEPS_MS = [1000, 2000, 4000, 8000, 16000, 30000];
+  const RETRY_AFTER_MIN_MS = 1000;
   const RETRY_AFTER_MAX_MS = 60000;
   const GROUP_WINDOW_SECONDS = 120;
   const HID_PATTERN = /^[0-9a-f]{24}$/;
@@ -139,9 +141,10 @@
 
     // ---- inserting a page --------------------------------------------------------
 
+    // A seq means a live-log event (whatever its origin claims); otherwise a store row keyed by hid.
     function itemKey(item) {
-      if (item.origin === 'import') return HID_PATTERN.test(item.hid || '') ? 'h:' + item.hid : null;
-      return finite(item.seq) ? 's:' + item.seq : null;
+      if (finite(item.seq)) return 's:' + item.seq;
+      return item.origin === 'import' && HID_PATTERN.test(item.hid || '') ? 'h:' + item.hid : null;
     }
 
     function comesBefore(item, node) {
@@ -174,7 +177,7 @@
         if (!item || typeof item !== 'object' || typeof item.type !== 'string' || !finite(item.ts)) return false;
         const key = itemKey(item);
         if (!key) return false;
-        const seen = item.origin === 'import' ? seenHid : seenSeq;
+        const seen = key.charAt(0) === 'h' ? seenHid : seenSeq;
         const id = key.slice(2);
         if (seen.has(id)) return false;
         seen.add(id);
@@ -240,18 +243,23 @@
       return parsed;
     }
 
-    function retryDelay(response) {
+    // A server that says when to come back (the route's cold-archive 503, a 429) sets the pace and
+    // does not grow the backoff; anything else backs off 1, 2, 4 ... 30 s.
+    function retryAfterMs(response) {
       const header = response && response.headers ? response.headers.get('Retry-After') : null;
-      const seconds = header && /^\d{1,5}$/.test(header.trim()) ? Number(header.trim()) : null;
-      const backoff = BACKOFF_STEPS_MS[Math.min(failures - 1, BACKOFF_STEPS_MS.length - 1)];
-      return seconds !== null ? Math.min(Math.max(seconds * 1000, backoff), RETRY_AFTER_MAX_MS) : backoff;
+      if (!header || !/^\d{1,5}$/.test(header.trim())) return null;
+      return Math.min(Math.max(Number(header.trim()) * 1000, RETRY_AFTER_MIN_MS), RETRY_AFTER_MAX_MS);
     }
 
     function scheduleRetry(response) {
-      failures += 1;
+      let delay = retryAfterMs(response);
+      if (delay === null) {
+        failures += 1;
+        delay = BACKOFF_STEPS_MS[Math.min(failures - 1, BACKOFF_STEPS_MS.length - 1)];
+      }
       setEdge('retrying');
       window.clearTimeout(retryTimer);
-      retryTimer = window.setTimeout(function () { retryTimer = null; check(); }, retryDelay(response));
+      retryTimer = window.setTimeout(function () { retryTimer = null; check(); }, delay);
     }
 
     function stopQuietly() {
