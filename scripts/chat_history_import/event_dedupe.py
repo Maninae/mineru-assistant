@@ -18,7 +18,8 @@ Rules (`M` = the start of the entry's minute):
     [M - ASSISTANT_LOOKBACK, M + 60 + OWNER_WINDOW] (the daemon logs the excerpt as the turn
     ends, after its bubbles).
   - One to one: each web message or turn absorbs at most one entry. All candidate pairs are
-    ranked by distance in time and assigned nearest first (`find_duplicates`).
+    ranked by distance in time (to the nearest point of the entry's minute, since transcript
+    times have minute resolution) and assigned nearest first (`find_duplicates`).
 
 Python 3.9, stdlib only.
 """
@@ -129,7 +130,7 @@ class WebChatIndex:
         minute_start = entry["ts"] - (entry["ts"] % MINUTE)
         low = bisect.bisect_left(self.owner_ts, minute_start - OWNER_WINDOW)
         high = bisect.bisect_right(self.owner_ts, minute_start + MINUTE + OWNER_WINDOW)
-        return [(abs(ts - entry["ts"]), ("owner", position))
+        return [(distance_to_minute(ts, minute_start), ("owner", position))
                 for position, (ts, body, kinds) in enumerate(self.owner_messages[low:high], start=low)
                 if owner_matches(entry, body, kinds)]
 
@@ -148,7 +149,7 @@ class WebChatIndex:
             if last_ts < minute_start - ASSISTANT_LOOKBACK:
                 continue
             if (text.startswith(needle) if is_excerpt else text == needle):
-                found.append((abs(last_ts - entry["ts"]), ("turn", position)))
+                found.append((distance_to_minute(last_ts, minute_start), ("turn", position)))
         return found
 
     def find_duplicates(self, entries: List[Dict]) -> Dict[int, str]:
@@ -172,6 +173,13 @@ class WebChatIndex:
             used_web.add(web_key)
             reasons[entry_index] = "duplicate_owner" if web_key[0] == "owner" else "duplicate_assistant"
         return reasons
+
+
+def distance_to_minute(event_ts: float, minute_start: float) -> float:
+    """Seconds from `event_ts` to the nearest point of the entry's minute (0 inside it)."""
+    if event_ts < minute_start:
+        return minute_start - event_ts
+    return max(0.0, event_ts - (minute_start + MINUTE))
 
 
 def owner_matches(entry: Dict, web_body: str, web_kinds: frozenset) -> bool:

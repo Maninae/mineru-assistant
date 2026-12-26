@@ -18,9 +18,14 @@ preamble. Rules:
     a gap that skips to 03:00 lands one hour later in real time. A minute that happens twice (the
     fall-back hour) is the first occurrence until the file's times go backwards inside that hour;
     from then on repeated minutes are the second occurrence, so file order is kept.
-  - Format limit: a body line that itself looks like `**Name** (HH:MM): ` starts a new entry (the
+  - Forged headers: owner text is logged raw, so a pasted line shaped `**<agent>** (HH:MM): ` would
+    start a fake assistant entry. An agent entry longer than MAX_ASSISTANT_BODY_CHARS (203, the
+    daemon's own maximum) is therefore not a header: that line and its body stay in the entry
+    before it (`refused_long_assistant`). A forgery is thus limited to 203 characters.
+  - Format limit: any other body line that looks like `**Name** (HH:MM): ` starts a new entry (the
     daemon's format has no escaping). With an unknown name the rest of the real entry is then
     counted as `skipped_unknown_name`.
+  - An entry whose time is before 1970 or not representable is skipped (`skipped_bad_time`).
 
 Python 3.9, stdlib only.
 """
@@ -46,6 +51,9 @@ MEDIA_PREFIXES = (
 EXCERPT_SUFFIX = "..."
 MAX_TRANSCRIPT_BYTES = 32 * 1024 * 1024
 INDEX_TS_STEP = 0.001
+# The daemon logs at most the first 200 characters of a reply plus "..." (landline/claude/dispatch.py,
+# `snippet = result.streamed_text[:200]` then `+= "..."`), so a longer agent body was never written by it.
+MAX_ASSISTANT_BODY_CHARS = 203
 
 
 class TranscriptRefused(Exception):
@@ -137,21 +145,39 @@ class WallClockResolver:
         return local_timestamp(self.source_date, hour, minute, self.zone, fold)
 
 
-def raw_entries(text: str):
-    """(name, HH, MM, body) per header, in file order."""
-    current = None
+def candidate_segments(text: str) -> List[List]:
+    """[name, HH, MM, header line, body lines] per line shaped like a header, in file order."""
+    segments: List[List] = []
     for line in text.split("\n"):
         if line.endswith("\r"):
             line = line[:-1]   # CRLF files parse like LF
         header = ENTRY_HEADER.match(line)
         if header is not None and int(header.group(2)) < 24 and int(header.group(3)) < 60:
-            if current is not None:
-                yield current[0], current[1], current[2], "\n".join(strip_trailing_blank_lines(current[3]))
-            current = (header.group(1), header.group(2), header.group(3), [line[header.end():]])
-        elif current is not None:
-            current[3].append(line)
-    if current is not None:
-        yield current[0], current[1], current[2], "\n".join(strip_trailing_blank_lines(current[3]))
+            segments.append([header.group(1), header.group(2), header.group(3), line, [line[header.end():]]])
+        elif segments:
+            segments[-1][4].append(line)
+    return segments
+
+
+def segment_body(segment: List) -> str:
+    return "\n".join(strip_trailing_blank_lines(segment[4]))
+
+
+def raw_entries(text: str, agent_name: str, counts: "collections.Counter"):
+    """(name, HH, MM, body) per real header, in file order (forged long agent headers folded back)."""
+    kept: List[List] = []
+    for segment in candidate_segments(text):
+        kept.append(segment)
+        # An agent entry longer than the daemon can write is pasted text, not a header: its line and
+        # body go back into the entry before it (or are dropped before the first entry). Repeat,
+        # since folding can make the receiving agent entry too long in turn.
+        while kept and kept[-1][0] == agent_name and len(segment_body(kept[-1])) > MAX_ASSISTANT_BODY_CHARS:
+            forged = kept.pop()
+            counts["refused_long_assistant"] += 1
+            if kept:
+                kept[-1][4].extend([forged[3]] + forged[4][1:])
+    for segment in kept:
+        yield segment[0], segment[1], segment[2], segment_body(segment)
 
 
 def parse_transcript(path: Path, owner_name: str, agent_name: str, zone: datetime.tzinfo,
@@ -160,7 +186,7 @@ def parse_transcript(path: Path, owner_name: str, agent_name: str, zone: datetim
     parsed = ParsedTranscript(transcript_date(path))
     per_minute = collections.Counter()
     clock = WallClockResolver(parsed.source_date, zone)
-    for name, hh, mm, body in raw_entries(read_transcript_text(path)):
+    for name, hh, mm, body in raw_entries(read_transcript_text(path), agent_name, parsed.counts):
         parsed.header_count += 1
         hhmm = "%s:%s" % (hh, mm)
         index_in_minute = per_minute[hhmm]
@@ -176,7 +202,13 @@ def parse_transcript(path: Path, owner_name: str, agent_name: str, zone: datetim
         if not chat_history_store.body_fits(body):
             parsed.counts["skipped_too_long"] += 1
             continue
-        ts = round(clock.timestamp(int(hh), int(mm)) + INDEX_TS_STEP * index_in_minute, 3)
+        try:
+            ts = round(clock.timestamp(int(hh), int(mm)) + INDEX_TS_STEP * index_in_minute, 3)
+        except (OverflowError, ValueError, OSError):
+            ts = -1.0
+        if ts < 0:   # before 1970 or not representable here: skip this entry, never the import
+            parsed.counts["skipped_bad_time"] += 1
+            continue
         if before_ts is not None and ts >= before_ts:
             parsed.counts["skipped_after_cutoff"] += 1
             continue

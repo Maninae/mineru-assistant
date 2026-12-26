@@ -20,12 +20,21 @@ How `newest_live_before(chat_dir, before_seq, want)` stays bounded:
     entirely at or above the cursor is skipped unparsed. Compaction prepends the newest lock event
     to the file it keeps; that first line is a copy of an event in an older file, so it is left out
     of the range (the oldest archive is never skipped, so nothing is lost).
-  - At most COLD_PARSE_BUDGET_BYTES of uncached archive bytes are parsed per request (always at
-    least one file); past it `HistoryBusy` (the route answers 503 + Retry-After) and the next
-    request continues where the cache and range index left off.
+  - At most COLD_PARSE_BUDGET_BYTES (128 MiB) of uncached archive bytes are parsed per request
+    (always at least one file); past it `HistoryBusy` (the route answers 503 + Retry-After) and the
+    next request continues where the cache and range index left off. Only a successful parse is
+    charged.
+  - An archive that cannot be used (over MAX_LOG_FILE_BYTES, unreadable) is remembered by identity
+    (path + inode + size + mtime_ns), logged once by file name at WARNING, and skipped on every
+    later request, so it can never make older pages unreachable; a changed file is tried again. A
+    live log that cannot be used is skipped the same way and the archives still page.
+  - Memory: the archive cache holds about ARCHIVE_CACHE_MAX_BYTES of raw lines, but Python's
+    per-object overhead makes the process footprint larger (measured: ~90 MB RSS for a full
+    cache), and the imported-store cache (`lib/chat_history_store`) has no cost model beyond the
+    store's own 64 MiB / 200000-entry caps (~250 MB RSS when full). Both fit the always-on Mac.
   - A line over the event log's own cap (512 KiB) is skipped, so one item can never exceed it.
-  - A file over MAX_LOG_FILE_BYTES is refused (`HistoryUnavailable`; compaction keeps the live log
-    near 4 MiB, so this only trips on a damaged store); at most MAX_ARCHIVE_FILES archives are read.
+  - A file over MAX_LOG_FILE_BYTES is not parsed (compaction keeps the live log near 4 MiB, so
+    this only trips on a damaged store); at most MAX_ARCHIVE_FILES archives are read.
 
 Nothing here logs conversation text. Python 3.9, stdlib only.
 """
@@ -41,6 +50,8 @@ import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+import logging
+
 import chat_spool  # noqa: F401  (anchors `lib/` on sys.path)
 from lib import chat_event_log
 
@@ -48,8 +59,14 @@ ARCHIVE_NAME_PATTERN = re.compile(r"events-[0-9]{8}-[0-9]{6}-seq([0-9]{1,16})\.j
 MAX_ARCHIVE_FILES = 4096
 MAX_LOG_FILE_BYTES = 32 * 1024 * 1024
 ARCHIVE_CACHE_MAX_BYTES = 64 * 1024 * 1024
-COLD_PARSE_BUDGET_BYTES = 16 * 1024 * 1024
+# Uncached archive bytes one request may parse. The parser runs at roughly 350 MiB/s here and a
+# normal archive is the whole live log at archiving time (~4 MiB), so 128 MiB is ~0.4 s of work,
+# about 30 archives: a cold walk through a long history needs a 503 round only past that, never
+# one per archive (the client's backoff would turn each round into seconds of waiting).
+COLD_PARSE_BUDGET_BYTES = 128 * 1024 * 1024
 ROW_OVERHEAD_BYTES = 64   # rough per-row bookkeeping counted against the cache budget
+
+logger = logging.getLogger(__name__)
 
 HISTORY_EVENT_TYPES = frozenset({"user_msg", "bubble_final", "delivery", "media"})
 
@@ -210,6 +227,9 @@ class HistorySourceReader:
         self.archives: "collections.OrderedDict[str, LogFileRows]" = collections.OrderedDict()
         self.ranges: Dict[str, Tuple[Tuple[int, int, int], Optional[int], Optional[int]]] = {}
         self.live: Optional[Tuple[str, LogFileRows]] = None
+        # Archives that could not be used (too large, unreadable), by identity: skipped, never re-charged.
+        self.unusable: Dict[str, Tuple[int, int, int]] = {}
+        self.unusable_live: Optional[Tuple[int, int, int]] = None
 
     def cached_archive_bytes(self) -> int:
         return sum(parsed.cost for parsed in self.archives.values())
@@ -221,9 +241,16 @@ class HistorySourceReader:
             return None
         if self.live is not None and self.live[0] == str(path) and self.live[1].identity == file_identity(info):
             return self.live[1]
+        if self.unusable_live == file_identity(info):
+            return None
         try:
             parsed = parse_log_file(path)
         except FileNotFoundError:
+            return None
+        except HistoryUnavailable as unusable_error:
+            # Serve what the archives hold rather than failing every page; logged once per version.
+            self.unusable_live = file_identity(info)
+            logger.warning("chat history: live log unusable (%s); paging archives only", unusable_error)
             return None
         self.live = (str(path), parsed)
         return parsed
@@ -243,6 +270,14 @@ class HistorySourceReader:
             self.archives.popitem(last=False)
         if len(self.ranges) > 2 * MAX_ARCHIVE_FILES:
             self.ranges.clear()   # archives were rotated away en masse; rebuild lazily
+
+    def mark_unusable(self, path: Path, info: os.stat_result, reason: str) -> None:
+        """Remember an archive that cannot be paged (by identity) and log its name once."""
+        if len(self.unusable) > 2 * MAX_ARCHIVE_FILES:
+            self.unusable.clear()
+        self.unusable[str(path)] = file_identity(info)
+        logger.warning("chat history: archive %s unusable (%s); skipped (%d skipped so far)",
+                       path.name, reason, len(self.unusable))
 
     def known_range(self, path: Path, info: os.stat_result) -> Optional[Tuple[Optional[int], Optional[int]]]:
         entry = self.ranges.get(str(path))
@@ -278,15 +313,23 @@ class HistorySourceReader:
             known = self.known_range(path, info)
             if known is not None and not is_oldest and (known[0] is None or known[0] >= before_seq):
                 continue   # entirely at or above the cursor (or empty): skip without parsing
+            if self.unusable.get(str(path)) == file_identity(info):
+                continue   # known bad at this exact version: skipped, never charged again
             parsed = self.cached_archive(path, info)
             if parsed is None:
+                if info.st_size > MAX_LOG_FILE_BYTES:
+                    self.mark_unusable(path, info, "too large")
+                    continue
                 if cold_bytes > 0 and cold_bytes + info.st_size > COLD_PARSE_BUDGET_BYTES:
                     raise HistoryBusy()
-                cold_bytes += info.st_size
                 try:
                     parsed = parse_log_file(path)
-                except (FileNotFoundError, HistoryUnavailable):
-                    continue   # rotated away or unreadable: skip this archive
+                except FileNotFoundError:
+                    continue   # rotated away since the listing
+                except HistoryUnavailable as unusable_error:
+                    self.mark_unusable(path, info, str(unusable_error))
+                    continue
+                cold_bytes += info.st_size   # charged only for work that produced rows
                 self.remember_archive(path, parsed)
             add(parsed.newest_below(before_seq, want))
         return [taken[seq] for seq in sorted(taken, reverse=True)[:want]]

@@ -309,11 +309,73 @@ def test_cold_parse_budget_answers_busy_then_progresses(chat_dir):
     assert [item["seq"] for item in result["items"]] == list(range(1, 8))
 
 
-def test_oversize_live_log_is_refused(chat_dir):
-    write_live(chat_dir, [event(1)])
-    with mock.patch.object(sources, "MAX_LOG_FILE_BYTES", 10):
-        with pytest.raises(sources.HistoryUnavailable):
-            page(chat_dir, before_seq=2)
+def test_oversize_live_log_is_skipped_and_archives_still_page(chat_dir):
+    write_archive(chat_dir, [event(seq) for seq in range(1, 4)])
+    write_live(chat_dir, [event(seq, body="w" * 100) for seq in range(4, 8)])
+    with mock.patch.object(sources, "MAX_LOG_FILE_BYTES", 400):
+        result = page(chat_dir, before_seq=8)
+    assert [item["seq"] for item in result["items"]] == [1, 2, 3]
+
+
+# --- audit r1 S1: unusable archives never block older pages --------------------------------
+
+def test_an_unreadable_archive_between_good_ones_still_pages_through_both(chat_dir):
+    write_archive(chat_dir, [event(seq) for seq in range(1, 6)])
+    bad = write_archive(chat_dir, [event(seq) for seq in range(6, 11)])
+    write_archive(chat_dir, [event(seq) for seq in range(11, 16)])
+    write_live(chat_dir, [event(20)])
+    os.chmod(bad, 0)
+    try:
+        collected = walk_all(chat_dir, 21, limit=3)
+    finally:
+        os.chmod(bad, 0o600)
+    assert [item["seq"] for item in collected] == [1, 2, 3, 4, 5, 11, 12, 13, 14, 15, 20]
+
+
+def test_an_oversize_archive_is_skipped_without_spending_the_budget(chat_dir, caplog):
+    write_archive(chat_dir, [event(seq, body="a" * 3000) for seq in range(1, 6)])
+    write_archive(chat_dir, [event(seq, body="b" * 3000) for seq in range(6, 11)])
+    write_archive(chat_dir, [event(seq, body="c" * 9000) for seq in range(11, 16)])
+    write_live(chat_dir, [event(20)])
+    reader = sources.HistorySourceReader()
+    with mock.patch.object(sources, "MAX_LOG_FILE_BYTES", 40000), \
+            mock.patch.object(sources, "COLD_PARSE_BUDGET_BYTES", 40000), caplog.at_level("WARNING"):
+        first = page(chat_dir, before_seq=8, limit=100, reader=reader)
+        second = page(chat_dir, before_seq=8, limit=100, reader=reader)
+    assert [item["seq"] for item in first["items"]] == [1, 2, 3, 4, 5, 6, 7]
+    assert second["items"] == first["items"]
+    warnings = [record.getMessage() for record in caplog.records if "unusable" in record.getMessage()]
+    assert len(warnings) == 1 and "seq15" in warnings[0]
+
+
+def test_an_unusable_archive_is_retried_once_it_changes(chat_dir):
+    bad = write_archive(chat_dir, [event(seq) for seq in range(1, 4)])
+    write_live(chat_dir, [event(9)])
+    reader = sources.HistorySourceReader()
+    os.chmod(bad, 0)
+    try:
+        assert [item["seq"] for item in page(chat_dir, before_seq=10, reader=reader)["items"]] == [9]
+    finally:
+        os.chmod(bad, 0o600)
+    write_jsonl(bad, [event(seq) for seq in range(1, 5)])
+    assert [item["seq"] for item in page(chat_dir, before_seq=10, reader=reader)["items"]] == [1, 2, 3, 4, 9]
+
+
+def test_cold_budget_covers_many_normal_archives():
+    # A normal archive is the whole live log at archiving time (~4 MiB); a cold request must
+    # get through a long history without a 503 round per archive.
+    assert sources.COLD_PARSE_BUDGET_BYTES >= 16 * chat_event_log.COMPACT_THRESHOLD_BYTES
+
+
+# --- audit r1 n3: blank values are not "absent" ------------------------------------------
+
+@pytest.mark.parametrize("query", [
+    {"before_seq": ["5"], "limit": [""]},
+    {"before_seq": ["5"], "before_ts": [""], "before_hid": [""]},
+    {"before_seq": [""]},
+])
+def test_blank_values_are_400(query):
+    assert endpoint.parse_history_query(query) is None
 
 
 # --- HTTP ---------------------------------------------------------------------------
@@ -338,7 +400,8 @@ class ChatHistoryHttpTests(ChatHttpTestBase):
         self.assertEqual(reply["items"][0]["body"], "<script>alert(1)</script>")
 
     def test_bad_params_are_400(self):
-        for path in ("/api/chat/history", "/api/chat/history?before_seq=x", "/api/chat/history?before_seq=1&limit=0",
+        for path in ("/api/chat/history?before_seq=5&limit=", "/api/chat/history?before_seq=5&before_ts=&before_hid=",
+                     "/api/chat/history", "/api/chat/history?before_seq=x", "/api/chat/history?before_seq=1&limit=0",
                      "/api/chat/history?before_seq=1&before_seq=2", "/api/chat/history?before_seq=1&junk=1"):
             self.assertEqual(self.get(path)[0], 400, path)
 

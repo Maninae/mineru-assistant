@@ -202,3 +202,4 @@ def handle_chat_history(_match, query: Dict, headers=None, **_kwargs) -> Respons
 
 handle_chat_history.requires_gate = True
 handle_chat_history.wants_headers = True
+handle_chat_history.keep_blank_query_values = True   # `?limit=` is 400, not "absent"

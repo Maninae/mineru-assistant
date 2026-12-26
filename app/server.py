@@ -405,6 +405,8 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
                     return
 
         query = urllib.parse.parse_qs(split.query)
+        # Handlers with strict params see blank values (`?limit=`) instead of having them dropped.
+        strict_query = urllib.parse.parse_qs(split.query, keep_blank_values=True)
         for route_method, pattern, handler, wants_body in ROUTES:
             if route_method != method:
                 continue
@@ -443,7 +445,8 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
                             handler_kwargs["client_source"] = self.client_source_from_headers(self.headers)
                         status, headers_out, body = handler(match, query, raw_body, **handler_kwargs)
                 elif getattr(handler, "wants_headers", False):
-                    result = handler(match, query, headers=self.headers)
+                    handler_query = strict_query if getattr(handler, "keep_blank_query_values", False) else query
+                    result = handler(match, handler_query, headers=self.headers)
                     if isinstance(result, StreamingResponse):
                         self.write_streaming_response(result)
                         return

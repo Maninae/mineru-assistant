@@ -38,6 +38,7 @@ EXIT_BAD_ARGS = 2
 DEFAULT_TIMEZONE = "America/Los_Angeles"
 TRANSCRIPT_GLOB = "*_telegram.md"
 LANDLINE_CONFIG_NAME = "landline.json"
+WRITE_RESULT_KEYS = ("imported", "already_imported", "store_entries", "store_bytes", "store_bytes_estimate")
 MAX_LANDLINE_CONFIG_BYTES = 1024 * 1024
 
 
@@ -272,7 +273,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         entries = drop_web_duplicates(entries, chat_dir, counts)
         status = run_import(chat_dir, entries, args.dry_run, counts)
     except (OSError, ValueError, chat_history_store.HistoryLockTimeout) as failure:
-        print("error: import failed (%s)" % type(failure).__name__, file=sys.stderr)
+        print("error: import failed (%s); nothing written" % type(failure).__name__, file=sys.stderr)
+        for planned_key in WRITE_RESULT_KEYS:   # these describe a write that did not happen
+            counts.pop(planned_key, None)
         print_counts(counts)
         return EXIT_FAILURE
     print_counts(counts)
