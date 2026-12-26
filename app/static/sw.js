@@ -1,35 +1,48 @@
 /*
- * Service worker: Web Push receiver + a minimal, non-executable cache.
+ * Service worker: hash-checked app-shell cache + Web Push receiver (contract #21).
  *
- *   1. Receive Web Push notifications (scripts/push_send.py), show them, and on
- *      tap route an open window (or a new one) to the deep-link hash.
- *   2. Keep the app usable-or-honest offline WITHOUT ever serving code from a cache.
+ *   1. Serve the app shell (index.html, JS, CSS, vendor, icons, manifest) from Cache
+ *      Storage so a launch paints without the network.
+ *   2. Receive Web Push notifications (scripts/push_send.py) and route taps.
  *
- * Cache rules (security, phase-2 CONTRACTS.md sections 13-14 and audit rounds 1-2):
- * - Scripts, styles and HTML are NEVER served from a cache: a same-origin script
- *   can write any cache, so cached code is code an attacker could have planted.
- *   They are not intercepted at all (plain network).
- * - An offline navigation to `/` gets OFFLINE_HTML, built here: no script,
- *   its own strict CSP. Nothing else is synthesized.
- * - Only the inert files in INERT_ASSETS (icons, manifest) are cached, exact
- *   path, no query, network-first (cache used only when the network fails).
- * - install starts from an EMPTY cache (the next cache name could have been
- *   pre-created) and activate deletes every other cache, so an older or planted
- *   cache cannot survive an upgrade.
+ * Trust root: SHELL_BUILD below is compiled in by the server (`shell_manifest.py`
+ * replaces the placeholder with `{build_id, files: {path: sha256}}`). This file is
+ * served `no-cache` and never stored in Cache Storage, so it is always the server's
+ * current word on which bytes are valid code. Rules:
+ * - Cached bytes are served only if their SHA-256 matches SHELL_BUILD.files; a
+ *   mismatch drops the entry and goes to the network. A same-origin script can write
+ *   any cache, so the hash (not the cache) is what makes cached code trustworthy.
+ * - Install fetches every file with `cache: 'reload'`, checks each hash, and fails the
+ *   whole install on any mismatch (the old worker stays in charge). The cache starts
+ *   empty (`mineru-shell-<build_id>` could have been pre-created).
+ * - Activate deletes every other cache, claims clients and posts `mineru-sw-updated`.
+ * - Fetch is an allowlist: GET, same origin, no query, a path in SHELL_BUILD.files,
+ *   or a navigation to `/`. Everything else (every /api/*, /raw/*, /sandbox/*, /lock,
+ *   /secret, chat media) returns before respondWith: plain network, never cached.
+ * - `/` is stored only from a response that says `X-App-Page: shell` (never the lock screen).
+ * - Cached responses keep the server's security headers (the shell's CSP lives there).
+ * - No background revalidation: the hash pins the content, and a new build arrives as a new sw.js.
  *
- * Bump SHELL_CACHE whenever INERT_ASSETS or these rules change.
- * v15: shell-only navigation caching, static allowlist, wipe-all on upgrade.
- * v16: no cached scripts/styles/HTML at all; static offline page.
+ * Kill switch (recovers every device on its next launch): serve a sw.js whose install
+ * calls skipWaiting and whose activate deletes every cache and calls registration.unregister().
  */
 
-const SHELL_CACHE = 'mineru-shell-v16';
+// Replaced at serve time by shell_manifest.py; null (pass-through, no cache) when served raw.
+const SHELL_BUILD = /*__SHELL_MANIFEST__*/null;
+
+const CACHE_PREFIX = 'mineru-shell-';
+const SHELL_FILES = (SHELL_BUILD && SHELL_BUILD.files) || {};
+const BUILD_ID = (SHELL_BUILD && SHELL_BUILD.build_id) || '';
+const SHELL_CACHE = CACHE_PREFIX + (BUILD_ID || 'none');
 const SHELL_PATH = '/';
-const INERT_ASSETS = [
-  '/static/icons/favicon.svg',
-  '/static/icons/apple-touch-icon-180.png',
-  '/manifest.webmanifest',
+const APP_PAGE_SHELL = 'shell';
+// Never answered from a cache, whatever the manifest says (checked before the allowlist).
+const NETWORK_ONLY_PREFIXES = ['/api/', '/raw/', '/sandbox/', '/lock', '/secret'];
+// Server headers a cached copy keeps (CSP included); encoding/length are dropped (the body is decoded).
+const KEPT_HEADERS = [
+  'content-type', 'content-security-policy', 'x-content-type-options', 'referrer-policy',
+  'x-frame-options', 'x-app-page', 'x-app-build', 'x-app-gate', 'cross-origin-opener-policy',
 ];
-const INERT_ASSET_SET = new Set(INERT_ASSETS);
 
 const OFFLINE_HTML = '<!doctype html><html lang="en"><head><meta charset="utf-8">'
   + '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
@@ -43,56 +56,111 @@ const OFFLINE_HEADERS = {
   'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
 };
 
-function isCacheableResponse(response) {
-  return !!response && response.ok && response.type === 'basic' && !response.redirected;
+function hasShell() { return !!BUILD_ID; }
+
+function isNetworkOnlyPath(path) {
+  return NETWORK_ONLY_PREFIXES.some(function (prefix) { return path === prefix || path.startsWith(prefix); });
+}
+
+async function sha256Hex(buffer) {
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  return Array.from(new Uint8Array(digest)).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+}
+
+function keptHeaders(response) {
+  const headers = new Headers();
+  KEPT_HEADERS.forEach(function (name) {
+    const value = response.headers.get(name);
+    if (value !== null) headers.set(name, value);
+  });
+  return headers;
+}
+
+// A network response worth storing for `path`, as a fresh Response over its checked bytes; else null.
+async function verifiedCopy(path, response) {
+  if (!response || !response.ok || response.type !== 'basic' || response.redirected) return null;
+  if (path === SHELL_PATH && response.headers.get('X-App-Page') !== APP_PAGE_SHELL) return null;
+  const body = await response.clone().arrayBuffer();
+  if (await sha256Hex(body) !== SHELL_FILES[path]) return null;
+  return new Response(body, { status: 200, headers: keptHeaders(response) });
 }
 
 // ---- Lifecycle ---------------------------------------------------------------
 
 self.addEventListener('install', (event) => {
+  self.skipWaiting();
+  if (!hasShell()) return;
   event.waitUntil((async () => {
     await caches.delete(SHELL_CACHE);
     const cache = await caches.open(SHELL_CACHE);
-    await cache.addAll(INERT_ASSETS);
-  })().catch(() => {}));
-  self.skipWaiting();
+    await Promise.all(Object.keys(SHELL_FILES).map(async (path) => {
+      const response = await fetch(path, { cache: 'reload', credentials: 'same-origin' });
+      const copy = await verifiedCopy(path, response);
+      if (!copy) throw new Error('shell file failed its check: ' + path);
+      await cache.put(path, copy);
+    }));
+  })());
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== SHELL_CACHE).map((k) => caches.delete(k))))
-  );
-  self.clients.claim();
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((key) => key !== SHELL_CACHE || !hasShell()).map((key) => caches.delete(key)));
+    await self.clients.claim();
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    windows.forEach((client) => {
+      try { client.postMessage({ type: 'mineru-sw-updated', build_id: BUILD_ID }); } catch (_ignore) { /* closed */ }
+    });
+  })());
+});
+
+// The page asks which build is serving it (sw_update.js), over a MessageChannel.
+self.addEventListener('message', (event) => {
+  const data = event.data || {};
+  if (data.type !== 'mineru-sw-build' || !event.ports || !event.ports[0]) return;
+  event.ports[0].postMessage({ type: 'mineru-sw-build', build_id: BUILD_ID });
 });
 
 // ---- Fetch -------------------------------------------------------------------
+
+async function shellResponse(path, request, isNavigation) {
+  const cache = await caches.open(SHELL_CACHE);
+  const cached = await cache.match(path);
+  if (cached) {
+    const body = await cached.clone().arrayBuffer();
+    if (await sha256Hex(body) === SHELL_FILES[path]) return cached;
+    await cache.delete(path);   // planted or corrupt: never served
+  }
+  try {
+    const response = await fetch(isNavigation ? path : request, { credentials: 'same-origin' });
+    const copy = await verifiedCopy(path, response);
+    if (copy) await cache.put(path, copy.clone());
+    return response;
+  } catch (offline) {
+    if (isNavigation) return new Response(OFFLINE_HTML, { status: 503, headers: OFFLINE_HEADERS });
+    throw offline;
+  }
+}
 
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-
+  if (url.search) return;
+  const path = url.pathname;
+  if (isNetworkOnlyPath(path)) return;
   if (request.mode === 'navigate') {
-    if (url.pathname !== SHELL_PATH) return;
-    event.respondWith(fetch(request).catch(() => new Response(OFFLINE_HTML, { status: 503, headers: OFFLINE_HEADERS })));
+    if (path !== SHELL_PATH) return;
+    if (!hasShell()) {
+      event.respondWith(fetch(request).catch(() => new Response(OFFLINE_HTML, { status: 503, headers: OFFLINE_HEADERS })));
+      return;
+    }
+    event.respondWith(shellResponse(SHELL_PATH, request, true));
     return;
   }
-
-  // Inert assets only (icons, manifest). Scripts, styles and everything else: plain network.
-  if (url.search || !INERT_ASSET_SET.has(url.pathname)) return;
-  event.respondWith((async () => {
-    const cache = await caches.open(SHELL_CACHE);
-    try {
-      const response = await fetch(request);
-      if (isCacheableResponse(response)) await cache.put(url.pathname, response.clone());
-      return response;
-    } catch (offline) {
-      const cached = await cache.match(url.pathname);
-      if (cached) return cached;
-      throw offline;
-    }
-  })());
+  if (!hasShell() || path === SHELL_PATH || !Object.prototype.hasOwnProperty.call(SHELL_FILES, path)) return;
+  event.respondWith(shellResponse(path, request, false));
 });
 
 // ---- Web Push: showNotification + notificationclick -------------------------

@@ -13,7 +13,7 @@ preview, else "Sent a photo" / "Sent a video".
   (`/usr/bin/python3`, the whole ambient env) with the body on STDIN
   (`--body-stdin`), so reply text never reaches argv or `ps`.
 - Logs carry counts and outcomes only: never previews, titles, or endpoints.
-- Started by server.main only when the passphrase gate is enabled. Each tick also
+- Started by server.main only when chat is allowed (gate on, or off by config). Each tick also
   refreshes the shared log head (`chat_log_head`), keeping the lock state current.
 
 Python 3.9, stdlib only.
@@ -233,7 +233,7 @@ class ChatPushNotifier:
 
 def start_chat_push_notifier(chat_dir: Optional[Path], presence: ChatPresenceTracker,
                              configured_title: str) -> Optional[ChatPushNotifier]:
-    """server.main hook: start the notifier (gate on, chat dir configured), else None."""
+    """server.main hook: start the notifier (chat allowed, chat dir configured), else None."""
     if chat_dir is None:
         return None
     notifier = ChatPushNotifier(chat_dir, presence, resolve_push_title(configured_title))

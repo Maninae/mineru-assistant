@@ -39,6 +39,12 @@ import server as server_module  # noqa: E402
 import unlock_gate  # noqa: E402
 from lib import chat_event_log  # noqa: E402
 
+
+def without_log_id(snapshot):
+    """The head snapshot minus `log_id` (asserted in test_chat_endpoints.EventsIdentityTest)."""
+    return {key: value for key, value in snapshot.items() if key != "log_id"}
+
+
 # The auditor's file names (probe_split_seed.py), plus a tab and DEL.
 HOSTILE_NAMES = [
     ("reports", "notes\r\n\r\n.txt"),
@@ -329,16 +335,16 @@ class R2N9RollbackTest(Round2Base):
         for _ in range(5):
             self.publish_lock_state("unlocked")
         head = chat_log_head.head_for(self.chat_dir)
-        self.assertEqual(head.snapshot(), {"last_seq": 5, "lock": "unlocked"})
+        self.assertEqual(without_log_id(head.snapshot()), {"last_seq": 5, "lock": "unlocked"})
         replacement = self.chat_dir / "replacement.jsonl"
         replacement.write_text(json.dumps({"v": 1, "seq": 1, "ts": 1.0, "type": "notice", "origin": "webchat",
                                            "meta": {"lock": "locked"}}) + "\n")
         os.chmod(replacement, 0o600)
         os.replace(replacement, self.chat_dir / chat_event_log.LOG_FILENAME)
         (self.chat_dir / chat_event_log.SEQ_FILENAME).write_text("1")
-        self.assertEqual(head.snapshot(), {"last_seq": 1, "lock": "locked"})
+        self.assertEqual(without_log_id(head.snapshot()), {"last_seq": 1, "lock": "locked"})
         self.publish_lock_state("unlocked")
-        self.assertEqual(head.snapshot(), {"last_seq": 2, "lock": "unlocked"})
+        self.assertEqual(without_log_id(head.snapshot()), {"last_seq": 2, "lock": "unlocked"})
 
 
 class R2N12Http09Test(Round2Base):

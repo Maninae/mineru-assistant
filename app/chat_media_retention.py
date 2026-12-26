@@ -1,6 +1,6 @@
 """Background retention for the web chat media store (app/CLAUDE.md contract #20, Retention).
 
-One daemon thread, started by server.main only when the passphrase gate is on:
+One daemon thread, started by server.main only when chat is allowed:
 it runs `chat_media_store.sweep_media` at start and every 10 minutes. The rules
 live in `lib/chat_media_sweep.py`. Logs carry counts only, and only when a pass
 removed something or failed.
@@ -60,7 +60,7 @@ class MediaRetentionThread:
 
 
 def start_media_retention(chat_dir: Optional[Path]) -> Optional[MediaRetentionThread]:
-    """server.main hook (gate on): start the sweeper, or None without a chat dir."""
+    """server.main hook (chat allowed): start the sweeper, or None without a chat dir."""
     if chat_dir is None:
         return None
     retention = MediaRetentionThread(chat_dir)

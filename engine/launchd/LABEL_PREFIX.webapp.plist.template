@@ -70,6 +70,11 @@
         <key>MINERU_SERVE_HOSTNAMES</key>
         <string>{{WEBAPP_SERVE_HOSTNAMES}}</string>
 {{/if}}
+{{#if WEBAPP_PASSPHRASE_GATE}}
+        <!-- auto (default) | off | on: see app/CLAUDE.md contract #12. off = no passphrase, chat on, tailnet only. -->
+        <key>MINERU_WEBAPP_PASSPHRASE_GATE</key>
+        <string>{{WEBAPP_PASSPHRASE_GATE}}</string>
+{{/if}}
         <key>WEBPUSH_KEYCHAIN_ACCOUNT</key>
         <string>{{KEYCHAIN_ACCOUNT}}</string>
         <key>WEBPUSH_KEYCHAIN_SERVICE</key>

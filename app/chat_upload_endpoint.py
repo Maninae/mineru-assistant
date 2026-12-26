@@ -124,7 +124,7 @@ def free_space_is_low() -> bool:
 
 def handle_chat_upload(_match, query: Dict, body=None, **_kwargs) -> Optional[Response]:
     """Streamed upload; returns None when the client vanished mid-body (no response is written)."""
-    if not unlock_gate.is_gate_enabled():
+    if not unlock_gate.chat_allowed():
         return unknown_route()
     parsed = parse_upload_query(query)
     if parsed is None:
@@ -194,6 +194,6 @@ def receive_and_finalize(body, kind: str, name: Optional[str], duration_hint: Op
 
 
 handle_chat_upload.streams_body = True
-handle_chat_upload.requires_gate = True
+handle_chat_upload.requires_chat = True
 handle_chat_upload.requires_origin = True
 handle_chat_upload.required_content_type = UPLOAD_CONTENT_TYPE

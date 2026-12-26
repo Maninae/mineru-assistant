@@ -1,6 +1,6 @@
 """Response and request-parsing helpers shared by the web chat routes (chat_endpoints.py).
 
-Every chat response is JSON and `Cache-Control: no-store`; a gate-off route is
+Every chat response is JSON and `Cache-Control: no-store`; a chat-not-allowed route is
 byte-identical to the dispatcher's own unknown-route 404.
 
 Python 3.9, stdlib only.
@@ -45,7 +45,7 @@ def chat_busy() -> Response:
 
 
 def unknown_route() -> Response:
-    """Byte-identical to the dispatcher's own 404 (gate off must look like no route)."""
+    """Byte-identical to the dispatcher's own 404 (chat not allowed must look like no route)."""
     return error_response(404, "not found")
 
 
