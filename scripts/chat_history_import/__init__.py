@@ -7,8 +7,10 @@ Run (dry run first; it writes nothing):
         --transcripts <workspace>/memory/daily \\
         --dry-run
 
-then the same without `--dry-run`. `<engine>` is the engine checkout (the folder holding `lib/`,
-`app/` and `scripts/`); the chat dir is the web chat's `MINERU_CHAT_DIR` (Landline's
+then the same without `--dry-run`. Run it from the engine checkout (`cd <engine>`), or from any
+folder without its own `lib/`: `python -m` puts the current folder first on `sys.path`, so from
+the workspace root Python would import the workspace's `lib/` instead of the engine's.
+`<engine>` is the engine checkout (the folder holding `lib/`, `app/` and `scripts/`); the chat dir is the web chat's `MINERU_CHAT_DIR` (Landline's
 `webchat.state_dir`). Undo with `--remove` (moves the store aside, never deletes) or
 `trash <chat dir>/history/imported.jsonl`.
 

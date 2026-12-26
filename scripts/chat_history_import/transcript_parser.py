@@ -21,7 +21,8 @@ preamble. Rules:
   - Forged headers: owner text is logged raw, so a pasted line shaped `**<agent>** (HH:MM): ` would
     start a fake assistant entry. An agent entry longer than MAX_ASSISTANT_BODY_CHARS (203, the
     daemon's own maximum) is therefore not a header: that line and its body stay in the entry
-    before it (`refused_long_assistant`). A forgery is thus limited to 203 characters.
+    before it (`refused_long_assistant`). The limit is per forged entry: each forged assistant
+    entry is at most 203 characters, but pasted text can still hold several of them.
   - Format limit: any other body line that looks like `**Name** (HH:MM): ` starts a new entry (the
     daemon's format has no escaping). With an unknown name the rest of the real entry is then
     counted as `skipped_unknown_name`.
@@ -156,23 +157,30 @@ class Segment:
         self.name, self.hh, self.mm = name, hh, mm
         self.header_end = header_end
         self.parts: List = [header_line]
-        self.text_length = len(header_line)    # len("\n".join(all lines))
-        self.trailing_blank_length = 0          # chars after the last non-blank line (header line counts)
+        self.text_length = len(header_line)                # len("\n".join(all lines)), header line whole
+        self.content_end = len(header_line)               # text_length up to the last non-blank line
+        # Whether the BODY (the header line's text after `**Name** (HH:MM): `, then the other lines)
+        # has a non-blank line yet: the body of `**X** (10:00): <spaces>` is "", length 0.
+        self.body_has_content = bool(header_line[header_end:].strip())
 
     def append_line(self, line: str) -> None:
         self.parts.append(line)
         self.text_length += 1 + len(line)
-        self.trailing_blank_length = 0 if line.strip() else self.trailing_blank_length + 1 + len(line)
+        if line.strip():
+            self.content_end = self.text_length
+            self.body_has_content = True
 
     def fold_in(self, other: "Segment") -> None:
         """Append `other`'s whole text (its header line included) as plain lines of this entry."""
         self.parts.append(other)
         self.text_length += 1 + other.text_length
-        self.trailing_blank_length = other.trailing_blank_length   # other's header line is non-blank
+        # other's header line is non-blank, so its last non-blank line is the new last one.
+        self.content_end = self.text_length - (other.text_length - other.content_end)
+        self.body_has_content = True
 
     def body_length(self) -> int:
-        """Length of the body after its trailing blank lines are stripped (header text excluded)."""
-        return max(0, self.text_length - self.trailing_blank_length - self.header_end)
+        """Exactly len(self.body()): the body with trailing blank lines stripped, header text excluded."""
+        return self.content_end - self.header_end if self.body_has_content else 0
 
     def lines(self) -> List[str]:
         flat: List[str] = []

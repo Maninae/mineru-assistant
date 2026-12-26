@@ -18,9 +18,10 @@
  *   fetched page waits while a finger is down or scroll events are still arriving
  *   (SCROLL_IDLE_MS), then goes in with its correction in one task. Never fights a flick. A touch
  *   silent for TOUCH_STALE_MS counts as over (a lost touchend cannot hold a page forever).
- * - Edge row above the log: fixed height in every state (no shift when its text changes):
+ * - Edge row above the log (visibility owned here, never by CSS `:has()`): fixed height in every
+ *   state (no shift when its text changes):
  *   blank while more may exist, "Loading earlier messages" while fetching, "Start of history"
- *   at the end; hidden only when history is unavailable (404/400) or the log is empty (CSS).
+ *   at the end; hidden only when history is unavailable (404/400) or the log has no rows.
  * - Errors: 429/503/5xx/network retry: Retry-After sets the pace (1-60 s, backoff not grown),
  *   else backoff 1, 2, 4 ... 30 s; 401 hands the
  *   page to the lock screen (deps.onFatal('locked')); 404/400 stop quietly. A request still open
@@ -126,7 +127,14 @@
         retry.addEventListener('click', resume);
         edge.appendChild(retry);
       }
-      edge.hidden = stateName === 'off';   // an empty chat hides it in CSS (`:has(.chat-log:empty)`)
+      refreshEdgeVisibility();
+    }
+
+    // Hidden when history is unavailable or the log has no rows yet (then the empty-chat note shows).
+    // Owned here, not by a CSS `:has()` rule: Playwright's WebKit left that rule's box stale at 0 x 0.
+    function refreshEdgeVisibility() {
+      const hide = edge.dataset.state === 'off' || !log.firstElementChild;
+      if (edge.hidden !== hide) edge.hidden = hide;
     }
     setEdge('more');
 
@@ -375,6 +383,8 @@
         if (meta && typeof meta === 'object' && 'lock' in meta) return;
         if (minSeq === null || event.seq < minSeq) minSeq = event.seq;
       });
+      // The first rows can show the edge row above them: keep the visible row where it is.
+      if (edge.hidden && edge.dataset.state !== 'off' && log.firstElementChild) anchored(refreshEdgeVisibility);
       if (initial) tailLoaded = true;
       scheduleCheck();
     }

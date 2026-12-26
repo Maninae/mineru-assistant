@@ -51,7 +51,6 @@
   color: var(--text-muted);
 }
 .chat-history-edge[hidden] { display: none; }
-.chat-thread:has(> .chat-log:empty) > .chat-history-edge { display: none; }
 
 /* Plain-text assistant bubbles (imported rows, unparseable markdown): keep the line breaks. */
 .chat-bubble.chat-plain { white-space: pre-wrap; }
@@ -60,6 +59,7 @@
   font: inherit;
   color: var(--text-secondary);
   font-weight: 600;
-  padding: 6px 4px;
-  margin: -6px 0;
+  min-height: 44px;   /* touch target; negative margins keep the row 32px tall */
+  padding: 0 8px;
+  margin: -6px -4px;
 }

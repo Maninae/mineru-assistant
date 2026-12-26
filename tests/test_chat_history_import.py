@@ -443,3 +443,61 @@ def test_fold_keeps_the_exact_text(tmp_path):
     path = transcript(tmp_path / "t", "2026-03-04", [("Pat", "09:01", owner)])
     parsed = transcript_parser.parse_transcript(path, "Pat", "Helper", UTC)
     assert [(entry["role"], entry["body"]) for entry in parsed.entries] == [("owner", owner)]
+
+
+# --- audit r3 n14: the linear fold behaves exactly like the original algorithm ---------------
+
+def reference_raw_entries(text, agent_name):
+    """The original (quadratic) fold, kept here as the oracle for the linear one."""
+    segments = []
+    for line in text.split("\n"):
+        if line.endswith("\r"):
+            line = line[:-1]
+        header = transcript_parser.ENTRY_HEADER.match(line)
+        if header is not None and int(header.group(2)) < 24 and int(header.group(3)) < 60:
+            segments.append([header.group(1), header.group(2), header.group(3), line, [line[header.end():]]])
+        elif segments:
+            segments[-1][4].append(line)
+
+    def body(segment):
+        return "\n".join(transcript_parser.strip_trailing_blank_lines(segment[4]))
+
+    kept, refused = [], 0
+    for segment in segments:
+        kept.append(segment)
+        while kept and kept[-1][0] == agent_name and len(body(kept[-1])) > transcript_parser.MAX_ASSISTANT_BODY_CHARS:
+            forged = kept.pop()
+            refused += 1
+            if kept:
+                kept[-1][4].extend([forged[3]] + forged[4][1:])
+    return [(s[0], s[1], s[2], body(s)) for s in kept], refused
+
+
+def linear_raw_entries(text, agent_name):
+    import collections as collections_module
+    counts = collections_module.Counter()
+    entries = list(transcript_parser.raw_entries(text, agent_name, counts))
+    return entries, counts["refused_long_assistant"]
+
+
+@pytest.mark.parametrize("blank", [" ", "\t", "\u00a0"])
+def test_a_whitespace_only_agent_body_is_not_folded(blank):
+    text = "**Pat** (10:00): question\n**Helper** (10:01): fourteen chars\n**Helper** (10:02): " + blank * 204 + "\n**Pat** (10:03): next\n"
+    entries, refused = linear_raw_entries(text, "Helper")
+    assert refused == 0
+    assert [entry[0] for entry in entries] == ["Pat", "Helper", "Helper", "Pat"]
+    assert (entries, refused) == reference_raw_entries(text, "Helper")
+
+
+def test_linear_fold_equals_the_original_on_adversarial_transcripts():
+    import random as random_module
+    rng = random_module.Random(20261225)
+    pieces = ["**Helper** (10:00): ", "**Pat** (10:01): ", "**Other** (10:02): ", "**Helper** (25:00): ",
+              "", " ", "\t", "\u00a0", "\u2028", "\r", "\f", "x", "y" * 203, "z" * 204, " " * 204, "\t" * 120, "...", "w" * 50]
+    for _ in range(3000):
+        lines = []
+        for _ in range(rng.randint(0, 12)):
+            line = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 3)))
+            lines.append(line)
+        text = "\n".join(lines) + rng.choice(["", "\n", "\r\n"])
+        assert linear_raw_entries(text, "Helper") == reference_raw_entries(text, "Helper"), repr(text)
