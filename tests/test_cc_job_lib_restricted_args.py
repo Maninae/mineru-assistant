@@ -42,9 +42,9 @@ def run_lib(tmp_path, snippet, extra_env=None):
 
 
 def test_default_command_line_is_the_legacy_one(tmp_path):
-    _completed, lines = run_lib(tmp_path, 'run_cc_job "x-job" "claude-sonnet-5-5" "recurring/x.md" || true')
+    _completed, lines = run_lib(tmp_path, 'run_cc_job "x-job" "claude-sonnet-5-6" "recurring/x.md" || true')
     assert lines[0] == str(tmp_path.resolve()) or lines[0] == str(tmp_path)
-    assert lines[1:] == ["--permission-mode", "bypassPermissions", "--model", "claude-sonnet-5-5", "--verbose", "--print",
+    assert lines[1:] == ["--permission-mode", "bypassPermissions", "--model", "claude-sonnet-5-6", "--verbose", "--print",
                          "Read recurring/x.md and execute the job."]
 
 
@@ -77,9 +77,9 @@ def test_other_triggers_never_set_the_restricted_variables(trigger):
 
 
 @pytest.mark.parametrize("name,model,instruction", [
-    ("model-watch", "claude-sonnet-5-5", "recurring/model-watch.md"),
-    ("news-brief", "claude-sonnet-5-5", "recurring/news-brief.md"),
-    ("inbox-triage", "claude-sonnet-5-5", "recurring/inbox-triage.md"),
+    ("model-watch", "claude-sonnet-5-6", "recurring/model-watch.md"),
+    ("news-brief", "claude-sonnet-5-6", "recurring/news-brief.md"),
+    ("inbox-triage", "claude-sonnet-5-6", "recurring/inbox-triage.md"),
 ])
 def test_other_triggers_end_to_end_keep_the_legacy_command_line(tmp_path, name, model, instruction):
     stub, record = make_stub(tmp_path)
