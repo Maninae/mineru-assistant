@@ -62,6 +62,14 @@ class ClientBehaviourTest(unittest.TestCase):
 
 @unittest.skipIf(NODE is None, "node is not installed")
 class MediaQueueBehaviourTest(unittest.TestCase):
+    def test_letterbox_backdrop_reuses_the_photos_blob(self):
+        result = run_harness("mirrorPhoto")
+        self.assertEqual(result["beforeLoad"], "")
+        self.assertEqual(result["afterLoad"], {"same": True, "blob": True})
+        self.assertTrue(result["lateSame"])
+        self.assertEqual(result["fetches"], 1)
+        self.assertTrue(result["revokedAfterBothLeft"])
+
     def test_one_media_id_is_fetched_once_and_its_blob_lives_until_the_last_element(self):
         result = run_harness("sharedBlob")
         self.assertEqual((result["fetches"], result["distinct"], result["created"]), (1, 1, 1))

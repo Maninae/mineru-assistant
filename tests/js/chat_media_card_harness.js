@@ -8,7 +8,9 @@ const { installDom } = require('./dom_stub');
 const jsDir = process.argv[2];
 installDom();
 window.MineruChatMediaTray = { formatDuration: String, formatSize: String };
-window.MineruChatMediaQueue = { loadAudio() {}, loadPhoto() {}, loadVideo() {}, currentSource() { return ''; } };
+const mirrored = [];
+window.MineruChatMediaQueue = { loadAudio() {}, loadPhoto() {}, loadVideo() {}, currentSource() { return ''; },
+  mirrorPhoto(img, follower) { mirrored.push([img.className, follower.className]); } };
 window.MineruChatRender = {
   el(tag, className, text) {
     const node = document.createElement(tag);
@@ -32,6 +34,8 @@ function describe(row) {
     cardChildren: card ? card.children.map((c) => c.className) : null,
     tileAspects: tiles.map((t) => t.style.aspectRatio || null),
     tallImages: row.querySelectorAll('.chat-photo-img').map((img) => img.classes.has('tall')),
+    letterboxed: tiles.map((t) => t.classes.has('letterbox')),
+    tileChildren: tiles.map((t) => t.children.map((c) => c.className)),
   };
 }
 
@@ -41,6 +45,22 @@ const out = {
   panorama: describe(M.buildOwnerMediaRow('', 100, [photo(3, 4000, 500)], 'client-0003')),
   unknown_size: describe(M.buildOwnerMediaRow('', 100, [{ media_id: id(4), kind: 'photo' }], 'client-0004')),
   two_photos: describe(M.buildOwnerMediaRow('Two', 100, [photo(5, 900, 1600), photo(6, 1600, 900)], 'client-0005')),
+  three_portraits: describe(M.buildOwnerMediaRow('', 100, [photo(13, 900, 1200), photo(14, 900, 1200), photo(15, 900, 1200)], 'client-0013')),
+  within_4_5: describe(M.buildOwnerMediaRow('', 100, [photo(8, 800, 1000)], 'client-0008')),
+  screenshot_pair: describe(M.buildOwnerMediaRow('', 100, [photo(9, 1206, 2622), photo(10, 1600, 900)], 'client-0009')),
   assistant_event: describe(M.buildMediaEventRow({ body: 'Here', meta: { media_id: id(7), kind: 'photo', width: 600, height: 1200 } }, 100)),
 };
+const lbRow = M.buildOwnerMediaRow('', 100, [photo(11, 1206, 2622)], 'client-0011');
+const lbTile = lbRow.querySelector('.chat-photo-tile');
+const lbImg = lbTile.children.find((c) => c.classes.has('chat-photo-img'));
+const lbBackdrop = lbTile.children.find((c) => c.classes.has('chat-photo-backdrop'));
+out.backdrop_mirrors_photo = { calls: mirrored.slice(-1), hidden: lbBackdrop.attributes['aria-hidden'],
+  before: lbTile.children.indexOf(lbBackdrop) < lbTile.children.indexOf(lbImg) };
+// No stored size: the 4:3 box stays; a photo that turns out taller switches to the letterbox on load.
+const unknownRow = M.buildOwnerMediaRow('', 100, [{ media_id: id(12), kind: 'photo' }], 'client-0012');
+const unknownTile = unknownRow.querySelector('.chat-photo-tile');
+const unknownImg = unknownTile.children.find((c) => c.classes.has('chat-photo-img'));
+unknownImg.naturalWidth = 600; unknownImg.naturalHeight = 1300; unknownImg.src = 'blob:u';
+unknownImg.dispatch('load');
+out.unknown_tall_on_load = { aspect: unknownTile.style.aspectRatio, letterbox: unknownTile.classes.has('letterbox') };
 process.stdout.write(JSON.stringify(out));

@@ -337,8 +337,27 @@
 .chat-media-card > .chat-bubble.chat-menu-target { transform: none; filter: none; }
 .chat-media-card:has(> .chat-pressing),
 .chat-media-card:has(> .chat-menu-target) { transform: scale(0.97); filter: brightness(0.93); }
-/* A cropped portrait (capped at 1:1) shows its top: screenshots read top down. */
+/* A mildly tall grid tile crops from the top: screenshots read top down. */
 .chat-photo-img.tall { object-position: top; }
+/* A single photo is never cropped: contained, and letterboxed when it does not fit (below). */
+.chat-photo-grid[data-count="1"] .chat-photo-img { object-fit: contain; }
+/* Letterbox (chat_media_render.js): the photo whole, centered, over a blurred and slightly
+   darkened copy. The copy reaches 3 blur radii past every tile edge (the tile clips it), since a
+   blur fades its own edge inward and a percentage scale is too little on narrow grid tiles.
+   A static filter on one image layer: it paints when its tile paints, near view only. */
+.chat-photo-tile.letterbox { isolation: isolate; --chat-letterbox-blur: 20px; }
+.chat-photo-tile.letterbox .chat-photo-img { position: relative; object-fit: contain; }
+.chat-photo-backdrop {
+  position: absolute;
+  inset: calc(-3 * var(--chat-letterbox-blur));
+  width: calc(100% + 6 * var(--chat-letterbox-blur));
+  height: calc(100% + 6 * var(--chat-letterbox-blur));
+  max-width: none;
+  object-fit: cover;
+  filter: blur(var(--chat-letterbox-blur)) saturate(1.15) brightness(0.82);
+  pointer-events: none;
+}
+.chat-photo-backdrop:not([src]) { display: none; }
 /* The grid / video is a .chat-bubble only for the long-press and swipe hooks: no bubble padding or text styles. */
 .chat-bubble.chat-media-bubble { padding: 0; max-width: none; white-space: normal; }
 .chat-row.has-media > .chat-caption { margin-top: 3px; }
@@ -362,6 +381,7 @@
 .chat-photo-grid[data-count="3"],
 .chat-photo-grid[data-count="4"] { grid-template-columns: repeat(2, 1fr); }
 .chat-photo-grid[data-count="3"] > .chat-photo-tile:first-child { grid-column: 1 / -1; aspect-ratio: 2 / 1; }
+/* Tile aspects are mirrored in chat_media_render.js gridTileAspect (the letterbox decision). */
 /* 5-10: rows of 3 on a 6-column grid; a remainder becomes rows of 2 (3:2 tiles keep the row height), never a gap. */
 .chat-photo-grid[data-count="5"], .chat-photo-grid[data-count="6"], .chat-photo-grid[data-count="7"],
 .chat-photo-grid[data-count="8"], .chat-photo-grid[data-count="9"], .chat-photo-grid[data-count="10"] {

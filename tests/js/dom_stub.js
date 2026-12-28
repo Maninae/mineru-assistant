@@ -60,6 +60,13 @@ class StubElement {
     return old;
   }
   remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  insertBefore(child, before) {
+    if (!before) return this.appendChild(child);
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.children.splice(this.children.indexOf(before), 0, child);
+    return child;
+  }
   replaceChildren(...nodes) {
     this.children.slice().forEach((child) => this.removeChild(child));
     nodes.forEach((node) => this.appendChild(node));

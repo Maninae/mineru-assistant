@@ -8,8 +8,8 @@ Under node (tests/js/*_harness.js on stub DOMs):
   fingers, a desktop pointer, or content that can still scroll sideways; a hidden page resets.
 - chat_step_lines.js: every label Landline emits today maps to a kind, a plain label and a short
   detail; consecutive same steps merge; the render module's block is always open.
-- chat_media_render.js: photos sit in one card with the caption; a single photo is 1:1 to 3:1 from
-  stored dimensions; portraits crop from the top.
+- chat_media_render.js: photos sit in one card with the caption; a single photo's box is 4:5 to 3:1
+  from stored dimensions; a taller photo is shown whole over a blurred copy (never cropped).
 Statically: no time inside the meta line, the copy icon's label and 44 pt target, the selection
 scope, compact typing mode staying out of chat_viewport.js's sizing, and the script order.
 """
@@ -175,11 +175,44 @@ class PhotoCardUnderNode(unittest.TestCase):
                                                "chat-bubble owner-bubble chat-caption"])
         self.assertEqual(self.results["assistant_event"]["cardChildren"][1], "chat-bubble assistant-bubble chat-caption")
 
-    def test_single_photo_is_never_taller_than_wide_and_reserved_before_load(self):
-        self.assertEqual(self.results["portrait_caption"]["tileAspects"], ["1"])
+    def test_single_photo_box_is_4_5_to_3_1_and_reserved_before_load(self):
+        self.assertEqual(self.results["portrait_caption"]["tileAspects"], ["0.8"])
+        self.assertEqual(self.results["within_4_5"]["tileAspects"], ["0.8"])
         self.assertAlmostEqual(float(self.results["wide_no_caption"]["tileAspects"][0]), 2000 / 900)
         self.assertEqual(self.results["panorama"]["tileAspects"], ["3"])
         self.assertAlmostEqual(float(self.results["unknown_size"]["tileAspects"][0]), 4 / 3)
+
+    def test_taller_than_4_5_is_shown_whole_over_a_blurred_copy(self):
+        portrait = self.results["portrait_caption"]
+        self.assertEqual(portrait["letterboxed"], [True])
+        self.assertEqual(portrait["tileChildren"], [["chat-photo-backdrop", "chat-photo-img"]])
+        self.assertEqual(portrait["tallImages"], [False])   # never cropped, so no top anchoring
+        for key in ("within_4_5", "wide_no_caption", "unknown_size"):
+            with self.subTest(key):
+                self.assertEqual(self.results[key]["letterboxed"], [False])
+        self.assertEqual(self.results["panorama"]["letterboxed"], [True])   # wider than 3:1: whole, never cropped
+        self.assertEqual(self.results["backdrop_mirrors_photo"],
+                         {"calls": [["chat-photo-img", "chat-photo-backdrop"]], "hidden": "true", "before": True})
+        queue = read("js/chat_media_queue.js")
+        mirror = queue[queue.index("function mirrorPhoto("):queue.index("function currentSource(")]
+        self.assertIn("const url = ownedUrlByElement.get(img);", mirror)   # only the URL the queue handed out
+        self.assertNotIn("getAttribute", mirror)
+        self.assertEqual(self.results["unknown_tall_on_load"], {"aspect": str(4 / 3), "letterbox": True})
+        css = read("css/chat_media.css")
+        self.assertIn(".chat-photo-tile.letterbox .chat-photo-img { position: relative; object-fit: contain; }", css)
+        self.assertIn('.chat-photo-grid[data-count="1"] .chat-photo-img { object-fit: contain; }', css)
+        backdrop = css_block(css, ".chat-photo-backdrop {")
+        self.assertIn("filter: blur(var(--chat-letterbox-blur))", backdrop)
+        # Reaches 3 blur radii past the tile edge, so the blur's own soft edge is clipped away.
+        self.assertIn("inset: calc(-3 * var(--chat-letterbox-blur));", backdrop)
+        self.assertNotIn("transform", backdrop)
+
+    def test_grid_tiles_letterbox_only_very_tall_photos(self):
+        self.assertEqual(self.results["screenshot_pair"]["letterboxed"], [True, False])
+        self.assertEqual(self.results["two_photos"]["letterboxed"], [False, False])
+        self.assertEqual(self.results["two_photos"]["tallImages"], [True, False])   # mild crop, from the top
+        # A 3:4 photo in the 2:1 first tile of three would keep 37% of itself: letterboxed. The square ones crop.
+        self.assertEqual(self.results["three_portraits"]["letterboxed"], [True, False, False])
 
     def test_card_corners_and_mark_placement(self):
         css = read("css/chat_media.css")
@@ -187,11 +220,6 @@ class PhotoCardUnderNode(unittest.TestCase):
         self.assertIn(".chat-row .chat-media-card > .chat-media-bubble { width: 100%; border-radius: 0; }", css)
         # The delivery mark sits beside the card, so the row never grows or shrinks with it.
         self.assertIn(".chat-row.owner.has-media:has(> .chat-media-card):not(.failed) {", css)
-
-    def test_portraits_crop_from_the_top(self):
-        self.assertEqual(self.results["portrait_caption"]["tallImages"], [True])
-        self.assertEqual(self.results["two_photos"]["tallImages"], [True, False])
-        self.assertIn(".chat-photo-img.tall { object-position: top; }", read("css/chat_media.css"))
 
 
 class DeclutterStaticChecks(unittest.TestCase):

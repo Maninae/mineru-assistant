@@ -416,6 +416,19 @@
     audio.src = mediaUrl(mediaId);
   }
 
+  // A decorative copy of a photo (the letterbox's blurred backdrop) shows exactly what its photo shows:
+  // the same blob URL, once loaded, never a second fetch. The photo element owns the URL, and the two
+  // sit in one tile, so the copy never outlives it.
+  function mirrorPhoto(img, follower) {
+    // Only the URL the queue handed the photo (every path that sets its src adopts it first).
+    function copy() {
+      const url = ownedUrlByElement.get(img);
+      if (url) follower.src = url;
+    }
+    if (img.complete && img.naturalWidth) copy();
+    img.addEventListener('load', copy);
+  }
+
   // What the viewer should open for a tile's <img>: its blob if loaded, else the server URL.
   function currentSource(img, mediaId) {
     return ownedUrlByElement.get(img) || (MEDIA_ID_PATTERN.test(mediaId) ? mediaUrl(mediaId) : null);
@@ -435,7 +448,7 @@
   document.addEventListener('visibilitychange', function () { if (!document.hidden) pump(); });
 
   window.MineruChatMediaQueue = {
-    loadPhoto, loadVideo, loadAudio, currentSource, registerLocalPreview, holdLocal, releaseLocal, handOff,
+    loadPhoto, loadVideo, loadAudio, currentSource, mirrorPhoto, registerLocalPreview, holdLocal, releaseLocal, handOff,
     awaitSend, markSent, setUnauthorizedHandler, debugCounts, mediaUrl,
   };
 })();

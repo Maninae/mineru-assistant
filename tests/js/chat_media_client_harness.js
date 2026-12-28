@@ -234,7 +234,32 @@ async function nearWatcherScenario() {
   return { watchingBefore, watchingAfter: Q.debugCounts().nearWatchers, disconnects };
 }
 
-const scenarios = { queue: queueScenario, handoff: handOffScenario, quote: quoteScenario,
+// The letterbox backdrop follows its photo: the photo's own blob URL on load, no second fetch, no URL
+// before the photo has one, and the URL revoked only once both have left.
+async function mirrorPhotoScenario() {
+  const Q = loadQueue();
+  let fetches = 0;
+  global.fetch = async () => { fetches += 1; await new Promise((r) => setTimeout(r, 30)); return response(200); };
+  const img = element();
+  const backdrop = element();
+  Q.loadPhoto(img, id(8), img, { onExpired() {} });
+  Q.mirrorPhoto(img, backdrop);
+  const beforeLoad = backdrop.src;
+  await settle(() => img.src.indexOf('blob:') === 0, 5000);
+  img.handlers.load();   // the browser's load event for the photo
+  const afterLoad = { same: backdrop.src === img.src, blob: backdrop.src.indexOf('blob:') === 0 };
+  // A second backdrop attached after the photo already loaded copies at once.
+  const late = element();
+  Object.assign(img, { complete: true, naturalWidth: 10 });
+  Q.mirrorPhoto(img, late);
+  img.isConnected = false;
+  backdrop.isConnected = false;
+  late.isConnected = false;
+  removeNodes();
+  return { beforeLoad, afterLoad, lateSame: late.src === img.src, fetches, revokedAfterBothLeft: !liveUrls.has(img.src) };
+}
+
+const scenarios = { mirrorPhoto: mirrorPhotoScenario, queue: queueScenario, handoff: handOffScenario, quote: quoteScenario,
   sharedBlob: sharedBlobScenario, unauthorized: unauthorizedScenario, awaitSend: awaitSendScenario,
   slowLink: slowLinkScenario, nearWatcher: nearWatcherScenario };
 scenarios[scenario]().then((result) => { console.log(JSON.stringify(result)); process.exit(0); },

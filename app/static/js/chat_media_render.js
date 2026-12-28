@@ -21,7 +21,9 @@
  *   exactly the transcript). Line breaks and whitespace runs collapse to single spaces
  *   (whisper's one-segment-per-line output), so the text reads and copies as one paragraph.
  * - Photos and videos sit in one rounded card with their caption (buildMediaCard); a single
- *   photo keeps its aspect between 1:1 and 3:1 (taller ones are cropped from the top).
+ *   photo's box keeps its aspect between 4:5 and 3:1 and the photo is never cropped: one that does
+ *   not fit is shown whole over a blurred copy of itself (letterbox). Grid tiles crop, except a
+ *   photo that would lose more than half of itself in its tile.
  * - Long-press (chat_bubble_actions.js) works on media rows because the
  *   photo grid and the video wrapper carry `.chat-bubble chat-media-bubble`. Each media
  *   bubble sets mineruCopySource (the caption, or '' so Copy is hidden) and
@@ -36,10 +38,44 @@
   const KINDS = ['photo', 'video', 'voice', 'document'];
   const TRANSCRIBING_WINDOW_SECONDS = 10 * 60;
   const DEFAULT_PHOTO_ASPECT = 4 / 3;
-  // A single photo is drawn at its own aspect, but never taller than wide (a portrait screenshot
-  // would push the conversation off screen) and never wider than this panorama limit.
-  const SINGLE_PHOTO_MIN_ASPECT = 1;
+  // A single photo's box keeps the photo's own aspect between 4:5 and 3:1, so a portrait screenshot
+  // cannot push the conversation off screen. A single photo is never cropped: one that does not fit
+  // its box (taller than 4:5, wider than 3:1) is shown whole over a blurred copy of itself (the
+  // letterbox, Telegram style); inside the small tolerance it is simply contained.
+  const SINGLE_PHOTO_MIN_ASPECT = 4 / 5;
   const SINGLE_PHOTO_MAX_ASPECT = 3;
+  const ASPECT_EPSILON = 0.02;
+  // Grid tiles crop (cover) unless the photo would lose more than half of its height or width in
+  // its tile: then the letterbox.
+  const GRID_LETTERBOX_BELOW_FILL = 1 / 2;
+
+  // Each grid tile's aspect, mirroring chat_media.css (.chat-photo-grid[data-count=...] rules):
+  // square, except the first of 3 (2:1) and the 3:2 tiles of a short last row (5, 7, 8, 10 photos).
+  function gridTileAspect(count, index) {
+    if (count === 3 && index === 0) return 2;
+    const wideTail = { 5: 2, 7: 4, 8: 2, 10: 4 }[count] || 0;
+    return index >= count - wideTail ? 3 / 2 : 1;
+  }
+
+  // Share of the photo a cover fit keeps visible (1 = nothing cropped).
+  function coverFill(photoAspect, boxAspect) {
+    return Math.min(photoAspect / boxAspect, boxAspect / photoAspect);
+  }
+
+  // Letterbox: the photo whole (contain) above a blurred, scaled cover copy that fills the sides.
+  // The copy reuses the photo's own blob URL once it has loaded (chat_media_queue.js mirrorPhoto: no
+  // second fetch, never a URL from event data), and the blur is static, so it paints once.
+  function letterbox(tile, img) {
+    if (tile.classList.contains('letterbox')) return;
+    tile.classList.add('letterbox');
+    const backdrop = el('img', 'chat-photo-backdrop');
+    backdrop.alt = '';
+    backdrop.setAttribute('aria-hidden', 'true');
+    backdrop.decoding = 'async';
+    backdrop.draggable = false;
+    tile.insertBefore(backdrop, img);
+    Q().mirrorPhoto(img, backdrop);
+  }
   const SCRUBBER_STEPS = 1000;
   const TRANSCRIPT_CLAMP_LINES = 4;   // mirrored by -webkit-line-clamp in chat_media.css
 
@@ -94,23 +130,36 @@
       tile.type = 'button';
       tile.setAttribute('aria-label', count > 1 ? 'Photo ' + (index + 1) + ' of ' + count : 'Photo');
       const aspect = photo.width && photo.height ? photo.width / photo.height : null;
-      if (count === 1) {
-        // Known before the image loads, so the row never jumps (fast start, appear motion).
-        tile.style.aspectRatio = String(Math.min(Math.max(aspect || DEFAULT_PHOTO_ASPECT, SINGLE_PHOTO_MIN_ASPECT),
-          SINGLE_PHOTO_MAX_ASPECT));
-      }
       const img = el('img', 'chat-photo-img');
-      // A cropped portrait shows its top (screenshots read top down); the viewer shows it whole.
-      if (aspect !== null && aspect < 1) img.classList.add('tall');
       img.alt = '';
       img.decoding = 'async';
       img.draggable = false;
       images.push(img);
       tile.appendChild(img);
+      if (count === 1) {
+        // Known before the image loads, so the row never jumps (fast start, appear motion).
+        const boxAspect = Math.min(Math.max(aspect || DEFAULT_PHOTO_ASPECT, SINGLE_PHOTO_MIN_ASPECT), SINGLE_PHOTO_MAX_ASPECT);
+        tile.style.aspectRatio = String(boxAspect);
+        if (aspect !== null && Math.abs(aspect - boxAspect) > ASPECT_EPSILON) letterbox(tile, img);
+        if (aspect === null) {
+          // No stored size: the box stays put; a photo that turns out not to fit it gets the letterbox.
+          img.addEventListener('load', function () {
+            if (img.naturalWidth && Math.abs(img.naturalWidth / img.naturalHeight - boxAspect) > ASPECT_EPSILON) {
+              letterbox(tile, img);
+            }
+          });
+        }
+      } else if (aspect !== null) {
+        const tileAspect = gridTileAspect(count, index);
+        if (coverFill(aspect, tileAspect) < GRID_LETTERBOX_BELOW_FILL) letterbox(tile, img);
+        else if (aspect < tileAspect) img.classList.add('tall');   // a mild crop keeps the top: screenshots read top down
+      }
       Q().loadPhoto(img, photo.media_id, tile, { onExpired: function () {
         if (tile.classList.contains('expired')) return;
         tile.classList.add('expired');
         tile.disabled = true;
+        tile.classList.remove('letterbox');
+        tile.querySelectorAll('.chat-photo-backdrop').forEach(function (node) { node.remove(); });
         img.remove();
         tile.appendChild(buildExpired());
       } });
