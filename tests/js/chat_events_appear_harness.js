@@ -29,7 +29,10 @@ require(path.join(process.argv[2], 'chat_events.js'));
 const log = named('chat-log');
 function freshState() {
   return { replaying: false, logTarget: null, olderReplay: false, last: { dayKey: null, side: null, ts: 0, row: null },
-    turns: new Map(), mirroredStatus: new Map(), owner: { applyMarker() {} } };
+    turns: new Map(), mirroredStatus: new Map(), owner: {
+      applyMarker() {},
+      rowForUserMsg(event) { results.prepare_before_user_row = results.prepare_before_user_row || calls.prepare > 0; return named('owner:' + event.body); },
+    } };
 }
 
 function run(label, setup, events) {
@@ -51,4 +54,5 @@ run('telegram_live', function () {}, [{ type: 'bubble_final', body: 'tg', ts: 10
 run('telegram_replaying', function (state) { state.replaying = true; },
   [{ type: 'bubble_final', body: 'tg', ts: 102, origin: 'telegram' }]);
 run('imported', function () {}, [{ type: 'bubble_final', body: 'old', ts: 50, origin: 'import' }]);
+run('user_msg_live', function () {}, [{ type: 'user_msg', body: 'echo', ts: 103, origin: 'webchat', meta: {} }]);
 process.stdout.write(JSON.stringify(results));

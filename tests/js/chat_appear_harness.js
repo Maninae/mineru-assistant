@@ -14,11 +14,10 @@ function makeRow(name, offsetTop) {
   return {
     name: name, offsetTop: offsetTop, offsetHeight: 50, animations: [],
     animate(keyframes, options) {
-      const record = { keyframes: keyframes, options: options, finished: false, cancelled: false, progress: 0 };
+      const record = { keyframes: keyframes, options: options, finished: false, cancelled: false };
       let resolve;
       const animation = {
         finished: new Promise(function (done) { resolve = done; }),
-        effect: { getComputedTiming() { return { progress: record.cancelled || record.finished ? null : record.progress }; } },
         finish() { record.finished = true; resolve(); },
         cancel() { record.cancelled = true; },
       };
@@ -39,6 +38,13 @@ function makeWorld(options) {
   const window = {
     matchMedia() { return { matches: !!options.reducedMotion }; },
     requestAnimationFrame(callback) { frames.push(callback); return frames.length; },
+    // A running motion reads as its first keyframe unless the scenario set `computed` (mid-flight).
+    getComputedStyle(row) {
+      if (row.computed) return row.computed;
+      const live = row.animations.filter(function (r) { return !r.cancelled && !r.finished; }).pop();
+      return live ? { transform: live.keyframes[0].transform, opacity: String(live.keyframes[0].opacity == null ? 1 : live.keyframes[0].opacity) }
+                  : { transform: 'none', opacity: '1' };
+    },
   };
   const document = {
     hidden: !!options.hidden,
@@ -62,9 +68,10 @@ function makeWorld(options) {
   };
 }
 
+// The start transform of the row's latest motion that is not a plain rise; null when it only rose or never moved.
 function glideFrom(row) {
-  const glides = row.animations.filter(function (record) { return record.options.composite === 'add'; });
-  return glides.length ? glides[glides.length - 1].keyframes[0].transform : null;
+  const moves = row.animations.filter(function (record) { return record.keyframes[0].transform !== 'translateY(10px) scale(0.96)'; });
+  return moves.length ? moves[moves.length - 1].keyframes[0].transform : null;
 }
 
 const results = {};
@@ -74,8 +81,7 @@ const results = {};
   const row = makeRow('row', 1800);
   world.api.prepare(); world.log.children.push(row); world.api.rise(row); world.api.rise(row); world.flushFrame();
   const first = row.animations[0];
-  results.rise_once = { count: row.animations.filter(function (r) { return !r.options.composite; }).length,
-    keyframes: first.keyframes, duration: first.options.duration };
+  results.rise_once = { count: row.animations.length, keyframes: first.keyframes, duration: first.options.duration };
 })();
 
 ['reducedMotion', 'hidden'].forEach(function (flag) {
@@ -94,7 +100,9 @@ const results = {};
   const sent = makeRow('sent', 1740);
   world.api.prepare(); world.pending.children.push(sent); world.api.rise(sent);
   world.shift([world.a, world.b], -60); world.flushFrame();
-  results.send = { a: glideFrom(world.a), b: glideFrom(world.b), sent: glideFrom(sent) };
+  const sentMotion = sent.animations[sent.animations.length - 1];
+  results.send = { a: glideFrom(world.a), b: glideFrom(world.b), sent: sentMotion.keyframes[0],
+    sentRiseReplaced: sent.animations[0].cancelled };
 })();
 
 // A reply lands in the log above a pending row: rows above move 80 px, the pending row stays put.
@@ -105,7 +113,8 @@ const results = {};
   const reply = makeRow('reply', 1720);
   world.api.prepare(); world.log.children.push(reply); world.api.rise(reply);
   world.shift([world.a, world.b], -80); world.flushFrame();
-  results.reply_above_pending = { a: glideFrom(world.a), reply: glideFrom(reply), waiting: glideFrom(waiting) };
+  results.reply_above_pending = { a: glideFrom(world.a), reply: glideFrom(reply), replyMotions: reply.animations.length,
+    waiting: glideFrom(waiting) };
 })();
 
 // A confirmed send regroups the row above it: rows above drop 20 px and glide; the confirmed row stays.
@@ -154,7 +163,7 @@ const results = {};
   const first = makeRow('first', 1800);
   world.api.prepare(); world.log.children.push(first); world.api.rise(first);
   world.shift([world.a, world.b], -40); world.flushFrame();
-  world.a.animations[world.a.animations.length - 1].progress = 0.5;
+  world.a.computed = { transform: 'matrix(1, 0, 0, 1, 0, 20)', opacity: '1' };   // halfway through its 40 px glide
   const second = makeRow('second', 1800);
   world.api.prepare(); world.log.children.push(second); world.api.rise(second);
   world.shift([world.a, world.b], -50); world.flushFrame();
@@ -186,7 +195,19 @@ const results = {};
   world.api.prepare(); world.log.children.push(reply); world.api.rise(reply);
   world.shift([world.a, world.b], -60); world.flushFrame();
   world.document.hidden = true; world.fire('visibilitychange');
-  results.hide_settles = { riseFinished: reply.animations[0].finished, glideCancelled: world.a.animations[0].cancelled };
+  results.hide_settles = { replyMotionFinished: reply.animations[reply.animations.length - 1].finished,
+    glideFinished: world.a.animations[0].finished };
+})();
+
+// A row a screen below the viewport stays off screen through the whole shift: no animation for it.
+(function () {
+  const world = makeWorld({});
+  const far = makeRow('far', 2700);   // viewport top 1400, the screen is 700 tall
+  world.log.children.push(far);
+  const sent = makeRow('sent', 2760);
+  world.api.prepare(); world.pending.children.push(sent); world.api.rise(sent);
+  world.shift([world.a, world.b, far], -60); world.flushFrame();
+  results.offscreen_skipped = { far: far.animations.length, a: glideFrom(world.a) };
 })();
 
 process.stdout.write(JSON.stringify(results));

@@ -95,6 +95,8 @@
       if (event.origin === 'import') return false;   // [origin hook] imported rows come only from history
       switch (event.type) {
         case 'user_msg':
+          // Measure before rowForUserMsg: replacing a restored row removes one first.
+          if (!state.replaying && !state.logTarget) Appear().prepare();
           appendRow(state.owner.rowForUserMsg(event, ts), ts, 'owner');
           return true;
         case 'bubble_final':

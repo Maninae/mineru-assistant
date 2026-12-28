@@ -7,22 +7,24 @@
  * rows) never call in here: chat_events.js checks `state.replaying` / `state.logTarget`, and
  * chat_history.js inserts with insertBefore, so fast start stays instant.
  *
- * How a live append is used (chat_events.js appendRow, chat_owner_rows.js sendText):
- *   prepare()  before the change: records the layout position of every row near the viewport.
+ * How a live change is used (chat_events.js appendRow and user_msg, chat_owner_rows.js sendText):
+ *   prepare()  before the first DOM change: records the layout top of every row near the viewport.
  *   rise(row)  after the append: fade + small rise on that row (Web Animations API).
  * One animation frame later the coordinator has re-pinned the scroller (or not), so
  * finishFrame() re-measures each recorded row and glides the ones that moved from where they
- * were drawn back to rest (per-row FLIP). Per row, not per container, because shifts are not
+ * are drawn back to rest (per-row FLIP). Per row, not per container, because shifts are not
  * uniform: a confirmed send regroups the row above it (its time line hides, rows above move
  * down, rows below stay), a reply above a pending row moves only the rows above it, and rows
  * inserted at the top with a scroll correction do not move on screen at all.
  *
  * - Positions come from offsetTop - scrollTop (rows' offsetParent is .chat-stage, outside the
- *   scroller), so running rises and glides never pollute a measurement; a running glide's
- *   current offset is read from its eased progress and carried into the next one.
- * - Glides use `composite: 'add'`, so a row still rising keeps its rise underneath.
- * - A new row takes the shift of the nearest measured row above it, so a sent message comes up
- *   from under the composer together with the rows it pushes.
+ *   scroller), so running animations never pollute a measurement.
+ * - One motion animation per row, plain (non-additive) so it stays on the compositor. A row
+ *   that must move while it is already moving restarts from its current computed transform
+ *   and opacity with the new shift in front: `translateY(shift) <current>` -> rest.
+ * - A new row takes the shift of the nearest measured row below it (a reply above a pending
+ *   send rises in place) or, with none below, above it (a sent message comes up from under the
+ *   composer with the rows it pushes).
  * - Script animations, not a CSS class: a pending row is MOVED into #chat-log when its echo
  *   lands, and re-inserting a node restarts CSS animations; `row.mineruAppeared` stops a second
  *   rise. `.chat-thread` clips vertically (chat_messages.css) so motion never adds scrollable
@@ -30,28 +32,25 @@
  * - No glide unless the list ends at its bottom (a reader scrolled up or mid-flick is never
  *   moved). No motion for more than MAX_ANIMATED_ROWS_PER_FRAME new rows, on a hidden page,
  *   under prefers-reduced-motion, or for a frame older than MAX_FRAME_AGE_MS (rAF pauses
- *   while hidden); hiding the page settles every running animation.
+ *   while hidden); hiding the page or turning reduced motion on settles every running motion.
  */
 (function () {
   'use strict';
 
-  const RISE_DURATION_MS = 300;
-  const GLIDE_DURATION_MS = 340;
+  const MOTION_DURATION_MS = 320;
   // Decelerating ease-out, no overshoot: ~30% of the travel in the first 33 ms, settled by ~250 ms.
   const EASE_OUT = 'cubic-bezier(0.2, 0.6, 0.2, 1)';
-  const RISE_OFFSET_PX = 10;
-  const RISE_START_SCALE = 0.96;
+  const RISE_START_TRANSFORM = 'translateY(10px) scale(0.96)';
   const MAX_ANIMATED_ROWS_PER_FRAME = 3;
   const MAX_FRAME_AGE_MS = 250;
-  // Sub-pixel moves are layout noise, not a shift worth animating.
-  const MIN_GLIDE_PX = 0.5;
+  // offsetTop is whole pixels while row heights are fractional: a 1 px reading is rounding noise.
+  const MIN_GLIDE_PX = 1.5;
   const AT_BOTTOM_SLACK_PX = 1;
 
   const reducedMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
-  let frame = null;              // { startedAt, layoutTops: Map(row -> px), rises: [{row, animation}] }
-  const glides = new Map();      // row -> { animation, fromPx }
-  const runningRises = new Set();
+  let frame = null;              // { startedAt, layoutTops: Map(row -> px), risen: Set(row) }
+  const motions = new Map();     // row -> its one running Animation (a rise or a glide)
 
   function motionAllowed() {
     if (document.hidden) return false;
@@ -74,14 +73,6 @@
   // Where a row's top sits in the viewport by layout alone (no transforms).
   function layoutTop(row, scroller) { return row.offsetTop - scroller.scrollTop; }
 
-  // The running glide's current offset on a row, from its eased progress; 0 when none runs.
-  function glideOffset(row) {
-    const running = glides.get(row);
-    if (!running || !running.animation.effect) return 0;
-    const progress = running.animation.effect.getComputedTiming().progress;
-    return progress == null ? 0 : running.fromPx * (1 - progress);
-  }
-
   function startFrame() {
     if (frame) return;
     const scroller = scrollerNode();
@@ -94,11 +85,22 @@
         if (top + row.offsetHeight >= -reach && top <= 2 * reach) layoutTops.set(row, top);
       });
     }
-    frame = { startedAt: Date.now(), layoutTops: layoutTops, rises: [] };
+    frame = { startedAt: Date.now(), layoutTops: layoutTops, risen: new Set() };
     window.requestAnimationFrame(finishFrame);
   }
 
-  /** Call before a live change to the rows: records where they are. */
+  // Runs `keyframes` as the row's one motion, replacing any running one.
+  function setMotion(row, keyframes) {
+    const running = motions.get(row);
+    if (running) running.cancel();
+    const animation = row.animate(keyframes, { duration: MOTION_DURATION_MS, easing: EASE_OUT });
+    motions.set(row, animation);
+    animation.finished.then(function () {
+      if (motions.get(row) === animation) motions.delete(row);
+    }, function () { /* replaced by a newer motion */ });
+  }
+
+  /** Call before the first live change to the rows in an event: records where they are. */
   function prepare() {
     if (!motionAllowed()) return;
     startFrame();
@@ -110,28 +112,8 @@
     row.mineruAppeared = true;   // an echo re-appending this node must not rise it again
     if (!motionAllowed()) return;
     startFrame();
-    const from = 'translateY(' + RISE_OFFSET_PX + 'px) scale(' + RISE_START_SCALE + ')';
-    const animation = row.animate(
-      [{ opacity: 0, transform: from }, { opacity: 1, transform: 'none' }],
-      { duration: RISE_DURATION_MS, easing: EASE_OUT });
-    runningRises.add(animation);
-    animation.finished.then(function () { runningRises.delete(animation); }, function () { runningRises.delete(animation); });
-    frame.rises.push({ row: row, animation: animation });
-  }
-
-  function glide(row, fromPx) {
-    const running = glides.get(row);
-    if (running) running.animation.cancel();
-    glides.delete(row);
-    if (Math.abs(fromPx) < MIN_GLIDE_PX) return;
-    const animation = row.animate(
-      [{ transform: 'translateY(' + fromPx + 'px)' }, { transform: 'translateY(0px)' }],
-      { duration: GLIDE_DURATION_MS, easing: EASE_OUT, composite: 'add' });
-    const entry = { animation: animation, fromPx: fromPx };
-    glides.set(row, entry);
-    animation.finished.then(function () {
-      if (glides.get(row) === entry) glides.delete(row);
-    }, function () { /* cancelled by a newer glide */ });
+    setMotion(row, [{ opacity: 0, transform: RISE_START_TRANSFORM }, { opacity: 1, transform: 'none' }]);
+    frame.risen.add(row);
   }
 
   function listEndsAtBottom(scroller) {
@@ -139,9 +121,27 @@
   }
 
   function settleEverything() {
-    runningRises.forEach(function (animation) { animation.finish(); });
-    glides.forEach(function (entry) { entry.animation.cancel(); });
-    glides.clear();
+    motions.forEach(function (animation) { animation.finish(); });
+    motions.clear();
+  }
+
+  // Shift per row this frame: measured rows by their layout move, new rows from a neighbour.
+  function measureShifts(done, scroller) {
+    const rows = allRows();
+    const shifts = rows.map(function (row) {
+      return done.layoutTops.has(row) ? done.layoutTops.get(row) - layoutTop(row, scroller) : null;
+    });
+    return rows.map(function (row, index) {
+      if (shifts[index] !== null) return { row: row, shift: shifts[index] };
+      if (!done.risen.has(row)) return null;   // far from the viewport, or appeared without a rise
+      for (let below = index + 1; below < rows.length; below += 1) {
+        if (shifts[below] !== null) return { row: row, shift: shifts[below] };
+      }
+      for (let above = index - 1; above >= 0; above -= 1) {
+        if (shifts[above] !== null) return { row: row, shift: shifts[above] };
+      }
+      return { row: row, shift: 0 };
+    }).filter(Boolean);
   }
 
   // One frame after the change: the scroller is pinned (or not), so each row's shift is measurable.
@@ -151,33 +151,40 @@
     if (!done) return;
     const scroller = scrollerNode();
     const stale = Date.now() - done.startedAt > MAX_FRAME_AGE_MS;
-    if (done.rises.length > MAX_ANIMATED_ROWS_PER_FRAME || !motionAllowed() || stale || !scroller) {
-      done.rises.forEach(function (entry) { entry.animation.finish(); });
+    if (done.risen.size > MAX_ANIMATED_ROWS_PER_FRAME || !motionAllowed() || stale || !scroller) {
+      done.risen.forEach(function (row) { const running = motions.get(row); if (running) running.finish(); });
       return;
     }
     if (!listEndsAtBottom(scroller)) return;
-    const risen = new Set(done.rises.map(function (entry) { return entry.row; }));
-    const limit = scroller.clientHeight;
-    let shiftAbove = 0;   // layout shift of the nearest measured row above, for new rows
-    allRows().forEach(function (row) {
-      let shift;
-      if (done.layoutTops.has(row)) {
-        shift = done.layoutTops.get(row) - layoutTop(row, scroller);
-        shiftAbove = shift;
-      } else if (risen.has(row)) {
-        shift = shiftAbove;
-      } else {
-        return;   // far from the viewport, or appeared without a rise
+    const height = scroller.clientHeight;
+    // Reads first (layout, then the current look of rows already moving), writes after.
+    const planned = measureShifts(done, scroller).filter(function (entry) {
+      if (Math.abs(entry.shift) < MIN_GLIDE_PX || Math.abs(entry.shift) > height) return false;   // still, or a jump
+      const top = layoutTop(entry.row, scroller);
+      const bottom = top + entry.row.offsetHeight;
+      const offscreenAtStart = bottom + entry.shift < 0 || top + entry.shift > height;
+      const offscreenAtEnd = bottom < 0 || top > height;
+      return !(offscreenAtStart && offscreenAtEnd);
+    }).map(function (entry) {
+      let current = { transform: 'none', opacity: '1' };
+      if (motions.has(entry.row)) {
+        const style = window.getComputedStyle(entry.row);
+        current = { transform: style.transform, opacity: style.opacity };
       }
-      if (Math.abs(shift) < MIN_GLIDE_PX || Math.abs(shift) > limit) return;   // still, or a jump
-      // Start where the row is drawn right now (old layout + running glide), end at rest.
-      glide(row, shift + glideOffset(row));
+      return { row: entry.row, shift: entry.shift, current: current };
+    });
+    planned.forEach(function (entry) {
+      const from = 'translateY(' + entry.shift + 'px)' + (entry.current.transform && entry.current.transform !== 'none' ? ' ' + entry.current.transform : '');
+      setMotion(entry.row, [{ opacity: entry.current.opacity, transform: from }, { opacity: 1, transform: 'none' }]);
     });
   }
 
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) settleEverything();
   });
+  if (reducedMotionQuery && reducedMotionQuery.addEventListener) {
+    reducedMotionQuery.addEventListener('change', function () { if (reducedMotionQuery.matches) settleEverything(); });
+  }
 
   window.MineruChatAppear = { prepare: prepare, rise: rise };
 })();
