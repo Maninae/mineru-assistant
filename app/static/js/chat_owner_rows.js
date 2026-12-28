@@ -32,6 +32,7 @@
   const R = () => window.MineruChatRender;
   const Marks = () => window.MineruChatAckMarks;
   const Pending = () => window.MineruChatPendingStore;
+  const Appear = () => window.MineruChatAppear;
   const SEND_PATH = '/api/chat/send';
   const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 
@@ -101,7 +102,9 @@
       ownerRows.set(id, row);
       if (withMedia) localAttachments.set(id, attachments);
       sentHere.set(id, Date.now());   // a fresh explicit send (a restored draft included)
+      Appear().prepare();
       deps.pendingEl.appendChild(row);
+      Appear().rise(row);   // once: the echo moves this same node into the log without a second rise
       Marks().sending(id, row);
       const ids = withMedia ? attachments.map(function (record) { return record.media_id; }) : null;
       Pending().put(id, text, ids);   // not awaited: the POST goes out now (the server dedupes by id)

@@ -5,6 +5,8 @@
  * this module only writes through it. applyAll() returns whether a visible row was added.
  *   - appendRow():  writes into state.logTarget (a fragment for older cached rows) or #chat-log,
  *                   adding day separators and grouping same-side rows within GROUP_WINDOW_SECONDS.
+ *                   A live append (after the first server batch, not replaying, no fragment)
+ *                   animates in via chat_appear.js.
  *   - sweepTurns(): drops ended turns, marks step lines live or settled, reports a live turn.
  *   - applyDeliveryState(): only the owner-state side of events (delivery markers, transcripts,
  *                   acks), in log order. The cache boot runs it over the older cached part BEFORE the
@@ -22,6 +24,7 @@
 
   const R = () => window.MineruChatRender;
   const Marks = () => window.MineruChatAckMarks;
+  const Appear = () => window.MineruChatAppear;
   const GROUP_WINDOW_SECONDS = 120;
   // A turn with no event for this long is treated as over (guards a lost turn_end).
   const STALE_TURN_SECONDS = 15 * 60;
@@ -33,9 +36,15 @@
 
     function appendRow(row, ts, side) {
       const log = state.logTarget || $('chat-log');
+      // Bulk renders stay instant: cache, older chunks, and the first server batch of this page
+      // (its catch-up past the cache is history too; liveSeen turns true right after it).
+      const live = !state.replaying && !state.logTarget && state.liveSeen;
+      if (live) Appear().prepare();
       const dayKey = R().dayKey(ts || Date.now() / 1000);
       if (dayKey !== state.last.dayKey) {
-        log.appendChild(R().buildDaySeparator(ts || Date.now() / 1000));
+        const separator = R().buildDaySeparator(ts || Date.now() / 1000);
+        log.appendChild(separator);
+        if (live) Appear().rise(separator);
         state.last = { dayKey: dayKey, side: null, ts: 0, row: null };
       }
       const prev = state.last;
@@ -45,6 +54,7 @@
       row.dataset.ts = String(ts);   // [origin hook] chat_history.js inserts and regroups by these
       row.dataset.side = side || '';
       log.appendChild(row);
+      if (live) Appear().rise(row);
       state.lastAppended = row;
       state.last = { dayKey: dayKey, side: side, ts: ts, row: side ? row : null };
     }
