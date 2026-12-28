@@ -1,10 +1,10 @@
 """Appear motion for new chat rows (app/static/js/chat_appear.js).
 
 Guards, under node: a live row rises exactly once (the pending row's echo re-appends the same
-node), no motion under prefers-reduced-motion or on a hidden page, per-container FLIP offsets
-(a pending row below a new reply stays put), overlapping glides, and the cases that must stay
-instant (a reader scrolled up, a stale frame, a moved row only, a big batch, a jump taller than
-the scroller). The real chat_events.js appendRow animates only live rows (SSE, mirrored
+node), no motion under prefers-reduced-motion or on a hidden page, per-row FLIP offsets (only
+rows that moved glide: a pending row below a new reply, rows above a top insert and a confirmed
+send all hold still), overlapping glides, and the cases that must stay instant (a reader
+scrolled up, a stale frame, a big batch, a jump taller than the scroller, a hidden page). The real chat_events.js appendRow animates only live rows (SSE, mirrored
 Telegram), never replayed, catch-up, older-chunk or imported ones. Statically: catch-ups count
 as history, and the thread clips so a moving row cannot change scroll metrics.
 """
@@ -56,21 +56,29 @@ class ChatAppearMotionUnderNode(unittest.TestCase):
             with self.subTest(key):
                 self.assertEqual(self.results[key], {"rowAnimations": 0, "glides": 0, "marked": True})
 
-    def test_each_container_glides_by_its_own_shift(self):
-        self.assertEqual(self.results["reply_above_pending"], {"log": "translateY(80px)", "pendingGlides": 0})
-        self.assertEqual(self.results["send"], {"log": "translateY(60px)", "pending": "translateY(60px)"})
+    def test_send_rows_glide_together_and_new_row_comes_up_with_them(self):
+        self.assertEqual(self.results["send"], {"a": "translateY(60px)", "b": "translateY(60px)", "sent": "translateY(60px)"})
+
+    def test_only_rows_that_moved_glide(self):
+        self.assertEqual(self.results["reply_above_pending"],
+                         {"a": "translateY(80px)", "reply": "translateY(80px)", "waiting": None})
+        self.assertEqual(self.results["top_insert"], {"a": "translateY(50px)", "older": 0})
+
+    def test_confirm_regroup_glides_rows_above_and_holds_the_confirmed_row(self):
+        self.assertEqual(self.results["confirm_regroup"],
+                         {"a": "translateY(-20px)", "b": "translateY(-20px)", "sent": None, "sentRises": 0})
 
     def test_overlapping_glide_starts_from_where_rows_are_drawn(self):
-        self.assertEqual(self.results["overlap"], {"first_cancelled": True, "second": "translateY(80px)"})
+        self.assertEqual(self.results["overlap"], {"firstCancelled": True, "second": "translateY(70px)"})
 
     def test_scrolled_up_reader_and_stale_frame_do_not_glide(self):
         self.assertEqual(self.results["scrolled_up"], {"glides": 0})
         self.assertEqual(self.results["stale_frame"], {"glides": 0, "riseFinished": True})
 
-    def test_moved_row_big_batch_and_long_jump_do_not_glide(self):
-        self.assertEqual(self.results["move_only"], {"glides": 0, "rowAnimations": 0})
+    def test_big_batch_long_jump_and_hidden_page_settle_instantly(self):
         self.assertEqual(self.results["big_batch"], {"allFinished": True, "glides": 0})
         self.assertEqual(self.results["too_far"], {"glides": 0})
+        self.assertEqual(self.results["hide_settles"], {"riseFinished": True, "glideCancelled": True})
 
 
 @unittest.skipIf(NODE is None, "node is not installed")

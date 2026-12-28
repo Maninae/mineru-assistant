@@ -1,5 +1,6 @@
 /*
- * Chat appear motion: a new row rises and fades in, and the rows above it glide up to make room.
+ * Chat appear motion: a new row rises and fades in, and the rows around it glide to their new
+ * places instead of jumping.
  *
  * Only rows that arrive live (SSE) or are sent while the page is open move. Bulk renders
  * (cached history at boot, older cached chunks, the tail, catch-ups, history pages, imported
@@ -7,25 +8,29 @@
  * chat_history.js inserts with insertBefore, so fast start stays instant.
  *
  * How a live append is used (chat_events.js appendRow, chat_owner_rows.js sendText):
- *   prepare()  before the append: remembers where #chat-log and #chat-pending sit on screen.
+ *   prepare()  before the change: records the layout position of every row near the viewport.
  *   rise(row)  after the append: fade + small rise on that row (Web Animations API).
- * One animation frame later the coordinator has re-pinned the scroller to the bottom (or not),
- * so finishFrame() measures how far each container moved and glides it from its old spot back
- * to rest (the FLIP technique). Each container gets its own offset: a reply landing in the log
- * pushes the log up while a pending row below it stays put.
+ * One animation frame later the coordinator has re-pinned the scroller (or not), so
+ * finishFrame() re-measures each recorded row and glides the ones that moved from where they
+ * were drawn back to rest (per-row FLIP). Per row, not per container, because shifts are not
+ * uniform: a confirmed send regroups the row above it (its time line hides, rows above move
+ * down, rows below stay), a reply above a pending row moves only the rows above it, and rows
+ * inserted at the top with a scroll correction do not move on screen at all.
  *
- * - Script animations, not a CSS class: a pending row is MOVED from #chat-pending into
- *   #chat-log when its echo lands, and re-inserting a node restarts CSS animations
- *   (a second rise, a flicker). A Web Animation keeps running across the move, and
- *   `row.mineruAppeared` stops the echo from starting another one.
- * - `.chat-thread` clips vertically (chat_messages.css), so a rising or gliding row never adds
- *   scrollable overflow: scrollHeight, the bottom pin and the jump-to-latest distance stay
- *   exact mid-animation (otherwise the pin lands ~10 px low and snaps back).
- * - The glide runs only when the list ends at its bottom: a reader scrolled up (or mid-flick)
- *   gets the row without the list moving under their finger.
- * - No motion for more than MAX_ANIMATED_ROWS_PER_FRAME rows in one frame, on a hidden page,
- *   under prefers-reduced-motion, or for a frame that outlived MAX_FRAME_AGE_MS (rAF pauses
- *   while the page is hidden, so a frame can wake up long after its measurement).
+ * - Positions come from offsetTop - scrollTop (rows' offsetParent is .chat-stage, outside the
+ *   scroller), so running rises and glides never pollute a measurement; a running glide's
+ *   current offset is read from its eased progress and carried into the next one.
+ * - Glides use `composite: 'add'`, so a row still rising keeps its rise underneath.
+ * - A new row takes the shift of the nearest measured row above it, so a sent message comes up
+ *   from under the composer together with the rows it pushes.
+ * - Script animations, not a CSS class: a pending row is MOVED into #chat-log when its echo
+ *   lands, and re-inserting a node restarts CSS animations; `row.mineruAppeared` stops a second
+ *   rise. `.chat-thread` clips vertically (chat_messages.css) so motion never adds scrollable
+ *   overflow (otherwise the bottom pin lands ~10 px low and snaps back).
+ * - No glide unless the list ends at its bottom (a reader scrolled up or mid-flick is never
+ *   moved). No motion for more than MAX_ANIMATED_ROWS_PER_FRAME new rows, on a hidden page,
+ *   under prefers-reduced-motion, or for a frame older than MAX_FRAME_AGE_MS (rAF pauses
+ *   while hidden); hiding the page settles every running animation.
  */
 (function () {
   'use strict';
@@ -40,13 +45,13 @@
   const MAX_FRAME_AGE_MS = 250;
   // Sub-pixel moves are layout noise, not a shift worth animating.
   const MIN_GLIDE_PX = 0.5;
-  // Within this of the bottom counts as "the list ends at its bottom".
   const AT_BOTTOM_SLACK_PX = 1;
 
   const reducedMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
 
-  let frame = null;              // { startedAt, before: [{target, layoutTop}], rises: [Animation] }
-  const glides = new Map();      // target element -> its running glide Animation
+  let frame = null;              // { startedAt, layoutTops: Map(row -> px), rises: [{row, animation}] }
+  const glides = new Map();      // row -> { animation, fromPx }
+  const runningRises = new Set();
 
   function motionAllowed() {
     if (document.hidden) return false;
@@ -54,34 +59,46 @@
     return typeof Element !== 'undefined' && typeof Element.prototype.animate === 'function';
   }
 
-  function glideTargets() {
-    return [document.getElementById('chat-log'), document.getElementById('chat-pending')].filter(Boolean);
+  function scrollerNode() { return document.getElementById('chat-scroll'); }
+
+  // Every row in document order: the confirmed log, then the pending sends below it.
+  function allRows() {
+    const rows = [];
+    ['chat-log', 'chat-pending'].forEach(function (id) {
+      const container = document.getElementById(id);
+      if (container) rows.push.apply(rows, Array.prototype.slice.call(container.children));
+    });
+    return rows;
   }
 
-  // The target's running glide offset (px), read from its animated transform; 0 when none runs.
-  function glideOffset(target) {
-    if (!glides.has(target)) return 0;
-    const transform = window.getComputedStyle(target).transform;
-    if (!transform || transform === 'none') return 0;
-    return new DOMMatrixReadOnly(transform).m42;
-  }
+  // Where a row's top sits in the viewport by layout alone (no transforms).
+  function layoutTop(row, scroller) { return row.offsetTop - scroller.scrollTop; }
 
-  // Screen top of the target with its running glide taken out, so offsets compose.
-  function layoutTop(target) {
-    return target.getBoundingClientRect().top - glideOffset(target);
+  // The running glide's current offset on a row, from its eased progress; 0 when none runs.
+  function glideOffset(row) {
+    const running = glides.get(row);
+    if (!running || !running.animation.effect) return 0;
+    const progress = running.animation.effect.getComputedTiming().progress;
+    return progress == null ? 0 : running.fromPx * (1 - progress);
   }
 
   function startFrame() {
     if (frame) return;
-    frame = {
-      startedAt: Date.now(),
-      before: glideTargets().map(function (target) { return { target: target, layoutTop: layoutTop(target) }; }),
-      rises: [],
-    };
+    const scroller = scrollerNode();
+    const layoutTops = new Map();
+    if (scroller) {
+      // Rows within a screen of the viewport: anything a shift of up to one screen can bring into view.
+      const reach = scroller.clientHeight;
+      allRows().forEach(function (row) {
+        const top = layoutTop(row, scroller);
+        if (top + row.offsetHeight >= -reach && top <= 2 * reach) layoutTops.set(row, top);
+      });
+    }
+    frame = { startedAt: Date.now(), layoutTops: layoutTops, rises: [] };
     window.requestAnimationFrame(finishFrame);
   }
 
-  /** Call before a live append: remembers where the row containers are on screen. */
+  /** Call before a live change to the rows: records where they are. */
   function prepare() {
     if (!motionAllowed()) return;
     startFrame();
@@ -97,48 +114,70 @@
     const animation = row.animate(
       [{ opacity: 0, transform: from }, { opacity: 1, transform: 'none' }],
       { duration: RISE_DURATION_MS, easing: EASE_OUT });
-    frame.rises.push(animation);
+    runningRises.add(animation);
+    animation.finished.then(function () { runningRises.delete(animation); }, function () { runningRises.delete(animation); });
+    frame.rises.push({ row: row, animation: animation });
   }
 
-  function glide(target, fromOffsetPx) {
-    const running = glides.get(target);
-    if (running) running.cancel();
-    glides.delete(target);
-    if (Math.abs(fromOffsetPx) < MIN_GLIDE_PX) return;
-    const animation = target.animate(
-      [{ transform: 'translateY(' + fromOffsetPx + 'px)' }, { transform: 'none' }],
-      { duration: GLIDE_DURATION_MS, easing: EASE_OUT });
-    glides.set(target, animation);
+  function glide(row, fromPx) {
+    const running = glides.get(row);
+    if (running) running.animation.cancel();
+    glides.delete(row);
+    if (Math.abs(fromPx) < MIN_GLIDE_PX) return;
+    const animation = row.animate(
+      [{ transform: 'translateY(' + fromPx + 'px)' }, { transform: 'translateY(0px)' }],
+      { duration: GLIDE_DURATION_MS, easing: EASE_OUT, composite: 'add' });
+    const entry = { animation: animation, fromPx: fromPx };
+    glides.set(row, entry);
     animation.finished.then(function () {
-      if (glides.get(target) === animation) glides.delete(target);
-    }).catch(function () { /* cancelled by a newer glide */ });
+      if (glides.get(row) === entry) glides.delete(row);
+    }, function () { /* cancelled by a newer glide */ });
   }
 
   function listEndsAtBottom(scroller) {
     return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= AT_BOTTOM_SLACK_PX;
   }
 
-  // One frame after the appends: the scroller is pinned (or not), so each shift is measurable.
+  function settleEverything() {
+    runningRises.forEach(function (animation) { animation.finish(); });
+    glides.forEach(function (entry) { entry.animation.cancel(); });
+    glides.clear();
+  }
+
+  // One frame after the change: the scroller is pinned (or not), so each row's shift is measurable.
   function finishFrame() {
     const done = frame;
     frame = null;
     if (!done) return;
-    const tooMany = done.rises.length > MAX_ANIMATED_ROWS_PER_FRAME;
-    if (tooMany || !motionAllowed() || Date.now() - done.startedAt > MAX_FRAME_AGE_MS) {
-      done.rises.forEach(function (animation) { animation.finish(); });
+    const scroller = scrollerNode();
+    const stale = Date.now() - done.startedAt > MAX_FRAME_AGE_MS;
+    if (done.rises.length > MAX_ANIMATED_ROWS_PER_FRAME || !motionAllowed() || stale || !scroller) {
+      done.rises.forEach(function (entry) { entry.animation.finish(); });
       return;
     }
-    // Only a fresh row earns a glide; a pending row moving into the log is not new content.
-    const scroller = document.getElementById('chat-scroll');
-    if (!done.rises.length || !scroller || !listEndsAtBottom(scroller)) return;
-    done.before.forEach(function (entry) {
-      if (!entry.target.isConnected) return;
-      // Start where the rows are drawn right now (old layout + running glide), end at rest.
-      const fromOffset = entry.layoutTop + glideOffset(entry.target) - layoutTop(entry.target);
-      if (Math.abs(fromOffset) > scroller.clientHeight) return;   // a jump, not a step
-      glide(entry.target, fromOffset);
+    if (!listEndsAtBottom(scroller)) return;
+    const risen = new Set(done.rises.map(function (entry) { return entry.row; }));
+    const limit = scroller.clientHeight;
+    let shiftAbove = 0;   // layout shift of the nearest measured row above, for new rows
+    allRows().forEach(function (row) {
+      let shift;
+      if (done.layoutTops.has(row)) {
+        shift = done.layoutTops.get(row) - layoutTop(row, scroller);
+        shiftAbove = shift;
+      } else if (risen.has(row)) {
+        shift = shiftAbove;
+      } else {
+        return;   // far from the viewport, or appeared without a rise
+      }
+      if (Math.abs(shift) < MIN_GLIDE_PX || Math.abs(shift) > limit) return;   // still, or a jump
+      // Start where the row is drawn right now (old layout + running glide), end at rest.
+      glide(row, shift + glideOffset(row));
     });
   }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) settleEverything();
+  });
 
   window.MineruChatAppear = { prepare: prepare, rise: rise };
 })();
