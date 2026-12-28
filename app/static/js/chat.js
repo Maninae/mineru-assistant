@@ -9,14 +9,16 @@
  *   chat_stream.js    tail + SSE + catch-up; hands over each event once, in seq order
  *   chat_outbox.js    POSTs with retry, keyed by client_msg_id
  *   chat_owner_rows.js owner rows: optimistic sends, echoes, undelivered/delivered markers
- *   chat_render.js    row DOM (bubbles, status line, notices, day separators)
+ *   chat_render.js    row DOM (bubbles, time stamps, copy icon, step block, notices, day separators)
+ *   chat_step_lines.js the step block's lines: glyph per tool kind, label, one-line detail
  *   chat_composer.js  text / passphrase field and the Send-or-Stop button
  *   chat_viewport.js  iOS keyboard sync and bottom anchoring
  *   chat_banner.js    the notifications banner
  *   chat_presence.js  the visible-heartbeat POSTs
  *   chat_outer_pane.js mobile: header back button + edge swipe to the folder pane
  *   chat_media.js     attachments: 📎 sheet, paste, tray, voice (its own header lists the rest)
- *   chat_bubble_actions.js touch: long-press menu (Copy / Quote / Select) and swipe-to-quote
+ *   chat_bubble_actions.js touch: long-press menu (Copy / Quote / Select)
+ *   chat_time_reveal.js    touch: swipe left to slide the times into view
  *   chat_origin_rows.js  [origin hook] rows mirrored from Telegram (origin "telegram") and imported ones
  *   chat_history.js      [origin hook] "Load older": pages older history in above the tail
  *
@@ -48,7 +50,7 @@
 
   const state = {
     initialized: false, active: false, fatal: null,
-    stream: null, outbox: null, owner: null, composer: null, viewport: null, outerPane: null, media: null, bubbleActions: null,
+    stream: null, outbox: null, owner: null, composer: null, viewport: null, outerPane: null, media: null, bubbleActions: null, timeReveal: null,
     turns: new Map(),          // turn_id -> {lastTs, ended, statusEl}
     locked: false,
     last: { dayKey: null, side: null, ts: 0, row: null },
@@ -378,6 +380,10 @@
     state.bubbleActions = window.MineruChatBubbleActions.attach({
       scroller: $('chat-scroll'), input: $('chat-input'), copyText: R().copyText,
     });
+    // Swipe left on the list to see message times (they are not drawn under bubbles).
+    state.timeReveal = window.MineruChatTimeReveal.attach({
+      scroller: $('chat-scroll'), thread: $('chat-log').parentNode, layers: [$('chat-log'), $('chat-pending')],
+    });
     // iOS's status-bar tap only scrolls the page, never this inner list: the header title stands in.
     $('chat-view').querySelector('.chat-header').addEventListener('click', function (event) {
       if (event.target.closest('button')) return;   // the "<" keeps its own meaning
@@ -455,6 +461,7 @@
     state.viewport.reset();
     state.media.leave();   // media hook: a recording in progress is discarded
     state.bubbleActions.close();
+    state.timeReveal.reset();
     if (state.fatal) return;
     state.stream.stop();
     stopPresence();

@@ -60,6 +60,10 @@ class StubElement {
     return old;
   }
   remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+  replaceChildren(...nodes) {
+    this.children.slice().forEach((child) => this.removeChild(child));
+    nodes.forEach((node) => this.appendChild(node));
+  }
   setAttribute(name, value) {
     if (name === 'class') this.className = value; else this.attributes[name] = String(value);
   }

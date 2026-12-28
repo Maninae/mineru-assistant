@@ -14,9 +14,9 @@
  *   is null too): photo -> a quiet "Photo" tile (never "Expired"), voice -> a chip with the
  *   duration and no player, document -> the normal chip, video -> a "Video" chip. A mirrored
  *   voice row shows `meta.transcript` inline under it.
- * - Labels: a small muted "via Telegram" / "Imported" in the row's meta line (`.chat-origin-label`).
- *   Every mirrored owner row shows it, even when grouped (CSS keeps that meta line); assistant
- *   rows show it only on the first bubble of a mirrored turn (refreshAssistantLabel).
+ * - Labels: a small muted "Telegram" / "Imported" under the time in the row's stamp
+ *   (`.chat-origin-label`, revealed with the time by the swipe-left drag). Every mirrored owner
+ *   row has it; assistant rows only on the first bubble of a mirrored turn (refreshAssistantLabel).
  *
  * Rows carry dataset.ts / side / origin / turn so chat_history.js can insert and regroup by time.
  */
@@ -28,7 +28,9 @@
   const MEDIA_ID_PATTERN = /^[0-9a-f]{24}$/;
   const KINDS = ['photo', 'voice', 'video', 'document'];
   const GROUP_WINDOW_SECONDS = 120;   // same window chat.js groups rows by
-  const LABEL_TELEGRAM = 'via Telegram';
+  // Short words: they share the ~60 px reveal with the time. VoiceOver hears "via Telegram".
+  const LABEL_TELEGRAM = 'Telegram';
+  const LABEL_TELEGRAM_SPOKEN_PREFIX = 'via ';
   const LABEL_IMPORTED = 'Imported';
   const MEDIA_KIND_LABELS = { photo: 'Photo', voice: 'Voice note', video: 'Video', document: 'Document' };
 
@@ -65,14 +67,13 @@
     return ts;
   }
 
-  // Label inside the meta line, after the time. `always`: keep it visible on a grouped row.
-  function addOriginLabel(row, text, always) {
-    const meta = row.querySelector('.chat-meta');
-    if (!meta) return null;
-    const label = el('span', 'chat-origin-label', text);
-    const time = meta.querySelector('.chat-time');
-    if (time && time.nextSibling) meta.insertBefore(label, time.nextSibling); else meta.appendChild(label);
-    if (always) row.classList.add('has-origin-label');
+  // Label in the row's stamp, under the time (both revealed by the swipe-left drag).
+  function addOriginLabel(row, text, spokenPrefix) {
+    const stamp = R().attachStamp(row, Number(row.dataset.ts) || 0);
+    const label = el('span', 'chat-origin-label');
+    if (spokenPrefix) label.appendChild(el('span', 'chat-sr-only', spokenPrefix));
+    label.appendChild(document.createTextNode(text));
+    stamp.appendChild(label);
     return label;
   }
 
@@ -145,11 +146,17 @@
       const kind = attachments[0].kind;
       const fmt = window.MineruChatMediaTray;
       const caption = text.trim() ? text : '';
+      let captionBubble = null;
+      if (caption) {
+        captionBubble = el('div', 'chat-bubble owner-bubble chat-caption');
+        captionBubble.textContent = caption;
+      }
       if (kind === 'photo') {
         const photos = attachments.filter(function (a) { return a.kind === 'photo'; });
         const grid = buildMirroredPhotos(photos);
         M().setMediaActionSources(grid, photos.length > 1 ? photos.length + ' photos' : 'Photo', caption);
-        row.appendChild(grid);
+        row.appendChild(M().buildMediaCard('owner', grid, captionBubble));
+        captionBubble = null;   // inside the card now
       } else if (kind === 'voice') {
         const item = attachments[0];
         const chip = buildChip('\uD83C\uDF99\uFE0F', 'Voice message', item.duration_s ? fmt.formatDuration(item.duration_s) : '');
@@ -173,22 +180,17 @@
         M().setMediaActionSources(chip, 'Video', caption);
         row.appendChild(chip);
       }
-      if (caption) {
-        const bubble = el('div', 'chat-bubble owner-bubble chat-caption');
-        bubble.textContent = caption;
-        row.appendChild(bubble);
-      }
-      row.appendChild(R().buildMeta(0));
+      if (captionBubble) row.appendChild(captionBubble);
+      row.appendChild(R().buildMeta());
     }
     const ts = stampRow(row, event, 'owner');
     setTime(row, ts);
-    addOriginLabel(row, LABEL_TELEGRAM, true);
+    addOriginLabel(row, LABEL_TELEGRAM, LABEL_TELEGRAM_SPOKEN_PREFIX);
     return row;
   }
 
   function setTime(row, ts) {
-    const time = row.querySelector('.chat-meta .chat-time');
-    if (time) time.textContent = new Date(ts * 1000).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    R().attachStamp(row, ts);
   }
 
   // A mirrored reply bubble. Its label starts visible; refreshAssistantLabel decides.
@@ -198,7 +200,7 @@
     // Markdown that marked cannot parse (deep `> ` nesting overflows its stack) shows as plain text.
     try { row = R().buildAssistantRow(body, event.ts); } catch (_) { row = R().buildPlainAssistantRow(body, event.ts); }
     stampRow(row, event, 'assistant');
-    addOriginLabel(row, LABEL_TELEGRAM, false);
+    addOriginLabel(row, LABEL_TELEGRAM, LABEL_TELEGRAM_SPOKEN_PREFIX);
     return row;
   }
 
@@ -229,7 +231,6 @@
       else continues = !prev.dataset.turn && Number(row.dataset.ts) - Number(prev.dataset.ts) < GROUP_WINDOW_SECONDS;
     }
     label.hidden = continues;
-    row.classList.toggle('has-origin-label', !continues);
   }
 
   // An imported transcript row: owner or assistant text (plain, never markdown), a media chip, "Imported".
@@ -250,7 +251,7 @@
         bubble.mineruCopySource = body;
         row.appendChild(bubble);
       }
-      row.appendChild(R().buildMeta(0));
+      row.appendChild(R().buildMeta());
     } else {
       row = R().buildPlainAssistantRow(body, event.ts);   // plain text: a transcript line can forge an entry
       if (chipLabel) row.insertBefore(el('span', 'chat-import-chip', chipLabel), row.firstChild);

@@ -10,24 +10,23 @@
  *       Quote        "> quoted text" into the composer, then focus it
  *       Select text  turns native selection on for that bubble and selects it,
  *                    so iOS's own handles and Copy callout take over
- *   - Swipe a bubble left (Telegram's reply gesture): past the threshold it
- *     quotes that message into the composer.
+ *   (A left drag no longer quotes: it reveals the message times, chat_time_reveal.js.)
  *
  * Why the CSS turns native selection off on touch bubbles: iOS's own long-press
  * (selection + callout + link preview) would fight the menu. "Select text"
  * gives it back per bubble (.chat-selectable) until the selection leaves it.
  *
  * - touchstart/touchmove are passive (scrolling stays native). Only touchend is
- *   non-passive: after a long press or a reply swipe it cancels the click, so a
- *   link under the finger does not open as well.
- * - Swipes never start on code blocks or tables (they scroll sideways) or in
- *   the left-edge strip (chat_outer_pane.js owns that swipe).
+ *   non-passive: after a long press it cancels the click, so a link under the
+ *   finger does not open as well. Moving past MOVE_CANCEL_PX gives the press up.
+ * - Native selection stays off in the whole chat on touch screens (touch.css), so a
+ *   small twitch during the press cannot start WebKit's own selection and callout.
  * - Quote writes #chat-input and dispatches `input`, the same path as typing,
  *   so the composer's own grow / Send-button logic runs; nothing is sent.
  *   With the composer locked (passphrase mode) Quote is not offered.
  * - Media hook (set by chat_media_render.js on photo grids, videos, voice notes):
- *   mineruCopySource '' hides Copy, mineruQuoteSource is what Quote and the swipe
- *   quote, mineruSelectable === false hides Select text.
+ *   mineruCopySource '' hides Copy, mineruQuoteSource is what Quote
+ *   quotes, mineruSelectable === false hides Select text.
  */
 (function () {
   'use strict';
@@ -35,16 +34,10 @@
   const LONG_PRESS_MS = 450;
   const PRESS_FEEDBACK_DELAY_MS = 120;   // a quick tap should not flash the pressed state
   const MOVE_CANCEL_PX = 10;
-  const LEFT_EDGE_ZONE_PX = 24;
-  const SWIPE_DECIDE_PX = 12;             // movement before a touch picks an axis
-  const SWIPE_AXIS_RATIO = 1.5;           // |dx| must beat |dy| by this to count as sideways
-  const SWIPE_REPLY_MIN_PX = 64;
-  const SWIPE_MAX_TRAVEL_PX = 84;
   const QUOTE_MAX_CHARS = 280;
   const TOAST_MS = 1400;
   const MENU_GAP_PX = 8;
   const MENU_MARGIN_PX = 10;
-  const NO_SWIPE_SELECTOR = 'pre, .chat-table-wrap';
 
   function isTouchScreen() {
     return window.matchMedia('(hover: none) and (pointer: coarse)').matches;
@@ -65,7 +58,7 @@
     return selection.toString();
   }
 
-  // What Quote and the reply swipe quote: a media bubble names itself, text bubbles quote their text.
+  // What Quote quotes: a media bubble names itself, text bubbles quote their text.
   function quoteSource(bubble) {
     if (typeof bubble.mineruQuoteSource === 'string') return bubble.mineruQuoteSource;
     return bubble.innerText;
@@ -272,17 +265,9 @@
       current.bubble.classList.remove('chat-pressing');
     }
 
-    function endSwipe(current) {
-      current.bubble.classList.remove('chat-swiping');
-      current.bubble.style.transform = '';
-      const row = current.bubble.closest('.chat-row');
-      if (row) row.classList.remove('chat-reply-armed');
-    }
-
     function cancelPress() {
       if (!press) return;
       clearPressVisuals(press);
-      if (press.swiping) endSwipe(press);
       press = null;
     }
 
@@ -293,11 +278,7 @@
       const bubble = target.closest ? target.closest('.chat-bubble') : null;
       if (!bubble || bubble.classList.contains('chat-selectable')) return;
       const touch = event.touches[0];
-      const current = {
-        bubble, target, x: touch.clientX, y: touch.clientY, dx: 0,
-        fired: false, axis: '', swiping: false,
-        canSwipe: touch.clientX > LEFT_EDGE_ZONE_PX && !target.closest(NO_SWIPE_SELECTOR),
-      };
+      const current = { bubble, target, x: touch.clientX, y: touch.clientY, fired: false };
       current.feedbackTimer = window.setTimeout(function () { bubble.classList.add('chat-pressing'); },
         PRESS_FEEDBACK_DELAY_MS);
       current.timer = window.setTimeout(function () {
@@ -315,19 +296,8 @@
       const touch = event.touches[0];
       const dx = touch.clientX - press.x;
       const dy = touch.clientY - press.y;
-      if (Math.abs(dx) > MOVE_CANCEL_PX || Math.abs(dy) > MOVE_CANCEL_PX) clearPressVisuals(press);
-      if (!press.axis && (Math.abs(dx) > SWIPE_DECIDE_PX || Math.abs(dy) > SWIPE_DECIDE_PX)) {
-        const sideways = press.canSwipe && dx < 0 && Math.abs(dx) > Math.abs(dy) * SWIPE_AXIS_RATIO;
-        press.axis = sideways ? 'x' : 'y';
-        if (!sideways) { press = null; return; }   // a scroll: leave the touch alone
-        press.swiping = true;
-        press.bubble.classList.add('chat-swiping');
-      }
-      if (!press.swiping) return;
-      press.dx = clamp(dx, -SWIPE_MAX_TRAVEL_PX, 0);
-      press.bubble.style.transform = 'translateX(' + press.dx + 'px)';
-      const row = press.bubble.closest('.chat-row');
-      if (row) row.classList.toggle('chat-reply-armed', press.dx <= -SWIPE_REPLY_MIN_PX);
+      // A scroll or a sideways drag (the time reveal): no long press from this touch.
+      if (Math.abs(dx) > MOVE_CANCEL_PX || Math.abs(dy) > MOVE_CANCEL_PX) cancelPress();
     }, { passive: true });
 
     scroller.addEventListener('touchend', function (event) {
@@ -337,13 +307,7 @@
       clearPressVisuals(current);
       if (current.fired) {
         event.preventDefault();   // no click: a link under the finger must not open too
-        return;
       }
-      if (!current.swiping) return;
-      event.preventDefault();
-      const replied = current.dx <= -SWIPE_REPLY_MIN_PX;
-      endSwipe(current);
-      if (replied) quoteIntoComposer(quoteSource(current.bubble));
     }, { passive: false });
 
     scroller.addEventListener('touchcancel', cancelPress, { passive: true });

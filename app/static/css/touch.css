@@ -1,8 +1,8 @@
 /*
  * Touch-screen behaviour for the whole app: no double-tap zoom, pressed states
  * (iOS web has no haptics, so the pressed look is the only tap feedback),
- * 44 px hit areas, and the chat's long-press menu and swipe-to-quote
- * (js/chat_bubble_actions.js). Pinch-zoom stays available for accessibility.
+ * 44 px hit areas, the chat's long-press menu (js/chat_bubble_actions.js), and native text
+ * selection kept out of the chat list on touch screens. Pinch-zoom stays available for accessibility.
  */
 
 /* Taps and pans keep working; only double-tap-to-zoom goes. WebKit resets touch-action at
@@ -23,8 +23,7 @@ html,
 .message-row:active,
 .library-row:active,
 .sidebar-nav-btn:active,
-.mobile-tabbar .tab-button:active,
-.chat-status-summary:active { background: var(--surface-raised); }
+.mobile-tabbar .tab-button:active { background: var(--surface-raised); }
 .chat-jump:active { background: var(--surface-raised); transform: scale(0.94); }
 .chat-send:active:not(:disabled) { filter: brightness(0.88); }
 
@@ -32,15 +31,15 @@ html,
 
 .chat-copy,
 .chat-retry,
-.chat-send,
-.chat-status-summary { position: relative; }
+.chat-send { position: relative; }
 /* .chat-jump is already position: absolute (chat_messages.css); in-flow it would narrow the list. */
 /* Grows away from the bubble above, so a press near the bubble's edge still lands on the bubble. */
-.chat-copy::after,
 .chat-retry::after { content: ""; position: absolute; inset: -4px -4px -14px; }
+/* The 26 px copy button beside a reply's last line: 44 x 44 pt of target, the spill on the left
+   lands in the bubble's own side padding (no text there). */
+.chat-copy::after { content: ""; position: absolute; inset: -9px; }
 .chat-send::after,
 .chat-jump::after { content: ""; position: absolute; inset: -4px; border-radius: 999px; }
-.chat-status-summary::after { content: ""; position: absolute; inset: -12px -6px; }
 @media (max-width: 899px) {
   .list-header .back-button { min-width: 44px; min-height: 44px; }
 }
@@ -48,14 +47,30 @@ html,
 /* ---- chat bubbles on touch screens --------------------------------------- */
 
 @media (hover: none) and (pointer: coarse) {
-  /* iOS's own long-press (selection, callout, link preview) would fight the action menu;
-     "Select text" turns it back on for one bubble. */
-  .chat-bubble:not(.chat-selectable) {
+  /* iOS's own long-press (selection, callout, link preview) would fight the action menu, and a
+     thumb twitch during the press lets WebKit extend a selection from the nearest selectable
+     ancestor across the whole page. So nothing in the chat view selects natively: not the list,
+     the rows, the step lines, the header, nor the menu. "Select text" turns it back on for one
+     bubble (.chat-selectable) until that selection collapses or leaves it. */
+  html.chat-open body,
+  .chat-view,
+  .chat-view .chat-bubble:not(.chat-selectable),
+  .chat-action-menu,
+  .chat-action-backdrop {
     -webkit-user-select: none;
     user-select: none;
     -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
   }
-  .chat-bubble.chat-selectable {
+  .chat-bubble.chat-selectable,
+  .chat-bubble.chat-selectable * {
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
+  }
+  /* The composer keeps its caret, selection handles and Paste callout. */
+  .chat-view textarea,
+  .chat-view input {
     -webkit-user-select: text;
     user-select: text;
     -webkit-touch-callout: default;
@@ -70,30 +85,9 @@ html,
   transform: scale(0.97);
   filter: brightness(0.93);
 }
-.chat-bubble.chat-swiping { transition: none; }
 
-/* The reply arrow that appears behind a bubble swiped far enough to quote it. */
+/* Each message row anchors its time stamp (chat_messages.css .chat-stamp). */
 .chat-row { position: relative; }
-.chat-row::after {
-  content: "\21A9";
-  position: absolute;
-  right: 6px;
-  top: 50%;
-  margin-top: -14px;
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  background: var(--surface-raised);
-  color: var(--text-secondary);
-  font-size: 16px;
-  line-height: 28px;
-  text-align: center;
-  opacity: 0;
-  transform: scale(0.6);
-  transition: opacity 120ms ease, transform 120ms ease;
-  pointer-events: none;
-}
-.chat-row.chat-reply-armed::after { opacity: 1; transform: scale(1); }
 
 /* The header tap scrolls to the top; no grey tap flash over the whole bar. */
 .chat-header { -webkit-tap-highlight-color: transparent; }

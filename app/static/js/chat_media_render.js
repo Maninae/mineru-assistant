@@ -20,7 +20,9 @@
  *   TRANSCRIPT_CLAMP_LINES with a more / less button (a sibling, so the slot's text stays
  *   exactly the transcript). Line breaks and whitespace runs collapse to single spaces
  *   (whisper's one-segment-per-line output), so the text reads and copies as one paragraph.
- * - Long-press and reply swipe (chat_bubble_actions.js) work on media rows because the
+ * - Photos and videos sit in one rounded card with their caption (buildMediaCard); a single
+ *   photo keeps its aspect between 1:1 and 3:1 (taller ones are cropped from the top).
+ * - Long-press (chat_bubble_actions.js) works on media rows because the
  *   photo grid and the video wrapper carry `.chat-bubble chat-media-bubble`. Each media
  *   bubble sets mineruCopySource (the caption, or '' so Copy is hidden) and
  *   mineruQuoteSource ("Photo" / "3 photos" / "Video", plus the caption). The engaged
@@ -34,6 +36,10 @@
   const KINDS = ['photo', 'video', 'voice', 'document'];
   const TRANSCRIBING_WINDOW_SECONDS = 10 * 60;
   const DEFAULT_PHOTO_ASPECT = 4 / 3;
+  // A single photo is drawn at its own aspect, but never taller than wide (a portrait screenshot
+  // would push the conversation off screen) and never wider than this panorama limit.
+  const SINGLE_PHOTO_MIN_ASPECT = 1;
+  const SINGLE_PHOTO_MAX_ASPECT = 3;
   const SCRUBBER_STEPS = 1000;
   const TRANSCRIPT_CLAMP_LINES = 4;   // mirrored by -webkit-line-clamp in chat_media.css
 
@@ -87,11 +93,15 @@
       const tile = el('button', 'chat-photo-tile');
       tile.type = 'button';
       tile.setAttribute('aria-label', count > 1 ? 'Photo ' + (index + 1) + ' of ' + count : 'Photo');
+      const aspect = photo.width && photo.height ? photo.width / photo.height : null;
       if (count === 1) {
-        const aspect = photo.width && photo.height ? photo.width / photo.height : DEFAULT_PHOTO_ASPECT;
-        tile.style.aspectRatio = String(Math.min(Math.max(aspect, 0.5), 2));
+        // Known before the image loads, so the row never jumps (fast start, appear motion).
+        tile.style.aspectRatio = String(Math.min(Math.max(aspect || DEFAULT_PHOTO_ASPECT, SINGLE_PHOTO_MIN_ASPECT),
+          SINGLE_PHOTO_MAX_ASPECT));
       }
       const img = el('img', 'chat-photo-img');
+      // A cropped portrait shows its top (screenshots read top down); the viewer shows it whole.
+      if (aspect !== null && aspect < 1) img.classList.add('tall');
       img.alt = '';
       img.decoding = 'async';
       img.draggable = false;
@@ -342,6 +352,20 @@
     return bubble;
   }
 
+  // One rounded bubble around a photo grid or video and its caption, iMessage style: the media
+  // fills the bubble's width at the top and its corners clip it, the caption sits below inside.
+  // Both pieces stay `.chat-bubble`s of their own, so the long-press menu still offers the right
+  // actions for each (Quote "Photo: ..." on the media, Select text on the caption).
+  function buildMediaCard(side, media, caption) {
+    const card = el('div', 'chat-media-card ' + (side === 'owner' ? 'owner-card' : 'assistant-card'));
+    card.appendChild(media);
+    if (caption) {
+      card.classList.add('has-caption');
+      card.appendChild(caption);
+    }
+    return card;
+  }
+
   // Long-press Copy copies the caption (Copy hidden without one); Quote names the media.
   function setMediaActionSources(bubble, label, caption) {
     bubble.mineruSelectable = false;   // no text of its own; the caption bubble offers Select text
@@ -357,14 +381,18 @@
     const attachments = normalizeAttachments(rawAttachments);
     const row = el('div', 'chat-row owner has-media');
     const kind = attachments.length ? attachments[0].kind : null;
+    const caption = text && text.trim() ? buildCaption(text, 'owner') : null;
+    let carded = false;
     if (kind === 'photo') {
       const grid = buildPhotoGrid(attachments.filter(function (a) { return a.kind === 'photo'; }));
       setMediaActionSources(grid, photoLabel(Number(grid.dataset.count)), text);
-      row.appendChild(grid);
+      row.appendChild(buildMediaCard('owner', grid, caption));
+      carded = true;
     } else if (kind === 'video') {
       const video = buildVideo(attachments[0]);
       setMediaActionSources(video, 'Video', text);
-      row.appendChild(video);
+      row.appendChild(buildMediaCard('owner', video, caption));
+      carded = true;
     } else if (kind === 'document') row.appendChild(buildDocument(attachments[0]));
     else if (kind === 'voice') {
       const voice = buildVoice(attachments[0]);
@@ -374,8 +402,9 @@
       row.appendChild(slot);
       row.appendChild(buildTranscriptToggle(slot));
     }
-    if (text && text.trim()) row.appendChild(buildCaption(text, 'owner'));
-    row.appendChild(R().buildMeta(tsSeconds));
+    if (caption && !carded) row.appendChild(caption);
+    row.appendChild(R().buildMeta());
+    R().attachStamp(row, tsSeconds);
     return row;
   }
 
@@ -385,21 +414,23 @@
     const row = el('div', 'chat-row assistant has-media');
     const item = normalizeAttachments([{ media_id: meta.media_id, kind: meta.kind, width: meta.width, height: meta.height,
       size: meta.size }])[0];
+    const caption = typeof event.body === 'string' && event.body.trim() ? buildCaption(event.body, 'assistant') : null;
     if (!item || (item.kind !== 'photo' && item.kind !== 'video')) {
       row.appendChild(buildExpired('Attachment unavailable'));
+      if (caption) row.appendChild(caption);
     } else {
       const media = item.kind === 'photo' ? buildPhotoGrid([item]) : buildVideo(item);
       setMediaActionSources(media, item.kind === 'photo' ? 'Photo' : 'Video', event.body);
-      row.appendChild(media);
+      row.appendChild(buildMediaCard('assistant', media, caption));
     }
-    if (typeof event.body === 'string' && event.body.trim()) row.appendChild(buildCaption(event.body, 'assistant'));
-    row.appendChild(R().buildMeta(tsSeconds));
+    row.appendChild(R().buildMeta());
+    R().attachStamp(row, tsSeconds);
     return row;
   }
 
   window.MineruChatMediaRender = {
     buildOwnerMediaRow, buildMediaEventRow, applyTranscript, applyDeliveryMarker, normalizeAttachments, mediaUrl,
     // [origin hook] chat_origin_rows.js builds mirrored rows from these pieces.
-    buildPhotoGrid, buildDocument, buildTranscriptToggle, setMediaActionSources,
+    buildPhotoGrid, buildDocument, buildTranscriptToggle, setMediaActionSources, buildMediaCard,
   };
 })();

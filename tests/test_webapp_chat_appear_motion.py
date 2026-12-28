@@ -136,7 +136,8 @@ class ChatAppearWiring(unittest.TestCase):
 
     def test_thread_clips_so_motion_never_adds_scroll_overflow(self):
         css = read("css/chat_messages.css")
-        self.assertRegex(css, re.compile(r"\.chat-thread\s*\{\s*overflow-y:\s*clip;\s*\}"))
+        # Both axes: the swipe-left time stamps wait past each row's right edge and must not widen it.
+        self.assertRegex(css, re.compile(r"\.chat-thread\s*\{\s*overflow:\s*clip;\s*\}"))
 
     def test_bulk_render_paths_never_call_the_motion_module(self):
         for name in ("chat_boot.js", "chat_cache.js", "chat.js", "chat_history.js", "chat_history_rows.js"):

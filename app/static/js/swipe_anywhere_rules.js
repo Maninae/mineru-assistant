@@ -17,8 +17,8 @@
 (function () {
   'use strict';
 
-  // The axis rule mirrors the bubble's left reply swipe (12 px, |dx| > 1.5 x |dy|), so the two read alike.
-  // 13 px, not 12: the bubble's long press gives up only past 12 px, so it is always gone by the lock.
+  // The axis rule mirrors the left time-reveal drag (chat_time_reveal.js: |dx| > 1.5 x |dy|), so the two
+  // read alike. 13 px: the bubble's long press gives up past 10 px, so it is always gone by the lock.
   const ANYWHERE_SWIPE = { lockDistancePx: 13, maxSlope: 1 / 1.5, maxHoldMs: 350 };
   const ZOOMED_SCALE = 1.01;
   // Fields keep their drag (caret, selection); open menus and the viewer own their touches.

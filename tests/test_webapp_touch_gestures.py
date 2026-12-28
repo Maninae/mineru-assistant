@@ -1,6 +1,6 @@
 """Touch-gesture invariants for the web app (static checks on the shipped files).
 
-Guards the phone gestures: the long-press menu and swipe-to-quote stay out of
+Guards the phone gestures: the long-press menu stays out of
 native scrolling and only cancel the click after a gesture fired; Quote never
 sends; bubbles drop iOS's own long-press only on touch screens; double-tap zoom
 is off but pinch-zoom is not; the edge-swipe back reuses the on-screen button; the
@@ -43,9 +43,9 @@ class TouchGestureTests(unittest.TestCase):
     def test_click_is_cancelled_only_after_a_gesture(self):
         actions_js = read("js/chat_bubble_actions.js")
         touchend = actions_js.split("scroller.addEventListener('touchend'", 1)[1].split("}, { passive: false });", 1)[0]
-        # Each preventDefault sits after the fired / swiping check, never unconditionally at the top.
+        # The only preventDefault sits behind the long-press check, never unconditionally at the top.
         self.assertLess(touchend.index("if (current.fired)"), touchend.index("event.preventDefault()"))
-        self.assertIn("if (!current.swiping) return;", touchend)
+        self.assertEqual(touchend.count("event.preventDefault()"), 1)
 
     def test_quote_fills_the_composer_and_never_sends(self):
         actions_js = read("js/chat_bubble_actions.js")

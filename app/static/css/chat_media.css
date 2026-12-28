@@ -300,7 +300,45 @@
 /* ---- attachments in the transcript --------------------------------------- */
 
 .chat-row.has-media > .chat-photo-grid,
-.chat-row.has-media > .chat-video { width: min(74vw, 300px); }
+.chat-row.has-media > .chat-video,
+.chat-row.has-media > .chat-media-card { width: min(74vw, 300px); }
+
+/* Photo or video plus caption as ONE bubble (chat_media_render.js buildMediaCard): the media fills
+   the card's width at the top, the card's rounded corners clip it, the caption sits inside below. */
+.chat-media-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  overflow: hidden;
+  transition: transform 180ms ease, filter 120ms ease;
+}
+.chat-media-card.owner-card { border-bottom-right-radius: 6px; background: var(--accent); }
+.chat-media-card.assistant-card { border-bottom-left-radius: 6px; background: var(--surface-raised); }
+.chat-row.grouped .chat-media-card.owner-card { border-bottom-right-radius: 18px; }
+.chat-row.grouped .chat-media-card.assistant-card { border-bottom-left-radius: 18px; }
+/* Beats the side and grouped corner rules on bare grids and videos (.chat-row.owner .chat-photo-grid). */
+.chat-row .chat-media-card > .chat-media-bubble { width: 100%; border-radius: 0; }
+/* Like text rows, the delivery mark sits left of the card's bottom edge: no line of its own, so the
+   row does not grow and shrink as the mark comes and goes. A failed send keeps Retry below. */
+.chat-row.owner.has-media:has(> .chat-media-card):not(.failed) {
+  flex-direction: row;
+  justify-content: flex-end;
+  align-items: flex-end;
+}
+.chat-row.owner.has-media:has(> .chat-media-card):not(.failed) > .chat-meta { order: -1; min-height: 0; padding: 0 5px 7px 0; }
+.chat-row.has-media .chat-media-card > .chat-caption {
+  margin: 0;
+  max-width: none;
+  border-radius: 0;
+  padding: 7px 13px 8px;
+}
+/* The long-press dip moves the whole card, not just the half under the finger. */
+.chat-media-card > .chat-bubble.chat-pressing,
+.chat-media-card > .chat-bubble.chat-menu-target { transform: none; filter: none; }
+.chat-media-card:has(> .chat-pressing),
+.chat-media-card:has(> .chat-menu-target) { transform: scale(0.97); filter: brightness(0.93); }
+/* A cropped portrait (capped at 1:1) shows its top: screenshots read top down. */
+.chat-photo-img.tall { object-position: top; }
 /* The grid / video is a .chat-bubble only for the long-press and swipe hooks: no bubble padding or text styles. */
 .chat-bubble.chat-media-bubble { padding: 0; max-width: none; white-space: normal; }
 .chat-row.has-media > .chat-caption { margin-top: 3px; }
@@ -484,6 +522,8 @@
   white-space: normal;   /* whisper's one-segment-per-line text reads as one paragraph */
   overflow-wrap: anywhere;
   text-align: left;
+  /* Selectable on purpose: a transcript has no long-press menu of its own. The selection stays
+     inside it, since the whole chat view around it refuses native selection (touch.css). */
   -webkit-user-select: text;
   user-select: text;
 }

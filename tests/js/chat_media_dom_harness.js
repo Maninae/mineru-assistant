@@ -181,6 +181,7 @@ function attachRender() {
       return node;
     },
     buildMeta() { return document.createElement('div'); },
+    attachStamp() { return document.createElement('div'); },
   };
   require(path.join(staticJs, 'chat_media_render.js'));
   return window.MineruChatMediaRender;
