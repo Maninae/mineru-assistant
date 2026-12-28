@@ -85,6 +85,15 @@ class GateOffChatTest(ChatHttpTestBase):
         webapp_gate_mode.set_mode(None)
         super().tearDown()
 
+    def test_history_route_answers_without_a_cookie(self):
+        import chat_history_endpoint
+        chat_history_endpoint.HISTORY_LIMITER.reset()
+        with mock.patch.object(chat_history_endpoint, "CHAT_DIR", self.chat_dir):
+            status, headers, body = self.get("/api/chat/history?before_seq=1", cookie=False)
+        self.assertEqual(status, 200)
+        self.assertIn("no-store", headers.get("Cache-Control", ""))
+        self.assertEqual(json.loads(body)["items"], [])
+
     def test_probe_logs_off(self):
         self.assertTrue(any("OFF by config" in line for line in self.log_lines))
 

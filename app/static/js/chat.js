@@ -373,7 +373,7 @@
       scroller: $('chat-scroll'), log: $('chat-log'),
       buildRow: window.MineruChatHistoryRows.buildHistoryRow, afterInsert: afterHistoryInsert, onFatal: onFatal,
       isActive: function () { return state.active && !state.fatal && !state.olderChunksPending; },
-      fallbackBeforeSeq: function () { return (state.stream.lastSeq() || 0) + 1; },
+      fallbackBeforeSeq: function () { const last = state.stream.lastSeq(); return last === null ? null : last + 1; },
     });
     state.bubbleActions = window.MineruChatBubbleActions.attach({
       scroller: $('chat-scroll'), input: $('chat-input'), copyText: R().copyText,

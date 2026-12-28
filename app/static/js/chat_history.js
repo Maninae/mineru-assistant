@@ -27,7 +27,8 @@
  *   page to the lock screen (deps.onFatal('locked')); 404/400 stop quietly. A request still open
  *   after FETCH_TIMEOUT_MS is aborted and retried. After MAX_CONSECUTIVE_FAILURES failures in a row
  *   the edge row reads "Couldn't load earlier messages · Retry" and nothing is asked until a tap.
- * - reset(): a full transcript reload drops every history row and the cursor.
+ * - reset(): a full transcript reload (or the boot forgetting its rows) drops every history row and
+ *   the cursor, and waits for the next tail. With no tail seq and no stream cursor nothing is asked.
  * - The client keeps no row cap, so history rows are never thrown away while the page lives.
  */
 (function () {
@@ -348,6 +349,7 @@
       checkFrame = 0;
       if (pending) { scheduleFlush(); return; }
       if (stopped || paused || !hasMore || inflight || retryTimer || !tailLoaded || !deps.isActive()) return;
+      if (!cursor && minSeq === null && deps.fallbackBeforeSeq() === null) return;   // no cursor yet: never guess seq 1
       if (!nearTop()) {
         if (edge.dataset.state === 'loading') setEdge('more');
         return;
@@ -400,6 +402,7 @@
       failures = 0;
       consecutiveFailures = 0;
       minSeq = null;
+      tailLoaded = false;   // re-armed by the next tail (an initial batch, or the cached boot)
       window.clearTimeout(retryTimer);
       retryTimer = null;
       seenSeq.clear();

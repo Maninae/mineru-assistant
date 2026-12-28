@@ -99,7 +99,8 @@
       }
       const scroller = $('chat-scroll');
       const fromBottom = scroller.scrollHeight - scroller.scrollTop;
-      const boundary = log.firstElementChild;
+      let boundary = log.firstElementChild;
+      while (boundary && !boundary.classList.contains('chat-row')) boundary = boundary.nextElementSibling;
       log.insertBefore(fragment, log.firstChild);
       // [origin hook] the newer part's first bubble may now continue a mirrored turn: its label follows.
       if (boundary && boundary.dataset.origin === 'telegram' && boundary.dataset.side === 'assistant') {
@@ -141,7 +142,11 @@
         if (!older.length || generation !== state.renderGeneration) return;
         const chunk = older.slice(-IDLE_CHUNK_EVENTS);
         older = older.slice(0, -IDLE_CHUNK_EVENTS);
-        renderOlderChunk(chunk);
+        try {
+          renderOlderChunk(chunk);
+        } catch (_) {
+          older = [];   // a broken chunk ends the older replay; paging still starts
+        }
         if (older.length) { whenIdle(nextChunk); return; }
         state.olderChunksPending = false;
         if (state.history) state.history.check();   // [origin hook] paging may start now
