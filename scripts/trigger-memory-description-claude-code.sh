@@ -12,6 +12,6 @@ set -euo pipefail
 COMPLETION_MARKER="cache/job-markers/memory-description.done"
 idempotent_guard "$COMPLETION_MARKER"
 
-run_cc_job "memory-description" "claude-sonnet-5-5" "recurring/memory-description-maintenance.md"
+run_cc_job "memory-description" "claude-sonnet-5-6" "recurring/memory-description-maintenance.md"
 mkdir -p "$WORKSPACE/cache/job-markers"
 touch "$WORKSPACE/$COMPLETION_MARKER"

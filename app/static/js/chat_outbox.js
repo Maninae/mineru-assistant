@@ -16,6 +16,8 @@
  * - 423 (session locked) drops the entry and reports 'locked': the caller turns
  *   the text back into a draft. It is never resent automatically.
  *
+ * - No Background Sync and no POSTs from the service worker: only this page sends.
+ *
  * Callbacks: onState(clientMsgId, 'pending' | 'sent' | 'failed' | 'locked', entry), onFatal(kind).
  */
 (function () {
@@ -66,10 +68,18 @@
       callbacks.onState(entry.id, state, entry);
     }
 
+    // One sender per id across windows (Web Locks, where available): two tabs never retry the same message at once.
+    function postOnce(entry) {
+      if (navigator.locks && typeof navigator.locks.request === 'function') {
+        return navigator.locks.request('mineru-chat-outbox:' + entry.id, function () { return postJson(entry.path, entry.body); });
+      }
+      return postJson(entry.path, entry.body);
+    }
+
     async function attempt(entry) {
       entry.timer = null;
       entry.attempts += 1;
-      const result = await postJson(entry.path, entry.body);
+      const result = await postOnce(entry);
       if (result.status === 200) {
         entries.delete(entry.id);
         entry.result = result.data;
@@ -128,7 +138,13 @@
 
     window.addEventListener('online', retryAllFailed);
 
-    return { send, retry, has: function (id) { return entries.has(id); }, AUTO_RETRY_MAX_AGE_MS };
+    function inFlight() {
+      let busy = false;
+      entries.forEach(function (entry) { if (entry.state === 'pending') busy = true; });
+      return busy;
+    }
+
+    return { send, retry, inFlight, has: function (id) { return entries.has(id); }, AUTO_RETRY_MAX_AGE_MS };
   }
 
   window.MineruChatOutbox = { create, newClientMsgId, postJson };

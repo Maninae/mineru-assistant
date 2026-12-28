@@ -132,6 +132,36 @@ html.chat-open body {
   font-size: var(--font-size-caption);
   color: var(--text-muted);
 }
+/* "Connecting…" is a quiet dot (the cached chat is already usable); offline keeps its words. */
+.chat-conn.chat-conn-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  opacity: 0.45;
+  flex: none;
+}
+
+/* ---- one-line row above the composer: update ready ---- */
+
+.chat-update-ready {
+  max-width: 820px;
+  margin: 0 auto 6px;
+  padding: 0 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.chat-update-ready button {
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent);
+  padding: 4px 8px;
+  margin: -4px 0;
+  border-radius: var(--radius-sm);
+}
 
 /* ---- notifications banner ---------------------------------------------- */
 

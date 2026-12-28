@@ -60,6 +60,7 @@ from config import (
     UNLOCK_TOKEN_STORE_MAX_ENTRIES,
     UNLOCK_TOKENS_PATH,
 )
+import webapp_gate_mode
 
 
 logger = logging.getLogger(__name__)
@@ -202,6 +203,12 @@ def probe_gate_at_startup() -> bool:
     """
     global GATE_ENABLED_CACHE
     with GATE_LOCK:
+        mode = webapp_gate_mode.configured_mode()
+        if mode == webapp_gate_mode.MODE_OFF:
+            # The operator's choice (contract #12): no Keychain read at all, chat runs without the gate.
+            GATE_ENABLED_CACHE = False
+            logger.info("passphrase-gate: OFF by config (tailnet is the boundary)")
+            return False
         try:
             hash_hex = read_passphrase_hash_from_keychain()
         except GateReadError as gate_error:
@@ -212,6 +219,13 @@ def probe_gate_at_startup() -> bool:
             GATE_ENABLED_CACHE = True
             return True
         enabled = hash_hex is not None
+        if not enabled and mode == webapp_gate_mode.MODE_ON:
+            logger.critical(
+                "passphrase-gate: %s=on but no passphrase hash in the Keychain; failing closed "
+                "(gate ON, every unlock fails, chat unreachable)", webapp_gate_mode.GATE_MODE_ENV,
+            )
+            GATE_ENABLED_CACHE = True
+            return True
         GATE_ENABLED_CACHE = enabled
         logger.info("passphrase-gate: %s", "ENABLED" if enabled else "disabled (option A)")
         return enabled
@@ -221,12 +235,23 @@ def is_gate_enabled() -> bool:
     """Fast-path read of the cached gate state.
 
     Safe to call on every request. If the startup probe hasn't run yet
-    (imports before main()), fail-closed and probe on the spot.
+    (imports before main()), fail-closed and probe on the spot. Always False
+    when the operator turned the gate off (`MINERU_WEBAPP_PASSPHRASE_GATE=off`).
     """
+    if webapp_gate_mode.is_gate_off_by_config():
+        return False
     with GATE_LOCK:
         if GATE_ENABLED_CACHE is None:
             return probe_gate_at_startup()
         return GATE_ENABLED_CACHE
+
+
+def chat_allowed() -> bool:
+    """May the web chat routes run (contract #19)? Gate on (the dispatcher checks the cookie), or off by config.
+
+    `auto` with no hash (option A) keeps chat off: an unconfigured install never serves an open AI session.
+    """
+    return webapp_gate_mode.is_gate_off_by_config() or is_gate_enabled()
 
 
 def refresh_gate_state() -> bool:

@@ -23,6 +23,7 @@ file holds now, so a rewritten log never keeps a stale `unlocked`.
 Python 3.9, stdlib only.
 """
 
+import hashlib
 import os
 import threading
 from pathlib import Path
@@ -35,6 +36,18 @@ LOCK_STATES = frozenset({"locked", "unlocked"})
 FOLLOWER_BATCH_EVENTS = 500
 # Enough of line 1 to cover `{"v":1,"seq":N,"ts":T.ttt,`: a rewritten log has a different first line.
 FIRST_LINE_FINGERPRINT_BYTES = 128
+LOG_ID_HEX_CHARS = 16
+
+
+def log_identity(inode: Optional[int], first_line: bytes) -> str:
+    """A short id that changes when the log file is replaced or rewritten (new inode, or a different complete line 1).
+
+    The client keeps chat on the device keyed by it (contract #22): a new id means its copy may not match.
+    An empty log, or one whose first line is still partial, has no line 1 yet.
+    """
+    complete_line = first_line if first_line.endswith(b"\n") else b""
+    material = b"%d:" % (inode if inode is not None else -1) + complete_line
+    return hashlib.sha256(material).hexdigest()[:LOG_ID_HEX_CHARS]
 
 
 def first_line_fingerprint(log_path: Path) -> bytes:
@@ -78,6 +91,7 @@ class ChatLogHead:
         self.log_size_seen = 0
         self.first_line_seen = b""
         self.tail_seen = b""
+        self.log_id = log_identity(None, b"")
         self.lock = threading.Lock()
 
     def start_over(self) -> None:
@@ -122,6 +136,7 @@ class ChatLogHead:
         """Consume everything appended since the last call. Raises OSError on an unreadable log."""
         with self.lock:
             self.restart_if_log_rolled_back()
+            self.log_id = log_identity(self.log_inode, self.first_line_seen)
             while True:
                 events: List[Dict] = self.follower.poll(FOLLOWER_BATCH_EVENTS)
                 for event in events:
@@ -137,10 +152,10 @@ class ChatLogHead:
         return self.follower.last_seq
 
     def snapshot(self) -> Dict:
-        """Refresh, then `{"last_seq", "lock"}`."""
+        """Refresh, then `{"last_seq", "lock", "log_id"}`."""
         self.refresh()
         with self.lock:
-            return {"last_seq": self.follower.last_seq, "lock": self.lock_state}
+            return {"last_seq": self.follower.last_seq, "lock": self.lock_state, "log_id": self.log_id}
 
 
 HEADS: Dict[str, ChatLogHead] = {}

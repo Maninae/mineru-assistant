@@ -37,6 +37,7 @@ from config import (
     HOST,
     PORT,
     READ_ALLOWLIST,
+    SERVE_HOSTNAMES,
     TAILNET_HOSTNAME,
     build_allowed_hosts,
     build_allowed_origins,
@@ -54,12 +55,15 @@ import chat_stream
 import chat_upload_endpoint
 import handlers
 import push_endpoints
+import push_subscriptions
 import request_body_reader
 import request_log_guard
+import shell_manifest
 from request_log_guard import describe_crash, escape_for_log, log_for_request, loggable  # noqa: F401  (re-exported)
 import secret_store_endpoint
 import seen_ledger
 import unlock_gate
+import webapp_gate_mode
 from http_helpers import MAX_JSON_BODY_BYTES, StreamingResponse, apply_security_headers, error_response
 
 
@@ -96,7 +100,7 @@ ROUTES: List[Tuple[str, re.Pattern, Callable, bool]] = [
     ("GET", re.compile(r"^/secret/?$"), secret_store_endpoint.handle_secret_form_page, False),
     ("POST", re.compile(r"^/api/secret/check/?$"), secret_store_endpoint.handle_secret_check_post, True),
     ("POST", re.compile(r"^/api/secret/store/?$"), secret_store_endpoint.handle_secret_store_post, True),
-    # Web chat (contract #19): `requires_gate` routes 404 while the gate is off.
+    # Web chat (contract #19): `requires_chat` routes 404 unless `unlock_gate.chat_allowed()`.
     ("POST", re.compile(r"^/api/chat/send/?$"), chat_endpoints.handle_chat_send, True),
     ("POST", re.compile(r"^/api/chat/pause/?$"), chat_endpoints.handle_chat_pause, True),
     ("POST", re.compile(r"^/api/chat/unlock/?$"), chat_endpoints.handle_chat_unlock, True),
@@ -111,6 +115,21 @@ ROUTES: List[Tuple[str, re.Pattern, Callable, bool]] = [
 
 # Every response under this prefix (guards, 401s and 404s included) is `no-store`.
 NO_STORE_PATH_PREFIX = "/api/chat/"
+
+# `X-App-Gate: off|on` on the shell and every chat response tells the client whether it may keep
+# chat on the device (contract #22); `X-App-Build` on every response lets it spot a stale shell (#21).
+APP_GATE_HEADER = "X-App-Gate"
+APP_BUILD_HEADER = "X-App-Build"
+
+
+def app_identity_headers(raw_path: str) -> Dict[str, str]:
+    """The build id on every response, plus the gate mode on `/` and under `/api/chat/`."""
+    headers = {APP_BUILD_HEADER: shell_manifest.current_build_id()}
+    split = split_request_target(raw_path)
+    path = split.path if split is not None else ""
+    if path == "/" or path.startswith(NO_STORE_PATH_PREFIX):
+        headers[APP_GATE_HEADER] = "on" if unlock_gate.is_gate_enabled() else "off"
+    return headers
 
 
 def drop_blank_query_values(strict_query: Dict[str, List[str]]) -> Dict[str, List[str]]:
@@ -399,11 +418,22 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
         # gate but still runs the dispatcher's Content-Type / Origin write-
         # guards (wants_body=True), so a CSRF or wrong-origin POST is 415/403
         # before it can spend hash-compare compute.
-        # Owner = a valid unlock cookie (only meaningful with the gate on). Owner connections are
-        # never evicted from the connection table and skip the anonymous body-read cap.
-        self.request_is_owner = unlock_gate.is_gate_enabled() and unlock_gate.request_has_valid_unlock_cookie(self.headers)
+        # Owner = a valid unlock cookie with the gate on; with it off by config, a tailnet user device
+        # (`Tailscale-User-Login`) or a loopback Host (#10a). Owner connections are never evicted
+        # from the connection table and skip the anonymous body-read cap. Hygiene, never authentication.
+        if unlock_gate.is_gate_enabled():
+            self.request_is_owner = unlock_gate.request_has_valid_unlock_cookie(self.headers)
+        else:
+            self.request_is_owner = (webapp_gate_mode.is_gate_off_by_config()
+                                     and webapp_gate_mode.request_is_owner_without_gate(self.headers, host_header))
         if self.request_is_owner and tracker is not None:
             tracker.mark_owner(connection_record)
+        # Gate off by config: the tailnet is the boundary, checked on every request (Funnel never gets in).
+        if (webapp_gate_mode.is_gate_off_by_config()
+                and not webapp_gate_mode.request_admitted_without_gate(self.headers, host_header, split.path)):
+            log_for_request(logger, False, logging.INFO, "gate off: refused a request with no tailnet login (Funnel or tagged device?)")
+            self.write_response(*error_response(404, "not found"))
+            return
         if unlock_gate.is_gate_enabled():
             if not is_request_exempt_when_locked(method, split.path):
                 if not self.request_is_owner:
@@ -424,8 +454,8 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
             match = pattern.match(split.path)
             if not match:
                 continue
-            # Chat requires the gate: while it is off the route does not exist (same 404).
-            if getattr(handler, "requires_gate", False) and not unlock_gate.is_gate_enabled():
+            # Chat runs only when allowed (gate on, or off by config); otherwise the route does not exist (same 404).
+            if getattr(handler, "requires_chat", False) and not unlock_gate.chat_allowed():
                 continue
             query = strict_query if getattr(handler, "keep_blank_query_values", False) else default_query
             try:
@@ -588,7 +618,7 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             if response.deadline_seconds is not None and tracker is not None:
                 tracker.set_deadline(connection_record, response.deadline_seconds)
-            stream_headers = apply_security_headers(response.headers)
+            stream_headers = apply_security_headers(dict(response.headers, **app_identity_headers(self.path)))
             if response.content_security_policy:
                 stream_headers["Content-Security-Policy"] = response.content_security_policy
             if not all(header_value_is_safe(key) and header_value_is_safe(value) for key, value in stream_headers.items()):
@@ -622,6 +652,7 @@ class MineruRequestHandler(http.server.BaseHTTPRequestHandler):
         split = split_request_target(getattr(self, "path", "") or "")
         if split is not None and split.path.startswith(NO_STORE_PATH_PREFIX):
             headers_out = dict(headers_out, **{"Cache-Control": "no-store"})
+        headers_out = dict(headers_out, **app_identity_headers(getattr(self, "path", "") or ""))
         try:
             self.send_response(status)
             for key, value in headers_out.items():
@@ -650,12 +681,12 @@ def parse_cli_port(argv: List[str]) -> int:
     return port
 
 
-def start_gate_only_services(gate_enabled: bool) -> bool:
-    """Web chat's background work, only with the gate on (contract #19): idempotency seed, push, media retention.
+def start_chat_services(chat_allowed: bool) -> bool:
+    """Web chat's background work, only while chat is allowed (contract #19): idempotency seed, push, media retention.
 
     Returns whether anything was started.
     """
-    if not gate_enabled:
+    if not chat_allowed:
         return False
     chat_endpoints.seed_idempotency_ledger()
     chat_push_notifier.start_chat_push_notifier(CHAT_DIR, chat_presence.PRESENCE, CHAT_PUSH_TITLE)
@@ -678,9 +709,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     # Keychain access the app ever makes off the request path — the log
     # line either says "ENABLED" (option B) or "disabled (option A)" and
     # you can trust it for the rest of this process's lifetime.
-    gate_enabled = unlock_gate.probe_gate_at_startup()
-
-    start_gate_only_services(gate_enabled)
+    if webapp_gate_mode.is_gate_off_by_config():
+        # Gate off assumes `tailscale serve` (tailnet only): a public name would publish an open AI session.
+        public_names = webapp_gate_mode.non_tailnet_served_names(TAILNET_HOSTNAME, SERVE_HOSTNAMES)
+        if public_names:
+            logger.critical("passphrase-gate OFF refuses to start: %d served name(s) are not *.ts.net", len(public_names))
+            return 2
+    unlock_gate.probe_gate_at_startup()
+    if start_chat_services(unlock_gate.chat_allowed()) and not unlock_gate.is_gate_enabled():
+        logger.info("web chat ON without a passphrase; push subscriptions stored: %d",
+                    len(push_subscriptions.load_subscriptions()))
+    logger.info("app shell build %s (%d files)", shell_manifest.current_build_id(), shell_manifest.manifest_size())
 
     # Tailnet exposure is a security boundary: the served ts.net name must be in
     # the Host allowlist. Unset means loopback-only — legitimate for local dev,

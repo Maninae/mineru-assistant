@@ -131,7 +131,7 @@ def run_event_stream(write: Callable[[bytes], None], start_seq: int, request_hea
 
 def handle_chat_stream(_match, query: Dict, headers=None, **_kwargs):
     """GET /api/chat/stream?after=N -> StreamingResponse (or an error triple)."""
-    if not unlock_gate.is_gate_enabled():
+    if not unlock_gate.chat_allowed():
         return chat_endpoints.unknown_route()
     if chat_endpoints.is_cross_site_fetch(headers):
         return chat_endpoints.chat_error(403, "forbidden")
@@ -139,7 +139,8 @@ def handle_chat_stream(_match, query: Dict, headers=None, **_kwargs):
     if chat_dir is None:
         return chat_endpoints.chat_error(503, "chat unavailable")
     try:
-        hello = chat_log_head.head_for(chat_dir).snapshot()   # incremental: no full-file scan
+        head = chat_log_head.head_for(chat_dir).snapshot()   # incremental: no full-file scan
+        hello = {"last_seq": head["last_seq"], "lock": head["lock"]}
     except OSError as read_error:
         logger.error("chat stream: log unreadable (%s)", type(read_error).__name__)
         return chat_endpoints.chat_error(500, "chat unavailable")
@@ -160,5 +161,5 @@ def handle_chat_stream(_match, query: Dict, headers=None, **_kwargs):
     return StreamingResponse(200, dict(SSE_HEADERS), produce, STREAM_SLOTS.release)
 
 
-handle_chat_stream.requires_gate = True
+handle_chat_stream.requires_chat = True
 handle_chat_stream.wants_headers = True

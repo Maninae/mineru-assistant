@@ -476,8 +476,18 @@
     }
   }
 
+  // One /api/feeds answer shared by the chat's path links and the first sidebar render (a failed
+  // fetch is forgotten, so the next caller tries again). Later refreshes call apiGet directly.
+  let sharedFeedsPromise = null;
+  function sharedFeeds() {
+    if (!sharedFeedsPromise) {
+      sharedFeedsPromise = apiGet('/api/feeds').catch(function (error) { sharedFeedsPromise = null; throw error; });
+    }
+    return sharedFeedsPromise;
+  }
+
   window.MineruApi = {
-    apiGet, apiPost, relativeTime, verboseRelativeTime, absoluteTime, humanBytes,
+    apiGet, apiPost, sharedFeeds, relativeTime, verboseRelativeTime, absoluteTime, humanBytes,
     renderMarkdownSafe, decorateReaderLinks, linkifyWorkspacePaths,
     escapeHtml, stripLeadingMatchingHeading, stripYamlFrontmatter, bodyHasLeadingTitle,
     stripLeadingEmoji, buildErrorCard,

@@ -24,6 +24,12 @@ import chat_push_notifier  # noqa: E402
 from chat_presence import ChatPresenceTracker  # noqa: E402
 from lib import chat_event_log  # noqa: E402
 
+
+def without_log_id(snapshot):
+    """The head snapshot minus `log_id` (asserted in test_chat_endpoints.EventsIdentityTest)."""
+    return {key: value for key, value in snapshot.items() if key != "log_id"}
+
+
 PRIVATE_REPLY = "ZZREPLY private reply words"
 
 
@@ -201,11 +207,11 @@ def test_thread_keeps_the_log_head_lock_current(tmp_path):
 def test_log_head_tracks_latest_lock_and_seq(tmp_path):
     chat_dir = make_chat_dir(tmp_path)
     head = chat_log_head.ChatLogHead(chat_dir)
-    assert head.snapshot() == {"last_seq": 0, "lock": None}
+    assert without_log_id(head.snapshot()) == {"last_seq": 0, "lock": None}
     chat_event_log.append_event(chat_dir, "notice", "webchat", meta={"lock": "locked"})
     chat_event_log.append_event(chat_dir, "notice", "webchat", body="plain", meta={"level": "info"})
-    assert head.snapshot() == {"last_seq": 2, "lock": "locked"}
+    assert without_log_id(head.snapshot()) == {"last_seq": 2, "lock": "locked"}
     chat_event_log.append_event(chat_dir, "bubble_final", "webchat", body="ok", meta={"lock": "unlocked"})
-    assert head.snapshot() == {"last_seq": 3, "lock": "unlocked"}
+    assert without_log_id(head.snapshot()) == {"last_seq": 3, "lock": "unlocked"}
     chat_event_log.append_event(chat_dir, "notice", "webchat", meta={"lock": "bogus"})
-    assert head.snapshot() == {"last_seq": 4, "lock": "locked"}   # present but unknown fails closed (r2 n8)
+    assert without_log_id(head.snapshot()) == {"last_seq": 4, "lock": "locked"}   # present but unknown fails closed (r2 n8)

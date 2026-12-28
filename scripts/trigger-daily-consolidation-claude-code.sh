@@ -59,7 +59,7 @@ IMPORTANT: The target date for this consolidation run is $YESTERDAY. Use this da
 
 rc=0
 run_with_timeout "$CC_JOB_TIMEOUT_SECONDS" "daily-consolidation" -- \
-  "$CC_BIN" --permission-mode bypassPermissions --model claude-sonnet-5-5 --verbose --print \
+  "$CC_BIN" --permission-mode bypassPermissions --model claude-sonnet-5-6 --verbose --print \
   "$PROMPT" || rc=$?
 
 echo "$(date): CC exited with code $rc"

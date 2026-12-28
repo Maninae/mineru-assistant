@@ -146,7 +146,7 @@ class MediaClientWiringTest(unittest.TestCase):
     def test_chat_wires_the_queue_401_to_the_lock_path_and_sends_bracket_their_media(self):
         chat = read_js("chat.js")
         self.assertIn("MineruChatMediaQueue.setUnauthorizedHandler(function () { onFatal('locked'); })", chat)
-        self.assertIn("MineruChatMediaRender.applyDeliveryMarker(meta)", chat)
+        self.assertIn("MineruChatMediaRender.applyDeliveryMarker(meta)", read_js("chat_events.js"))
         media = read_js("chat_media.js")
         self.assertLess(media.index("MineruChatMediaQueue.awaitSend("), media.index("deps.sendGroup("))
         self.assertIn("MineruChatMediaQueue.markSent(", media)

@@ -13,6 +13,7 @@ import math
 import re
 import threading
 import urllib.parse
+from pathlib import Path
 from typing import Dict, Tuple
 
 from config import (
@@ -34,6 +35,7 @@ import library as library_module
 import pulse as pulse_module
 import search as search_module
 import seen_ledger
+import shell_manifest
 import unlock_gate
 import unlock_outcome_log
 from http_helpers import (
@@ -68,13 +70,26 @@ STATIC_MIME_TYPES: Dict[str, str] = {
 }
 
 
-def serve_static_asset(rel_static_path: str) -> Tuple[int, Dict[str, str], bytes]:
+STATIC_CACHE_CONTROL = "private, max-age=60"
+
+
+def serve_static_asset(rel_static_path: str, request_headers=None) -> Tuple[int, Dict[str, str], bytes]:
     """Serve one file under app/static/, denying any escape.
 
     Security headers are attached via apply_security_headers so the shell
     and every static asset carry the same strict CSP as the API responses.
+    Shell files come from the startup snapshot (`shell_manifest`: ETag, 304,
+    gzip); the rest (lock screen, /secret assets) are read from disk.
     """
     rel_static_path = rel_static_path.lstrip("/")
+    extension = Path(rel_static_path).suffix.lower()
+    content_type = STATIC_MIME_TYPES.get(extension, "application/octet-stream")
+    if shell_manifest.is_shell_static_relpath(rel_static_path):
+        shell_response = shell_manifest.shell_asset_response(
+            "/static/" + rel_static_path, content_type, STATIC_CACHE_CONTROL, request_headers)
+        if shell_response is not None:
+            status, headers, body = shell_response
+            return status, apply_security_headers(headers), body
     candidate = (STATIC_DIR / rel_static_path).resolve()
     try:
         candidate.relative_to(STATIC_DIR.resolve())
@@ -82,19 +97,17 @@ def serve_static_asset(rel_static_path: str) -> Tuple[int, Dict[str, str], bytes
         return error_response(404, "not found")
     if not candidate.is_file():
         return error_response(404, "not found")
-    extension = candidate.suffix.lower()
-    content_type = STATIC_MIME_TYPES.get(extension, "application/octet-stream")
     body = candidate.read_bytes()
     headers = {
         "Content-Type": content_type,
         "Content-Length": str(len(body)),
-        "Cache-Control": "private, max-age=60",
+        "Cache-Control": STATIC_CACHE_CONTROL,
     }
     return 200, apply_security_headers(headers), body
 
 
 # `X-App-Page` names which page a navigation HTML response is: the service worker
-# caches navigation HTML only when it says `shell` (never the lock screen).
+# stores a `/` response only when it says `shell` (never the lock screen, contract #21).
 APP_PAGE_HEADER = "X-App-Page"
 APP_PAGE_SHELL = "shell"
 APP_PAGE_LOCK = "lock"
@@ -114,24 +127,42 @@ def serve_gate_html(rel_static_path: str, app_page: str) -> Tuple[int, Dict[str,
     return status, headers, body
 
 
-def handle_root(_match: re.Match, _query: Dict) -> Tuple[int, Dict[str, str], bytes]:
-    """GET / — the SPA shell (no-store: see serve_gate_html)."""
-    return serve_gate_html("index.html", APP_PAGE_SHELL)
+def handle_root(_match: re.Match, _query: Dict, headers=None) -> Tuple[int, Dict[str, str], bytes]:
+    """GET / — the SPA shell from the startup snapshot (no-store: see serve_gate_html; the worker keeps its own copy)."""
+    status, response_headers, body = shell_manifest.shell_asset_response(
+        shell_manifest.ROOT_URL_PATH, STATIC_MIME_TYPES[".html"], "no-store", headers)
+    response_headers[APP_PAGE_HEADER] = APP_PAGE_SHELL
+    return status, apply_security_headers(response_headers), body
 
 
-def handle_static(match: re.Match, _query: Dict) -> Tuple[int, Dict[str, str], bytes]:
+def handle_static(match: re.Match, _query: Dict, headers=None) -> Tuple[int, Dict[str, str], bytes]:
     """GET /static/<rel_path> — CSS, JS, icons, vendored marked."""
-    return serve_static_asset(match.group("rel"))
+    return serve_static_asset(match.group("rel"), headers)
 
 
-def handle_manifest(_match: re.Match, _query: Dict) -> Tuple[int, Dict[str, str], bytes]:
-    """GET /manifest.webmanifest — PWA manifest."""
-    return serve_static_asset("manifest.webmanifest")
+def handle_manifest(_match: re.Match, _query: Dict, headers=None) -> Tuple[int, Dict[str, str], bytes]:
+    """GET /manifest.webmanifest — PWA manifest (from the shell snapshot)."""
+    status, response_headers, body = shell_manifest.shell_asset_response(
+        shell_manifest.MANIFEST_URL_PATH, STATIC_MIME_TYPES[".webmanifest"], STATIC_CACHE_CONTROL, headers)
+    return status, apply_security_headers(response_headers), body
 
 
 def handle_service_worker(_match: re.Match, _query: Dict) -> Tuple[int, Dict[str, str], bytes]:
-    """GET /sw.js — service worker (shell caching only)."""
-    return serve_static_asset("sw.js")
+    """GET /sw.js — the service worker with the shell manifest compiled in (the trust root, contract #21).
+
+    `no-cache`: every launch revalidates it, so a changed shell (or the kill switch) reaches every device.
+    """
+    body = shell_manifest.current_build().service_worker
+    headers = {
+        "Content-Type": STATIC_MIME_TYPES[".js"],
+        "Content-Length": str(len(body)),
+        "Cache-Control": "no-cache",
+    }
+    return 200, apply_security_headers(headers), body
+
+
+for shell_handler in (handle_root, handle_static, handle_manifest):
+    shell_handler.wants_headers = True
 
 
 # --- API handlers -------------------------------------------------------------

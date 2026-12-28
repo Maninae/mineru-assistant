@@ -18,7 +18,7 @@ Response 200:
   `origin: "import"`, a `hid` and no `seq`. Bodies are untrusted text: the server never renders
   them (JSON with `ensure_ascii`, nosniff, no-store); the client shows them escaped or through
   DOMPurify.
-- Guards as `GET /api/chat/events` (contract #19): `requires_gate`, Host allowlist, the
+- Guards as `GET /api/chat/events` (contract #19): `requires_chat`, Host allowlist, the
   `Sec-Fetch-Site` rule, no-store, never exempt; one global limiter (60 a minute -> 429). A spent
   cold-parse budget is 503 + Retry-After 1. Logs carry counts and outcomes only.
 
@@ -175,7 +175,7 @@ def history_json_response(payload: Dict) -> Response:
 
 def handle_chat_history(_match, query: Dict, headers=None, **_kwargs) -> Response:
     """GET /api/chat/history?before_seq=N[&before_ts=T&before_hid=H][&limit=L] -> one page."""
-    if not unlock_gate.is_gate_enabled():
+    if not unlock_gate.chat_allowed():
         return unknown_route()
     if is_cross_site_fetch(headers):
         return chat_error(403, "forbidden")
@@ -200,6 +200,6 @@ def handle_chat_history(_match, query: Dict, headers=None, **_kwargs) -> Respons
     return history_json_response(page)
 
 
-handle_chat_history.requires_gate = True
+handle_chat_history.requires_chat = True
 handle_chat_history.wants_headers = True
 handle_chat_history.keep_blank_query_values = True   # `?limit=` is 400, not "absent"

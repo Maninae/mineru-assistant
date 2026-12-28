@@ -48,6 +48,7 @@
   function buildDaySeparator(tsSeconds) {
     const row = el('div', 'chat-day');
     row.setAttribute('role', 'separator');
+    row.dataset.dayKey = dayKey(tsSeconds);
     row.appendChild(el('span', 'chat-day-label', dayLabel(tsSeconds)));
     return row;
   }
@@ -76,7 +77,7 @@
     return meta;
   }
 
-  // Owner bubble. `state` is '' (delivered), 'pending' or 'failed'.
+  // Owner bubble. `state` is '' (delivered), 'pending' or 'failed'; the delivery mark is chat_ack_marks.js's.
   // [media hook] With attachments the row is built by chat_media_render.js (same .chat-meta contract).
   function buildOwnerRow(text, tsSeconds, attachments, clientMsgId) {
     if (attachments && attachments.length && window.MineruChatMediaRender) {
@@ -97,9 +98,8 @@
     const meta = row.querySelector('.chat-meta');
     const old = meta.querySelector('.chat-send-state');
     if (old) old.remove();
-    if (state === 'pending') {
-      meta.appendChild(el('span', 'chat-send-state', 'Sending…'));
-    } else if (state === 'failed') {
+    // 'pending' shows chat_ack_marks.js's spinner (no text); 'failed' the Retry button.
+    if (state === 'failed') {
       const retry = el('button', 'chat-send-state chat-retry', 'Not sent · Retry');
       retry.type = 'button';
       retry.addEventListener('click', onRetry);
