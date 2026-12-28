@@ -26,8 +26,9 @@
 }
 .chat-row.owner { align-items: flex-end; transform-origin: 100% 100%; }
 .chat-row.assistant { align-items: flex-start; transform-origin: 0 100%; }
-/* chat_appear.js: a rising or gliding row never adds scrollable overflow, so the bottom pin stays exact. */
-.chat-thread { overflow: clip; }
+/* chat_appear.js: a rising or gliding row never adds scrollable overflow, so the bottom pin stays exact.
+   Vertical only: a swiped bubble may still pass the thread's side padding (wide touch layouts). */
+.chat-thread { overflow-y: clip; }
 .chat-row.grouped + .chat-row { margin-top: 3px; }
 .chat-row.grouped > .chat-meta { display: none; }
 

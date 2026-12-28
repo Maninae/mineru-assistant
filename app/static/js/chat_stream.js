@@ -22,7 +22,7 @@
  *             (503 when every slot is taken, 4xx/5xx) counts as a failure;
  *             exponential, capped at 30 s; only a healthy stream resets it.
  *
- * Callbacks: onEvents(events, {initial}), onConnection(state), onFatal(kind),
+ * Callbacks: onEvents(events, {initial, catchUp}), onConnection(state), onFatal(kind),
  * onLock('locked' | 'unlocked') from the `lock` field of events responses and hello,
  * onServerInfo({gate, logId}) from each events response, onLogReset() before a cache is discarded.
  * where state is 'connecting' | 'live' | 'offline' and kind is 'locked' | 'unavailable'.
@@ -126,7 +126,7 @@
         }
         seededLogId = null;   // verified once: the live log is the cached one
         reportServerInfo(data);
-        deliver(data.events, {});
+        deliver(data.events, { catchUp: true });   // rows missed while away: drawn as history
         reportLock(data);
         hasMore = !!data.has_more && (data.events || []).length > 0;
       }

@@ -1,10 +1,12 @@
 """Appear motion for new chat rows (app/static/js/chat_appear.js).
 
 Guards, under node: a live row rises exactly once (the pending row's echo re-appends the same
-node), no motion under prefers-reduced-motion or on a hidden page, the FLIP glide offset, and
-the cases that must stay instant (a moved row only, a big catch-up, a jump taller than the
-scroller). Statically: bulk renders never reach the motion code, and the thread clips so a
-moving row cannot change scroll metrics.
+node), no motion under prefers-reduced-motion or on a hidden page, per-container FLIP offsets
+(a pending row below a new reply stays put), overlapping glides, and the cases that must stay
+instant (a reader scrolled up, a stale frame, a moved row only, a big batch, a jump taller than
+the scroller). The real chat_events.js appendRow animates only live rows (SSE, mirrored
+Telegram), never replayed, catch-up, older-chunk or imported ones. Statically: catch-ups count
+as history, and the thread clips so a moving row cannot change scroll metrics.
 """
 import json
 import re
@@ -15,6 +17,7 @@ from pathlib import Path
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "app" / "static"
 HARNESS = Path(__file__).resolve().parent / "js" / "chat_appear_harness.js"
+EVENTS_HARNESS = Path(__file__).resolve().parent / "js" / "chat_events_appear_harness.js"
 NODE = shutil.which("node")
 
 
@@ -23,17 +26,22 @@ def read(relative_path: str) -> str:
     return (STATIC_DIR / relative_path).read_text()
 
 
+def run_harness(harness: Path) -> dict:
+    """Run a node harness against the shipped scripts and return its JSON result."""
+    completed = subprocess.run([NODE, str(harness), str(STATIC_DIR / "js")],
+                               capture_output=True, text=True, timeout=60, check=False)
+    if completed.returncode != 0:
+        raise AssertionError(completed.stderr)
+    return json.loads(completed.stdout)
+
+
 @unittest.skipIf(NODE is None, "node is not installed")
 class ChatAppearMotionUnderNode(unittest.TestCase):
     """Behavior of MineruChatAppear against stub elements and a manual animation-frame queue."""
 
     @classmethod
     def setUpClass(cls):
-        completed = subprocess.run([NODE, str(HARNESS), str(STATIC_DIR / "js")],
-                                   capture_output=True, text=True, timeout=60, check=False)
-        if completed.returncode != 0:
-            raise AssertionError(completed.stderr)
-        cls.results = json.loads(completed.stdout)
+        cls.results = run_harness(HARNESS)
 
     def test_live_row_rises_once_with_fade_and_small_rise(self):
         rise = self.results["rise_once"]
@@ -48,14 +56,39 @@ class ChatAppearMotionUnderNode(unittest.TestCase):
             with self.subTest(key):
                 self.assertEqual(self.results[key], {"rowAnimations": 0, "glides": 0, "marked": True})
 
-    def test_rows_above_glide_back_from_the_measured_shift(self):
-        expected = {"from": "translateY(80px)", "to": "none"}
-        self.assertEqual(self.results["glide"], {"log": expected, "pending": expected})
+    def test_each_container_glides_by_its_own_shift(self):
+        self.assertEqual(self.results["reply_above_pending"], {"log": "translateY(80px)", "pendingGlides": 0})
+        self.assertEqual(self.results["send"], {"log": "translateY(60px)", "pending": "translateY(60px)"})
+
+    def test_overlapping_glide_starts_from_where_rows_are_drawn(self):
+        self.assertEqual(self.results["overlap"], {"first_cancelled": True, "second": "translateY(80px)"})
+
+    def test_scrolled_up_reader_and_stale_frame_do_not_glide(self):
+        self.assertEqual(self.results["scrolled_up"], {"glides": 0})
+        self.assertEqual(self.results["stale_frame"], {"glides": 0, "riseFinished": True})
 
     def test_moved_row_big_batch_and_long_jump_do_not_glide(self):
         self.assertEqual(self.results["move_only"], {"glides": 0, "rowAnimations": 0})
         self.assertEqual(self.results["big_batch"], {"allFinished": True, "glides": 0})
         self.assertEqual(self.results["too_far"], {"glides": 0})
+
+
+@unittest.skipIf(NODE is None, "node is not installed")
+class AppendRowGatingUnderNode(unittest.TestCase):
+    """The shipped chat_events.js decides which appends may move."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.results = run_harness(EVENTS_HARNESS)
+
+    def test_live_rows_rise_including_mirrored_telegram(self):
+        self.assertEqual(self.results["live"]["rise"], ["separator", "assistant:hi", "notice:/maple started"])
+        self.assertEqual(self.results["telegram_live"]["rise"], ["separator", "telegram:tg"])
+
+    def test_history_paths_never_reach_the_motion_module(self):
+        for label in ("replaying", "older_fragment", "telegram_replaying", "imported"):
+            with self.subTest(label):
+                self.assertEqual(self.results[label], {"prepare": 0, "rise": []})
 
 
 class ChatAppearWiring(unittest.TestCase):
@@ -67,11 +100,9 @@ class ChatAppearWiring(unittest.TestCase):
         self.assertLess(appear, index.index("/static/js/chat_owner_rows.js"))
         self.assertLess(appear, index.index("/static/js/chat_events.js"))
 
-    def test_append_row_animates_only_live_appends(self):
-        events = read("js/chat_events.js")
-        self.assertIn("const live = !state.replaying && !state.logTarget && state.liveSeen;", events)
-        self.assertIn("if (live) Appear().prepare();", events)
-        self.assertIn("if (live) Appear().rise(row);", events)
+    def test_tail_and_catch_up_batches_replay_as_history(self):
+        self.assertIn("deliver(data.events, { catchUp: true });", read("js/chat_stream.js"))
+        self.assertIn("state.replaying = !!(options.initial || options.catchUp);", read("js/chat.js"))
 
     def test_optimistic_send_rises_and_restored_rows_do_not(self):
         owner_rows = read("js/chat_owner_rows.js")
@@ -80,13 +111,14 @@ class ChatAppearWiring(unittest.TestCase):
         restore_body = owner_rows[owner_rows.index("function restorePending("):]
         restore_body = restore_body[:restore_body.index("function resendRestored(")]
         self.assertNotIn("Appear()", restore_body)
+        self.assertIn("row.mineruAppeared = true;", owner_rows[owner_rows.index("function rowForUserMsg("):])
 
     def test_thread_clips_so_motion_never_adds_scroll_overflow(self):
         css = read("css/chat_messages.css")
-        self.assertRegex(css, re.compile(r"\.chat-thread\s*\{\s*overflow:\s*clip;\s*\}"))
+        self.assertRegex(css, re.compile(r"\.chat-thread\s*\{\s*overflow-y:\s*clip;\s*\}"))
 
     def test_bulk_render_paths_never_call_the_motion_module(self):
-        for name in ("chat_boot.js", "chat_cache.js", "chat.js"):
+        for name in ("chat_boot.js", "chat_cache.js", "chat.js", "chat_history.js", "chat_history_rows.js"):
             with self.subTest(name):
                 self.assertNotIn("MineruChatAppear", read("js/" + name))
 

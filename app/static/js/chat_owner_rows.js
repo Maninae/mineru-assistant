@@ -119,6 +119,7 @@
         // A restored row is only a label ("📎 2 attachments"): the echo carries the real body and media.
         row.remove();
         row = R().buildOwnerRow(event.body || '', ts, (event.meta || {}).attachments, id);
+        row.mineruAppeared = true;   // it replaces a row already on screen: no fade-in
         restored.delete(id);
         if (outbox.has(id)) { ownerRows.set(id, row); echoed.add(id); } else ownerRows.delete(id);
       } else if (row) {

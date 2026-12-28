@@ -5,8 +5,7 @@
  * this module only writes through it. applyAll() returns whether a visible row was added.
  *   - appendRow():  writes into state.logTarget (a fragment for older cached rows) or #chat-log,
  *                   adding day separators and grouping same-side rows within GROUP_WINDOW_SECONDS.
- *                   A live append (after the first server batch, not replaying, no fragment)
- *                   animates in via chat_appear.js.
+ *                   A live append (an SSE row: not replaying, no fragment) animates in via chat_appear.js.
  *   - sweepTurns(): drops ended turns, marks step lines live or settled, reports a live turn.
  *   - applyDeliveryState(): only the owner-state side of events (delivery markers, transcripts,
  *                   acks), in log order. The cache boot runs it over the older cached part BEFORE the
@@ -36,9 +35,8 @@
 
     function appendRow(row, ts, side) {
       const log = state.logTarget || $('chat-log');
-      // Bulk renders stay instant: cache, older chunks, and the first server batch of this page
-      // (its catch-up past the cache is history too; liveSeen turns true right after it).
-      const live = !state.replaying && !state.logTarget && state.liveSeen;
+      // Bulk renders stay instant (cache, older chunks, the tail, catch-ups): only live rows move.
+      const live = !state.replaying && !state.logTarget;
       if (live) Appear().prepare();
       const dayKey = R().dayKey(ts || Date.now() / 1000);
       if (dayKey !== state.last.dayKey) {

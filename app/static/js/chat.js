@@ -109,7 +109,7 @@
     state.initialBatch = !!options.initial;
     state.initialBatchLock = null;
     if (options.initial) state.history.reset();   // [origin hook] a tail reload starts history over
-    state.replaying = !!options.initial;
+    state.replaying = !!(options.initial || options.catchUp);   // history draws instantly (no appear motion)
     const added = applyAll(events);
     state.replaying = false;
     state.initialBatch = false;

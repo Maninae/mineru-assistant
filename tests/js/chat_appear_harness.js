@@ -1,6 +1,6 @@
-// Runs chat_appear.js under node against tiny stubs and prints one JSON result per scenario.
+// Runs chat_appear.js under node against tiny stubs and prints one JSON object of scenario results.
 // Usage: node chat_appear_harness.js <static/js dir>
-// Each scenario loads the script into a fresh context, so matchMedia / document.hidden are per scenario.
+// Each scenario loads the script into a fresh context (own matchMedia, document.hidden, clock, frames).
 'use strict';
 
 const fs = require('fs');
@@ -9,118 +9,146 @@ const vm = require('vm');
 
 const source = fs.readFileSync(path.join(process.argv[2], 'chat_appear.js'), 'utf8');
 
+// An element with a settable screen top and a running-glide offset (`m42`) the stub style reports.
 function makeElement(name, top) {
-  const element = {
-    name: name, top: top || 0, isConnected: true, animations: [], lastElementChild: null,
-    getBoundingClientRect() { return { top: this.top }; },
+  return {
+    name: name, top: top || 0, m42: 0, isConnected: true, animations: [],
+    getBoundingClientRect() { return { top: this.top + this.m42 }; },
     animate(keyframes, options) {
       const record = { keyframes: keyframes, options: options, finished: false, cancelled: false };
-      let resolveFinished;
-      record.finished_promise = new Promise(function (resolve) { resolveFinished = resolve; });
+      let resolve;
       const animation = {
-        finished: record.finished_promise,
-        finish() { record.finished = true; resolveFinished(); },
+        finished: new Promise(function (done) { resolve = done; }),
+        finish() { record.finished = true; resolve(); },
         cancel() { record.cancelled = true; },
       };
       this.animations.push(record);
       return animation;
     },
   };
-  return element;
 }
 
 function makeWorld(options) {
   const frames = [];
-  const log = makeElement('chat-log');
-  const pending = makeElement('chat-pending');
+  const clock = { now: 1000 };
+  const log = makeElement('chat-log', 400);
+  const pending = makeElement('chat-pending', 900);
   const scroller = makeElement('chat-scroll');
-  scroller.clientHeight = options.clientHeight || 700;
+  Object.assign(scroller, { clientHeight: options.clientHeight || 700, scrollHeight: 2000, scrollTop: 1300 });
+  if (options.scrolledUp) scroller.scrollTop = 900;
   const byId = { 'chat-log': log, 'chat-pending': pending, 'chat-scroll': scroller };
   const window = {
-    innerHeight: 800,
     matchMedia() { return { matches: !!options.reducedMotion }; },
     requestAnimationFrame(callback) { frames.push(callback); return frames.length; },
-    getComputedStyle() { return { transform: 'none' }; },
+    getComputedStyle(element) { return { transform: element.m42 ? 'matrix(1, 0, 0, 1, 0, ' + element.m42 + ')' : 'none' }; },
   };
   const document = { hidden: !!options.hidden, getElementById(id) { return byId[id] || null; } };
   function Element() {}
   Element.prototype.animate = function () {};
-  const context = { window: window, document: document, Element: Element, DOMMatrixReadOnly: function () { this.m42 = 0; } };
+  function DOMMatrixReadOnly(text) { this.m42 = Number(String(text).split(',')[5].replace(')', '')); }
+  const context = { window: window, document: document, Element: Element, DOMMatrixReadOnly: DOMMatrixReadOnly,
+    Date: { now() { return clock.now; } } };
   vm.createContext(context);
   vm.runInContext(source, context);
   return {
-    api: window.MineruChatAppear, log: log, pending: pending,
-    flushFrame() { const due = frames.splice(0); due.forEach(function (callback) { callback(); }); },
+    api: window.MineruChatAppear, log: log, pending: pending, clock: clock,
+    flushFrame() { frames.splice(0).forEach(function (callback) { callback(); }); },
   };
 }
 
-function glideOf(element) {
+function lastGlide(element) {
   const record = element.animations[element.animations.length - 1];
-  return record ? { from: record.keyframes[0].transform, to: record.keyframes[1].transform } : null;
+  return record ? record.keyframes[0].transform : null;
+}
+
+// A reply lands in the log: the log moves up 80 px, the pending row below it stays put.
+function replyAbovePending(options) {
+  const world = makeWorld(options || {});
+  world.api.prepare();
+  world.api.rise(makeElement('reply'));
+  world.log.top -= 80;
+  world.flushFrame();
+  return world;
 }
 
 const results = {};
 
-// A live row rises once; re-appending the same node (the pending row's echo) does not rise it again.
 (function () {
   const world = makeWorld({});
   const row = makeElement('row');
   world.api.prepare(); world.api.rise(row); world.api.rise(row); world.flushFrame();
-  results.rise_once = { count: row.animations.length, keyframes: row.animations[0] && row.animations[0].keyframes,
-    duration: row.animations[0] && row.animations[0].options.duration };
+  const first = row.animations[0];
+  results.rise_once = { count: row.animations.length, keyframes: first.keyframes, duration: first.options.duration };
 })();
 
-// prefers-reduced-motion and a hidden page: no animation at all, but the row is still marked shown.
 ['reducedMotion', 'hidden'].forEach(function (flag) {
   const options = {}; options[flag] = true;
-  const world = makeWorld(options);
+  const world = replyAbovePending(options);
   const row = makeElement('row');
-  world.log.lastElementChild = makeElement('anchor', 500);
-  world.api.prepare(); world.api.rise(row); world.flushFrame();
+  world.api.rise(row);
   results['no_motion_' + flag] = { rowAnimations: row.animations.length, glides: world.log.animations.length,
     marked: row.mineruAppeared === true };
 });
 
-// A new row pushed the newest log row up 80 px: log and pending glide from +80 px back to rest.
 (function () {
-  const world = makeWorld({});
-  const anchor = makeElement('anchor', 500);
-  world.log.lastElementChild = anchor;
-  world.api.prepare();
-  world.api.rise(makeElement('row'));
-  anchor.top = 420;
-  world.flushFrame();
-  results.glide = { log: glideOf(world.log), pending: glideOf(world.pending) };
+  const world = replyAbovePending();
+  results.reply_above_pending = { log: lastGlide(world.log), pendingGlides: world.pending.animations.length };
 })();
 
-// Only a moved row (no fresh rise) in the frame: no glide.
+// A send: the pending row is new and both containers move up 60 px.
 (function () {
   const world = makeWorld({});
-  const anchor = makeElement('anchor', 500);
-  world.log.lastElementChild = anchor;
+  world.api.prepare(); world.api.rise(makeElement('sent'));
+  world.log.top -= 60; world.pending.top -= 60;
+  world.flushFrame();
+  results.send = { log: lastGlide(world.log), pending: lastGlide(world.pending) };
+})();
+
+// A reader scrolled up (or mid-flick) when a row arrives: no glide under their finger.
+(function () {
+  const world = replyAbovePending({ scrolledUp: true });
+  results.scrolled_up = { glides: world.log.animations.length };
+})();
+
+// The frame ran long after its measurement (rAF paused while hidden): rows are finished, no glide.
+(function () {
+  const world = makeWorld({});
+  const row = makeElement('row');
+  world.api.prepare(); world.api.rise(row); world.log.top -= 80;
+  world.clock.now += 5000;
+  world.flushFrame();
+  results.stale_frame = { glides: world.log.animations.length, riseFinished: row.animations[0].finished };
+})();
+
+// A second row while the first glide is 30 px from rest: the new glide starts from 30 + 50.
+(function () {
+  const world = replyAbovePending();
+  world.log.m42 = 30;
+  world.api.prepare(); world.api.rise(makeElement('second'));
+  world.log.top -= 50;
+  world.flushFrame();
+  results.overlap = { first_cancelled: world.log.animations[0].cancelled, second: lastGlide(world.log) };
+})();
+
+(function () {
+  const world = makeWorld({});
   const moved = makeElement('moved'); moved.mineruAppeared = true;
-  world.api.prepare(); world.api.rise(moved); anchor.top = 480; world.flushFrame();
+  world.api.prepare(); world.api.rise(moved); world.log.top -= 20; world.flushFrame();
   results.move_only = { glides: world.log.animations.length, rowAnimations: moved.animations.length };
 })();
 
-// A catch-up of more than three rows in one frame: rises are finished at once, no glide.
 (function () {
   const world = makeWorld({});
-  const anchor = makeElement('anchor', 500);
-  world.log.lastElementChild = anchor;
   const rows = [1, 2, 3, 4].map(function (n) { return makeElement('row' + n); });
   world.api.prepare(); rows.forEach(function (row) { world.api.rise(row); });
-  anchor.top = 100; world.flushFrame();
+  world.log.top -= 300; world.flushFrame();
   results.big_batch = { allFinished: rows.every(function (row) { return row.animations[0].finished; }),
     glides: world.log.animations.length };
 })();
 
-// A shift taller than the scroller (a jump, not a step): no glide.
 (function () {
   const world = makeWorld({ clientHeight: 300 });
-  const anchor = makeElement('anchor', 900);
-  world.log.lastElementChild = anchor;
-  world.api.prepare(); world.api.rise(makeElement('row')); anchor.top = 100; world.flushFrame();
+  world.api.prepare(); world.api.rise(makeElement('row')); world.log.top -= 800; world.flushFrame();
   results.too_far = { glides: world.log.animations.length };
 })();
 
