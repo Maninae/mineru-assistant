@@ -155,6 +155,67 @@ class ExtractTitleAndTldrWebTest(unittest.TestCase):
         self.assertEqual(tldr_out, "Skip the frontmatter.")
 
 
+class SplitOpeningLineTest(unittest.TestCase):
+    """A heading-less brief that opens with a long sentence gets a short title + caption."""
+
+    def test_label_becomes_title_and_rest_becomes_caption(self):
+        line = ("🔑 Auth watch: Claude Code sign-in expires Fri Jan 8 at 4:44 AM PT (7 days). "
+                "Every scheduled job stops then.")
+        title, caption = tldr.extract_title_and_tldr(line + "\n\nSecond paragraph.\n")
+        self.assertEqual(title, "🔑 Auth watch")
+        self.assertTrue(caption.startswith("Claude Code sign-in expires"))
+        # The delivery path still carries the whole sentence.
+        self.assertEqual(tldr.extract_tldr_line(line), line)
+
+    def test_bold_date_opener(self):
+        title, caption = tldr.extract_title_and_tldr(
+            "🌤️ **Thursday, Dec 31**: New Year's Eve, and the last day of winter break.\n")
+        self.assertEqual(title, "🌤️ Thursday, Dec 31")
+        self.assertEqual(caption, "New Year's Eve, and the last day of winter break.")
+
+    def test_sentence_end_and_abbreviation(self):
+        title, _ = tldr.extract_title_and_tldr(
+            "Shipped on Dec. 31 after review. Everything else is waiting until the new year begins.\n")
+        self.assertEqual(title, "Shipped on Dec. 31 after review")
+
+    def test_no_break_falls_back_to_ellipsis_with_full_caption(self):
+        line = "word " * 20
+        title, caption = tldr.extract_title_and_tldr(line)
+        self.assertTrue(title.endswith("…"))
+        self.assertLessEqual(len(title), tldr.OPENING_TITLE_MAX_CHARS + 1)
+        self.assertEqual(caption, line.strip())
+
+    def test_headings_short_lines_and_explicit_tldr_are_untouched(self):
+        heading = "# A long heading: " + "with plenty of extra words in it " * 2
+        self.assertEqual(tldr.extract_title_and_tldr(heading)[0], tldr.clean_display_line(heading))
+        self.assertEqual(tldr.extract_title_and_tldr("News: short\n"), ("News: short", ""))
+        long_line = "Status: " + "all of the systems are healthy today " * 2
+        self.assertEqual(tldr.extract_title_and_tldr(long_line + "\nTLDR: All fine.\n"),
+                         ("Status", "All fine."))
+
+
+class SectionHeadingTest(unittest.TestCase):
+    def test_section_heading_below_the_opener_is_not_the_title(self):
+        title, caption = tldr.extract_title_and_tldr(
+            "🟠 Needs your look: no sign of compromise and nothing new overnight at all.\n\n## Needs attention\n- x\n")
+        self.assertEqual(title, "🟠 Needs your look")
+        self.assertEqual(caption, "no sign of compromise and nothing new overnight at all.")
+
+    def test_section_heading_that_opens_the_brief_is_the_title(self):
+        self.assertEqual(tldr.extract_title_and_tldr("## Opening\nbody\n"), ("Opening", ""))
+
+
+class PreviewDoesNotRepeatTitleTest(unittest.TestCase):
+    def test_heading_less_openers(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+        import feeds
+        self.assertEqual(feeds.extract_preview("📊 Weekly Transactions\n\nSpent little.\n"), "Spent little.")
+        long_opener = "🔑 Auth watch: the sign-in expires on Friday and every scheduled job stops then."
+        self.assertEqual(feeds.extract_preview(long_opener + "\n\nMore.\n"),
+                         "the sign-in expires on Friday and every scheduled job stops then.")
+        self.assertEqual(feeds.extract_preview("Intro line.\n# Real Title\nBody.\n"), "Intro line. Body.")
+
+
 class BuildInjectPointerTest(unittest.TestCase):
     def test_pointer_contains_label_path_tldr_but_not_body(self):
         with tempfile.TemporaryDirectory() as tmp:

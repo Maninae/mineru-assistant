@@ -63,6 +63,7 @@ from lib.tldr import (  # noqa: E402
     clean_display_line,
     extract_title_and_tldr,
     is_title_skip_line,
+    split_opening_line,
     strip_yaml_frontmatter,
     TLDR_LINE_RE,
 )
@@ -102,7 +103,9 @@ def extract_preview(content: str) -> str:
     Returns an empty string when nothing useful is left after skipping.
     """
     lines = strip_yaml_frontmatter(content.splitlines())
+    title, _ = extract_title_and_tldr(content)
     saw_first_heading = False
+    opener_checked = False
     parts = []
     for line in lines:
         stripped = line.strip()
@@ -122,6 +125,14 @@ def extract_preview(content: str) -> str:
             # Never surface the TLDR itself in the preview slot; the TLDR is
             # already carried by the `tldr` field for callers that want it.
             continue
+        if not opener_checked and not saw_first_heading:
+            # A heading-less opener is the row's title; keep only the caption split off it.
+            opener_checked = True
+            opener_title, opener_caption = split_opening_line(stripped)
+            if opener_title == title:
+                stripped = opener_caption
+                if not stripped:
+                    continue
         parts.append(stripped)
         if sum(len(p) for p in parts) + len(parts) - 1 >= PREVIEW_MAX_CHARS:
             break
