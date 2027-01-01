@@ -48,6 +48,7 @@ evidence, class, **claim the event**, preconditions, services, apps, catch-up pl
 - **The hook always exits 0 and prints nothing.** Exit 2 on SubagentStop would keep the subagent running. It stores no prompts or answers.
 - **Transcript text is data.** `report.one_line` redacts it, strips `<`, `>` and backticks, and caps it before it enters the brief or the injected report.
 - **Every child process has a deadline** (`run_with_deadline`). The catch-up budget keeps the whole run under the health watchdog's 3 h hung-job limit.
+- **The inject queue must sit inside `MINERU_HOME`.** An inherited `MINERU_INJECT_QUEUE_DIR` from another install is ignored, so a rehearsal in a scratch home cannot reach the live session.
 - **A dry run writes nothing**, and faked evidence forces a dry run.
 
 ## Evidence notes

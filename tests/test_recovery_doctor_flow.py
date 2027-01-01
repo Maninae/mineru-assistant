@@ -230,3 +230,12 @@ def test_heartbeat_writes_proof_of_life_then_the_clean_marker(machine, monkeypat
     monkeypatch.setattr(heartbeat.time, "sleep", stop)
     assert heartbeat.run_heartbeat(machine.settings) == 0
     assert read_json(machine.settings.recovery_dir / "clean-shutdown")["ts"] > 0
+
+
+def test_inherited_queue_of_another_install_is_ignored(tmp_path):
+    own = {"HOME": str(tmp_path), "MINERU_HOME": str(tmp_path / "ws")}
+    default = tmp_path / "ws" / "cache" / "inject-queue"
+    foreign = load_settings(dict(own, MINERU_INJECT_QUEUE_DIR=str(tmp_path / "live" / "cache" / "inject-queue")))
+    assert foreign.inject_queue_dir == default and foreign.config_errors
+    inside = load_settings(dict(own, MINERU_INJECT_QUEUE_DIR=str(tmp_path / "ws" / "other" / "queue")))
+    assert inside.inject_queue_dir == tmp_path / "ws" / "other" / "queue" and not inside.config_errors

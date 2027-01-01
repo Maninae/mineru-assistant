@@ -286,7 +286,15 @@ def load_settings(environ: Optional[Dict[str, str]] = None) -> Settings:
     if read_error:
         settings.config_errors.append(read_error)
     settings.launch_agents_dir = user_home / "Library" / "LaunchAgents"
-    settings.inject_queue_dir = Path(env.get("MINERU_INJECT_QUEUE_DIR") or str(home / "cache" / "inject-queue"))
+    settings.inject_queue_dir = home / "cache" / "inject-queue"
+    if env.get("MINERU_INJECT_QUEUE_DIR"):
+        # A rehearsal with its own MINERU_HOME inherits the live install's queue from the shell; its
+        # made-up outage must never start a turn there.
+        queue_dir = Path(env["MINERU_INJECT_QUEUE_DIR"])
+        if home in queue_dir.parents:
+            settings.inject_queue_dir = queue_dir
+        else:
+            settings.config_errors.append("MINERU_INJECT_QUEUE_DIR is outside MINERU_HOME; ignored")
     settings.claude_projects_dir = Path(env.get("CLAUDE_CONFIG_DIR") or str(user_home / ".claude")) / "projects"
     settings.owner_name = str(raw.get("owner_name") or settings.owner_name)
     settings.report_dir = resolve_path(str(raw.get("report_dir") or "briefs_recovery"), home)
