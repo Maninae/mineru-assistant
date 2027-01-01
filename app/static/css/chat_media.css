@@ -344,8 +344,10 @@
 /* Letterbox (chat_media_render.js): the photo whole, centered, over a blurred and slightly
    darkened copy. The copy reaches 3 blur radii past every tile edge (the tile clips it), since a
    blur fades its own edge inward and a percentage scale is too little on narrow grid tiles.
-   A static filter on one image layer: it paints when its tile paints, near view only. */
-.chat-photo-tile.letterbox { isolation: isolate; --chat-letterbox-blur: 20px; }
+   A static filter on one image layer: it paints when its tile paints, near view only.
+   translateZ gives the tile its own layer: blurred inside the scroller's shared layer, a partly
+   scrolled-off backdrop makes WebKit paint a black square over the chat header. */
+.chat-photo-tile.letterbox { isolation: isolate; transform: translateZ(0); --chat-letterbox-blur: 20px; }
 .chat-photo-tile.letterbox .chat-photo-img { position: relative; object-fit: contain; }
 .chat-photo-backdrop {
   position: absolute;

@@ -207,6 +207,11 @@ class PhotoCardUnderNode(unittest.TestCase):
         self.assertIn("inset: calc(-3 * var(--chat-letterbox-blur));", backdrop)
         self.assertNotIn("transform", backdrop)
 
+    def test_letterbox_tile_paints_in_its_own_layer(self):
+        """Without it WebKit drew a black square over the header once a letterboxed photo scrolled partly away."""
+        tile = css_block(read("css/chat_media.css"), ".chat-photo-tile.letterbox {")
+        self.assertIn("transform: translateZ(0);", tile)
+
     def test_grid_tiles_letterbox_only_very_tall_photos(self):
         self.assertEqual(self.results["screenshot_pair"]["letterboxed"], [True, False])
         self.assertEqual(self.results["two_photos"]["letterboxed"], [False, False])
