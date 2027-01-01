@@ -95,7 +95,7 @@ Two failure modes cause all cron jobs to stop delivering at once:
 
 **Hung job (exit 124).** A job that never finishes is caught by the hard ceiling in `scripts/cc-job-lib.sh` (`run_with_timeout`): the CC run inside `run_cc_job` is capped at `CC_JOB_TIMEOUT_SECONDS` (default 60 min; a trigger script can override it, e.g. prompts-alignment uses 90 min) and non-CC pre-steps such as the journal export and the contacts sweep at `CC_JOB_STEP_TIMEOUT_SECONDS` (default 10 min). On expiry the alert fires first ("timed out ... likely hung, possibly a macOS permission/tccd freeze"), then the process tree gets SIGTERM, SIGKILL, and the script exits 124 even if the child could not be reaped. The usual cause is macOS's `tccd` wedging under load, which blocks every open of a TCC-protected file (Messages `chat.db`, the Notes store, Contacts) in the kernel; check `logs/<job>/` for the `run_with_timeout:` lines, and if several jobs time out together, restart the Mac.
 
-**No automatic catch-up, by design.** A failed run is not re-fired; the next scheduled cycle picks up on its own (daily jobs the next day, weekly jobs the next week), so a failure costs at most one cycle of coverage. Do not propose a re-run script for this; re-run a job by hand only when a specific day's output matters.
+**No automatic catch-up, by design** (one exception: after a detected reboot the recovery doctor runs the jobs on its allowlist once; see "Recovery Doctor"). A failed run is not re-fired; the next scheduled cycle picks up on its own (daily jobs the next day, weekly jobs the next week), so a failure costs at most one cycle of coverage. Do not propose a re-run script for this; re-run a job by hand only when a specific day's output matters.
 
 **Homebrew Python patch upgrades (silent break of venv-pinned + TCC-guarded launchd jobs).** Every `brew upgrade python@3.x` bumps the patch level and changes the interpreter's code signature. Two failure modes result: (1) venvs pinned to the old patch lose their linked stdlib and die on next launch - recreate the venv against the new binary; (2) launchd jobs that use AppleEvents (Notes/Contacts/etc.) lose their TCC "Automation" grant because macOS keys the grant on the binary signature, so the job silently fails with "Not authorized to send Apple events" (-1743). Policy: **launchd-invoked scripts that touch Notes/TCC use `/usr/bin/python3` (Apple stock, stable Apple-signed)** instead of `/opt/homebrew/bin/python3`. Which jobs are pinned this way on this install: `prompts/TECHNICAL.local.md`.
 
@@ -113,6 +113,17 @@ Google auth is layered and each layer fails independently:
 - Dry run: `DRY_RUN=1 PYTHONPATH=scripts /usr/bin/python3 -m health_watchdog` (prints, changes nothing).
 - Pause: `bin/pause-job health-watchdog YYYY-MM-DD`; stop entirely: `launchctl bootout gui/$(id -u)/<prefix>.health-watchdog`.
 - Logs `logs/health-watchdog/`, state `cache/health-watchdog-state.json`, thresholds in `scripts/health_watchdog/config.py`, design notes in `scripts/health_watchdog/CLAUDE.md`.
+
+---
+
+## Recovery Doctor
+
+`<prefix>.recovery-doctor` runs `scripts/recovery_doctor/` once at each login and does nothing unless this is a new boot; its KeepAlive sibling `<prefix>.recovery-heartbeat` leaves proof of life, writes the clean-shutdown marker, and kickstarts the doctor after a chat-daemon crash. After a power cut, panic, or restart the doctor waits for the network and Tailscale, kickstarts services that are down (once per boot), starts configured apps, runs allowlisted missed jobs, and writes `briefs_recovery/recovery-<date>-<time>.md`. {{USER_NAME}} gets one Telegram line; the main session gets a `recovery-report` injection that names the subagents to resume.
+
+- **When a `recovery-report` arrives:** resume the listed subagents with SendMessage and the given opening text, relay undelivered answers, and leave everything else alone unless {{USER_NAME}} asks.
+- **Spawning an agent that sends, buys, or checks out:** put the literal `[no-auto-resume]` in its prompt, and it is reported instead of resumed.
+- Dry run: `RECOVERY_DRY_RUN=1 PYTHONPATH=scripts /usr/bin/python3 -m recovery_doctor` (add `--boot-time 'YYYY-MM-DD HH:MM'` to rehearse an outage). Pause: `bin/pause-job recovery-doctor YYYY-MM-DD`.
+- Config `config/recovery-doctor.json` (every action is opt-in), state `cache/recovery/`, logs `logs/recovery-doctor/`, rules in `scripts/recovery_doctor/CLAUDE.md`.
 
 ---
 

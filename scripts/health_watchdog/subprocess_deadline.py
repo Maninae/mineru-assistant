@@ -65,10 +65,10 @@ def process_alive(pid: int) -> bool:
     return True
 
 
-def _drain(proc: "subprocess.Popen[str]", timeout: float):
+def _drain(proc: "subprocess.Popen[str]", timeout: float, stdin_text: Optional[str] = None):
     """communicate() bounded by `timeout`; returns (stdout, stderr) or None on timeout."""
     try:
-        return proc.communicate(timeout=timeout)
+        return proc.communicate(input=stdin_text, timeout=timeout)
     except subprocess.TimeoutExpired:
         return None
 
@@ -116,14 +116,7 @@ def run_with_deadline(
     except (OSError, ValueError) as start_error:
         return CommandOutcome(argv=argv, status=STATUS_ERROR, error=str(start_error))
 
-    if stdin_text is not None and proc.stdin is not None:
-        try:
-            proc.stdin.write(stdin_text)
-            proc.stdin.close()
-        except (BrokenPipeError, OSError):
-            pass
-
-    drained = _drain(proc, deadline_seconds)
+    drained = _drain(proc, deadline_seconds, stdin_text)
     elapsed = time.monotonic() - started
     if drained is not None:
         stdout, stderr = drained
