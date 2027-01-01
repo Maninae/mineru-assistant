@@ -6,8 +6,8 @@ Python 3.9 compatible.
   log files, permissions) exactly as if its slot had fired.
 - A dated job (`pass_missed_date`) needs the missed date as an argument, which launchd cannot
   pass; it runs as a child with the plist's argv, environment, and folder plus the date.
-- Sequential, in config order, inside one total budget; the window is checked again right before
-  each start, because an earlier job may have used up the morning.
+- Sequential, in config order, inside one total budget; the window, pauses, and the job's own
+  schedule are checked again right before each start, because earlier jobs can take hours.
 """
 
 import datetime as dt
@@ -16,7 +16,7 @@ import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import AbstractSet, Any, Callable, Dict, List, Optional, Tuple
 
 from health_watchdog.missed_runs import label_suffix, load_plists, load_registry, pause_status
 from health_watchdog.subprocess_deadline import CommandOutcome, run_with_deadline
@@ -24,7 +24,7 @@ from recovery_doctor import catch_up
 from recovery_doctor.launchd_table import LaunchdRow, kickstart, read_launchctl_table
 from recovery_doctor.settings import (
     CATCH_UP_DEFAULT_JOB_SECONDS, CATCH_UP_JOB_GRACE_SECONDS, CATCH_UP_POLL_SECONDS,
-    CATCH_UP_TOTAL_BUDGET_SECONDS, CatchUpRule, Settings,
+    CATCH_UP_NEXT_FIRE_MARGIN_SECONDS, CATCH_UP_TOTAL_BUDGET_SECONDS, CatchUpRule, Settings,
 )
 
 logger = logging.getLogger("recovery_doctor")
@@ -46,10 +46,25 @@ def load_scheduled_plists(settings: Settings) -> PlistMap:
     return load_plists((settings.launch_agents_dir,) + settings.extra_plist_dirs, settings.scheduled_label_prefixes)
 
 
+def unloaded_jobs(plists: PlistMap, table: Dict[str, LaunchdRow]) -> List[str]:
+    """Scheduled jobs whose plist is installed but which launchd does not have: paused by hand."""
+    return sorted(label for label in scheduled_labels(plists) if label not in table)
+
+
+def scheduled_labels(plists: PlistMap) -> List[str]:
+    """Labels that run on a calendar or an interval (services excluded)."""
+    return [label for label, (_, plist) in plists.items()
+            if not plist.get("KeepAlive") and (plist.get("StartCalendarInterval") or plist.get("StartInterval"))]
+
+
 def collect_missed_jobs(
     settings: Settings, plists: PlistMap, table: Dict[str, LaunchdRow], stopped: dt.datetime, now: dt.datetime,
+    paused_by_hand: AbstractSet[str] = frozenset(),
 ) -> List[catch_up.MissedJob]:
-    """Loaded calendar jobs with a slot inside the dark window, or cut off right before it."""
+    """Loaded calendar jobs with a slot inside the dark window, or cut off right before it.
+
+    `paused_by_hand`: jobs that were unloaded before the outage (a reboot loads them again).
+    """
     registry = load_registry(settings.home / "config" / "launchd-jobs.json", settings.launchd_prefix)
     allowed = {rule.label for rule in settings.catch_up}
     jobs = []  # type: List[catch_up.MissedJob]
@@ -76,7 +91,7 @@ def collect_missed_jobs(
             label=label, name=str(registry.get(label, {}).get("display_name")
                      or (suffix if label.startswith(settings.launchd_prefix + ".") else label)), missed=missed,
             interrupted=interrupted, running=table[label].pid is not None,
-            paused=pause_status(suffix, settings.home / "cache" / "paused-jobs", now.date())[0],
+            paused=label in paused_by_hand or pause_status(suffix, settings.home / "cache" / "paused-jobs", now.date())[0],
             next_fire=upcoming[0] if upcoming else None,
             refusal=catch_up.refusal_reason(plist, settings.home) if label in allowed else "",
         ))
@@ -113,20 +128,36 @@ class CatchUpRunner:
         self.monotonic = monotonic
         self.now = now
 
-    def run_all(self, decisions: List[catch_up.CatchUpDecision]) -> List[CatchUpResult]:
-        """One result per late run attempted (or dropped because time ran out)."""
+    def run_all(self, decisions: List[catch_up.CatchUpDecision], time_used: float = 0.0) -> List[CatchUpResult]:
+        """One result per late run attempted (or dropped); `time_used` is taken off the budget."""
         rules = {rule.label: rule for rule in self.settings.catch_up}
-        deadline = self.monotonic() + CATCH_UP_TOTAL_BUDGET_SECONDS
+        deadline = self.monotonic() + CATCH_UP_TOTAL_BUDGET_SECONDS - time_used
         results = []  # type: List[CatchUpResult]
         for decision in decisions:
             if decision.action == catch_up.RUN:
                 results.extend(self.run_one(decision, rules[decision.label], deadline))
         return results
 
+    def reason_to_skip(self, label: str, rule: CatchUpRule) -> str:
+        """What changed since the plan: a pause, or the job's own slot coming up ("" when nothing)."""
+        now = self.now()
+        suffix = label_suffix(label, self.settings.scheduled_label_prefixes)
+        if pause_status(suffix, self.settings.home / "cache" / "paused-jobs", now.date())[0]:
+            return "paused meanwhile"
+        table = self.read_table()
+        if table is not None and label not in table:
+            return "unloaded meanwhile"
+        margin = dt.timedelta(seconds=CATCH_UP_NEXT_FIRE_MARGIN_SECONDS)
+        if not rule.pass_missed_date and catch_up.fires_between(self.plists[label][1], now, now + margin):
+            return "due again soon"
+        return ""
+
     def run_one(self, decision: catch_up.CatchUpDecision, rule: CatchUpRule, deadline: float) -> List[CatchUpResult]:
         """Re-check the window and the budget, then run (once, or once per missed date)."""
         useful, reason = catch_up.still_useful(rule, decision.missed[-1], self.now())
-        if not useful:
+        changed = self.reason_to_skip(decision.label, rule)
+        if changed or not useful:
+            reason = changed or reason
             return [CatchUpResult(decision.name, False, "not run: %s" % reason)]
         results = []  # type: List[CatchUpResult]
         for run_date in decision.run_dates or [""]:
@@ -149,7 +180,7 @@ class CatchUpRunner:
     def run_dated(self, label: str, run_date: str, remaining: float) -> Tuple[bool, str]:
         """Child process with the plist's argv and environment plus the missed date."""
         plist = self.plists[label][1]
-        environment = dict(os.environ)
+        environment = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
         environment.update({str(k): str(v) for k, v in dict(plist.get("EnvironmentVariables", {})).items()})
         outcome = self.run([str(item) for item in plist["ProgramArguments"]] + [run_date],
                            self.job_seconds(label, remaining), env=environment,

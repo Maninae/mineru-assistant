@@ -171,21 +171,27 @@ class FakeLaunchd:
 
     def __init__(self, status=0, never_ends=False):
         self.clock, self.started, self.children, self.status, self.never_ends = 0.0, [], [], status, never_ends
+        self.unloaded = set()
 
     def start(self, label):
         self.started.append((label, self.clock))
         return CommandOutcome([], "ok", 0)
 
     def table(self):
+        rows = {"%s.%s" % (PREFIX, name): LaunchdRow(None, 0) for name in SCHEDULES if name not in self.unloaded}
+        if not self.started:
+            return rows
         label, since = self.started[-1]
         busy = self.never_ends or self.clock - since < 60
-        return {label: LaunchdRow(77 if busy else None, self.status)}
+        rows[label] = LaunchdRow(77 if busy else None, self.status)
+        return rows
 
     def sleep(self, seconds):
         self.clock += seconds
 
     def run(self, argv, deadline, env=None, cwd=None):
         self.children.append((argv, env["JOB"], cwd))
+        self.child_env = env
         self.clock += 60
         return CommandOutcome(argv, "ok", 0)
 
@@ -211,6 +217,35 @@ def test_window_is_checked_again_right_before_the_start(tmp_path):
     results = runner_for(workspace, launchd, now=lambda: dt.datetime(2026, 3, 11, 10, 5)).run_all(decisions)
     assert PREFIX + ".brief" not in [label for label, _ in launchd.started]
     assert [r.detail for r in results if r.name == "brief"][0].startswith("not run")
+
+
+def test_a_pause_or_an_own_scheduled_run_during_the_catch_up_is_respected(tmp_path):
+    workspace, launchd = Workspace(tmp_path), FakeLaunchd()
+    decisions = list(workspace.plan(MORNING).values())
+    launchd.unloaded = {"consolidation", "weekly"}  # "pause everything" while the doctor is still working
+    paused = workspace.home / "cache" / "paused-jobs"
+    paused.mkdir(parents=True)
+    (paused / "brief.until").write_text("2026-03-20")
+    late = dt.datetime(2026, 3, 11, 5, 0)
+    results = {r.name.split()[0]: r.detail for r in runner_for(workspace, launchd, now=lambda: late).run_all(decisions)}
+    assert launchd.started == [] and launchd.children == []
+    assert "unloaded" in results["consolidation"] and "unloaded" in results["weekly"]
+    assert "paused" in results["brief"] and "due again" in results["scan"]
+
+
+def test_children_do_not_inherit_the_doctors_python_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", "/somewhere/scripts")
+    workspace, launchd = Workspace(tmp_path), FakeLaunchd()
+    runner_for(workspace, launchd).run_all(list(workspace.plan(MORNING).values()))
+    assert "PYTHONPATH" not in launchd.child_env
+
+
+def test_jobs_unloaded_before_the_outage_are_not_caught_up(tmp_path):
+    workspace = Workspace(tmp_path)
+    jobs = collect_missed_jobs(workspace.settings, load_scheduled_plists(workspace.settings), workspace.table,
+                               STOPPED, MORNING, frozenset([PREFIX + ".scan"]))
+    decisions = {d.label: d.action for d in plan_catch_up(workspace.settings, jobs, MORNING)}
+    assert decisions[PREFIX + ".scan"] == catch_up.SKIP and decisions[PREFIX + ".brief"] == catch_up.RUN
 
 
 def test_failures_and_the_total_budget_are_reported(tmp_path):

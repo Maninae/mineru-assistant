@@ -148,6 +148,34 @@ def test_serve_targets_include_services():
     assert services.unanswered_serve_ports(targets, lambda url: url.endswith("5195")) == ["443 -> http://127.0.0.1:1985"]
 
 
+def test_tailscale_runs_as_a_cli_without_a_terminal(tmp_path, monkeypatch):
+    """Under launchd the macOS app binary tries to start its GUI unless TAILSCALE_BE_CLI is set."""
+    monkeypatch.delenv("TAILSCALE_BE_CLI", raising=False)
+    binary = tmp_path / "ts"
+    binary.write_text("#!/bin/sh\n[ \"$TAILSCALE_BE_CLI\" = 1 ] || exit 1\necho '{\"BackendState\": \"Running\"}'\n")
+    binary.chmod(0o755)
+    report = preconditions.wait_for_preconditions(
+        Settings(home=tmp_path, tailscale_bin=str(binary)), dry_run=True)
+    assert report.tailscale_state == "Running" and report.missing == []
+    assert preconditions.read_serve_targets(str(binary)) == {}
+
+
+def test_model_network_wait_is_bounded_and_needs_every_host():
+    settings = Settings(home=Path("/nowhere"), network_probe_host="chat.example")
+    clock, hosts = Clock(), []
+
+    def run(argv, deadline):
+        hosts.append(argv[-2])
+        return CommandOutcome(argv, "ok", 0 if clock.now >= 90 else 1)
+    up, waited = preconditions.wait_for_model_network(settings, False, run=run, sleep=clock.sleep, clock=clock)
+    assert up and waited == 90 and {"chat.example", preconditions.MODEL_API_HOST} <= set(hosts)
+    down = CommandOutcome([], "ok", 1)
+    clock = Clock()
+    up, waited = preconditions.wait_for_model_network(
+        settings, False, run=lambda argv, deadline: down, sleep=clock.sleep, clock=clock)
+    assert not up and waited <= preconditions.NETWORK_EXTRA_WAIT_SECONDS + 60
+
+
 # --- apps ---------------------------------------------------------------------------------
 
 def app(tmp_path, state=None, **changes):

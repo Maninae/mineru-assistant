@@ -41,12 +41,16 @@ evidence, class, **claim the event**, preconditions, services, apps, catch-up pl
 - **One way out.** The doctor itself sends one Telegram line through `deliver-output.py`. Jobs and apps it starts may send their own usual messages to the operator.
 - **Catch-up is default-deny.** It needs the allowlist, an open window, no sign of life since the slot, and a script + instruction file that neither sends to someone else nor deletes (`REFUSAL_PATTERNS`). `NEVER_CATCH_UP_SUFFIXES` cannot be allowed by config. An unreadable script is a refusal. The pattern check is a second lock, not proof: read a job before allowlisting it.
 - **Resume is default-allow, for the main session's own background agents only.** `[no-auto-resume]` in any prompt the agent got, or a send/delete tool call in its transcript, makes it report-only. The doctor never resumes anything itself.
-- **No restart loops.** Each service gets one kickstart per boot, claimed on disk first. `kickstart -k` only with `restart_if_unresponsive`. Repeated daemon crashes are handled at most every 30 min.
+- **No restart loops.** Each service gets one kickstart per boot, claimed on disk first. `kickstart -k` only with `restart_if_unresponsive`. Repeated daemon crashes are handled at most every 30 min, and that wait doubles with each one (reset after a quiet day). A crash during a long recovery is picked up when it ends.
+- **A deliberate pause wins.** The heartbeat records which scheduled jobs are unloaded, because a reboot loads them all again. More than half unloaded (or the heartbeat itself unloaded by hand) means: no app, no late job, no dispatched turn. A job unloaded alone is not caught up. Pauses are checked again before each late job.
+- **Nothing is dispatched offline.** A failed turn still uses up the inject file, so the report waits for the chat and model hosts, then falls back to an ordinary inject. The brief is the doctor's own copy.
+- **The Tailscale app binary needs `TAILSCALE_BE_CLI=1`** outside a terminal (`preconditions.run_tool`); a check from a shell does not show the failure.
 - **`tailscale up` with no flags, once, only from state `Stopped`.** Any flag makes the CLI compare against saved settings and possibly refuse.
 - **Never open a path under /Volumes.** Mounts are read from `/sbin/mount`; worktrees there and symlinked folders are skipped (a removable-volume permission dialog hangs background jobs).
-- **Snapshots never touch the worktree, the index, HEAD, or a branch**, run no hooks, and live only under `refs/wip/`. They contain untracked files: `git push --mirror` would publish them.
+- **Snapshots never touch the worktree, the index, HEAD, or a branch**, run no hooks, and live only under `refs/wip/`. Files named like secrets are left out, large rewrites are stored hourly, and nothing is stored with under 50 GB free (pruned snapshots stay in the object store for two weeks). They contain untracked files: `git push --mirror` would publish them.
 - **The hook always exits 0 and prints nothing.** Exit 2 on SubagentStop would keep the subagent running. It stores no prompts or answers.
-- **Transcript text is data.** `report.one_line` redacts it, strips `<`, `>` and backticks, and caps it before it enters the brief or the injected report.
+- **Transcript text never enters the unattended turn**: it carries agent ids and times only, capped; descriptions live in the brief.
+- **Transcript text is data.** `report.one_line` redacts it, strips `<`, `>` and backticks, and caps it before it enters the brief.
 - **Every child process has a deadline** (`run_with_deadline`). The catch-up budget keeps the whole run under the health watchdog's 3 h hung-job limit.
 - **The inject queue must sit inside `MINERU_HOME`.** An inherited `MINERU_INJECT_QUEUE_DIR` from another install is ignored, so a rehearsal in a scratch home cannot reach the live session.
 - **A dry run writes nothing**, and faked evidence forces a dry run.
@@ -61,4 +65,4 @@ evidence, class, **claim the event**, preconditions, services, apps, catch-up pl
 
 ## State (`cache/recovery/`) and tests
 
-`heartbeat`, `previous-boot.json`, `clean-shutdown`, `daemon-crash.json`, `last-boot.json`, `subagents.jsonl` (+ `.1`), app state files. Tests: `pytest tests/test_recovery_doctor_*.py` (fake clocks and launchd; git tests use scratch repositories).
+`heartbeat`, `previous-boot.json`, `clean-shutdown`, `daemon-crash.json`, `last-boot.json`, `subagents.jsonl` (+ `.1`), app state files. Tests: `pytest tests/test_recovery_doctor_*.py` (fake clocks and launchd; git tests use scratch repositories). Run them with `/usr/bin/python3` too: launchd uses 3.9, and a 3.9-only failure passes on the venv.

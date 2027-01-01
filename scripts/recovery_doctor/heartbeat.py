@@ -1,7 +1,8 @@
 """The KeepAlive sibling of the doctor: proof of life, clean-shutdown marker, daemon-crash watch.
 
 Python 3.9 compatible. One small loop, every `HEARTBEAT_TICK_SECONDS`:
-  - every 5 min: `cache/recovery/heartbeat` (bounds when the Mac died),
+  - every 5 min: `cache/recovery/heartbeat` (bounds when the Mac died, and names the scheduled jobs
+    that are unloaded, so a deliberate pause survives the reboot that reloads them),
   - every tick: is the chat daemon still the same process? A new pid after an ABNORMAL exit
     (anything but exit 0 or SIGTERM, which is how launchd stops it) is recorded in
     daemon-crash.json and the doctor is kickstarted,
@@ -15,9 +16,10 @@ import os
 import signal
 import sys
 import time
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from health_watchdog.subprocess_deadline import run_with_deadline
+from recovery_doctor.catch_up_runner import load_scheduled_plists, unloaded_jobs
 from recovery_doctor.evidence import (
     CLEAN_SHUTDOWN_FILE, DAEMON_CRASH_FILE, HEARTBEAT_FILE, HEARTBEAT_LOCK_FILE,
     preserve_previous_boot, read_boot_identity,
@@ -63,11 +65,12 @@ class DaemonWatch:
                 "old_pid": previous_pid, "new_pid": row.pid, "last_exit_status": row.last_exit_status}
 
 
-def write_beat(settings: Settings, boot_id: str, boot_ts: Optional[float], now: float) -> None:
+def write_beat(settings: Settings, boot_id: str, boot_ts: Optional[float], now: float, unloaded: List[str]) -> None:
     """One proof of life, under the same lock `preserve_previous_boot` takes."""
     with exclusive_lock(settings.recovery_dir / HEARTBEAT_LOCK_FILE, blocking=True):
         write_json_atomic(settings.recovery_dir / HEARTBEAT_FILE,
-                          {"ts": now, "boot_id": boot_id, "boot_ts": boot_ts, "pid": os.getpid()})
+                          {"ts": now, "boot_id": boot_id, "boot_ts": boot_ts, "pid": os.getpid(),
+                           "unloaded_jobs": unloaded})
 
 
 def write_clean_marker(settings: Settings, boot_id: str, ts: Optional[float]) -> None:
@@ -92,10 +95,9 @@ def run_wip_snapshot_child() -> None:
         logger.warning("wip snapshot child: %s rc=%s", outcome.status, outcome.returncode)
 
 
-def tick(settings: Settings, watch: DaemonWatch, now: float) -> None:
+def tick(settings: Settings, watch: DaemonWatch, now: float, table: Dict[str, LaunchdRow]) -> None:
     """The every-minute work: the daemon watch."""
-    table = read_launchctl_table()
-    crash = watch.observe((table or {}).get(settings.daemon_label), now)
+    crash = watch.observe(table.get(settings.daemon_label), now)
     if crash is None:
         return
     logger.warning("daemon crash seen: %s", crash)
@@ -121,14 +123,19 @@ def run_heartbeat(settings: Settings) -> int:
         write_clean_marker(settings, boot_id, None)
         watch = DaemonWatch(settings.daemon_label, boot_id)
         next_beat = next_snapshot = 0.0
+        unloaded = []  # type: List[str]
         while True:
             now = time.time()
-            if now >= next_beat or next_beat - now > HEARTBEAT_INTERVAL_SECONDS:  # second case: clock moved back
-                write_beat(settings, boot_id, boot_ts, now)
+            table = read_launchctl_table()
+            seen = unloaded if table is None else unloaded_jobs(load_scheduled_plists(settings), table)
+            # last case: the clock moved back
+            if seen != unloaded or now >= next_beat or next_beat - now > HEARTBEAT_INTERVAL_SECONDS:
+                unloaded = seen
+                write_beat(settings, boot_id, boot_ts, now, unloaded)
                 rotate_ledger(settings)
                 next_beat = now + HEARTBEAT_INTERVAL_SECONDS
             try:
-                tick(settings, watch, now)
+                tick(settings, watch, now, table or {})
             except ShutdownRequested:
                 raise
             except Exception:  # noqa: BLE001 - one bad reading must not stop the proof of life

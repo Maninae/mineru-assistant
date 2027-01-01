@@ -149,11 +149,27 @@ def test_marker_inside_a_tool_result_is_not_an_opt_out(projects):
     tool_use(CRASH - 90, command="imsg send --to x --text y"),
     tool_use(CRASH - 90, command="bin/gog-firewall gmail drafts send abc"),
     tool_use(CRASH - 90, name="mcp__mail__send_message", to="x"),
+    tool_use(CRASH - 90, command="~/bin/browser action=act targetId=t kind=click ref=e9"),
+    tool_use(CRASH - 90, command="browser '{\"action\": \"act\", \"kind\": \"click\"}'"),
+    tool_use(CRASH - 90, command="curl -s -X POST https://api.example.com/orders"),
+    tool_use(CRASH - 90, command="bin/mylo-send --kind task x.md"),
+    tool_use(CRASH - 90, command="osascript -e 'tell application \"Messages\" to send \"x\"'"),
+    tool_use(CRASH - 90, command="gh issue comment 3 --body hi"),
+    tool_use(CRASH - 90, command="scripts/deliver-output.py x.md --imessage-keychain someone"),
+    tool_use(CRASH - 90, name="mcp__calendar__respond_to_event", eventId="x"),
+    tool_use(CRASH - 90, name="mcp__playwright__browser_click", ref="e1"),
 ])
 def test_agent_that_already_sent_something_is_never_auto_resumed(projects, call):
     projects.agent("a1", [user(CRASH - 500, "go"), call, tool_result(CRASH - 61)])
     agent = projects.scan()["a1"]
     assert agent.handling == REPORT and "sends or deletes" in agent.reason
+
+
+def test_reading_the_web_or_local_http_is_not_sending(projects):
+    projects.agent("a1", [user(CRASH - 500, "go"), tool_use(CRASH - 90, command="browser action=snapshot targetId=t"),
+                          tool_use(CRASH - 89, command="curl -s https://example.com/x"),
+                          tool_use(CRASH - 88, command="curl -X POST http://127.0.0.1:8000/x"), tool_result(CRASH - 61)])
+    assert projects.scan()["a1"].handling == RESUME
 
 
 def test_foreground_nested_and_foreign_agents_are_reported_only(projects):

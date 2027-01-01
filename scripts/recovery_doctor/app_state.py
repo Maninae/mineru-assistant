@@ -28,6 +28,7 @@ NOT_CONFIRMED = "start not confirmed"
 SKIPPED_OFF = "was off before, left off"
 SKIPPED_BUSY = "already being driven by another run"
 WOULD_START = "would start"
+HELD = "left alone"
 FLAG_DETAIL_MAX_CHARS = 80
 
 
@@ -96,7 +97,7 @@ class AppStart:
     """Runs one app's start command in a thread, so a slow start never delays the report."""
 
     def __init__(self, spec: AppSpec, dry_run: bool, now_ts: float,
-                 run: Callable[[List[str], float], CommandOutcome] = run_with_deadline) -> None:
+                 run: Callable[[List[str], float], CommandOutcome] = run_with_deadline, held: bool = False) -> None:
         self.spec = spec
         self.now_ts = now_ts
         self.run = run
@@ -107,6 +108,8 @@ class AppStart:
         self.skipped = ""
         if not should_start(spec, state):
             self.skipped = SKIPPED_OFF
+        elif held:
+            self.skipped = HELD
         elif dry_run:
             self.skipped = WOULD_START
         elif lock_is_busy(spec.lock_file):

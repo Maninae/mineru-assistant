@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from health_watchdog.subprocess_deadline import run_with_deadline
-from recovery_doctor.classification import DaemonCrash, Evidence
+from recovery_doctor.classification import MARKER_TO_BOOT_MAX_SECONDS, DaemonCrash, Evidence
 from recovery_doctor.files import exclusive_lock, read_json, write_json_atomic
 from recovery_doctor.settings import QUICK_COMMAND_DEADLINE_SECONDS, Settings
 
@@ -76,6 +76,22 @@ def previous_shutdown_was_clean(records: List[Tuple[str, float]], boot_ts: float
     return None
 
 
+def shutdown_before(records: List[Tuple[str, float]], boot_ts: float) -> Optional[float]:
+    """When the clean shutdown right before this boot happened (None when there was none)."""
+    for index, (kind, when) in enumerate(records[:-1]):
+        if kind == "reboot" and abs(when - boot_ts) <= WTMP_BOOT_TOLERANCE_SECONDS:
+            older_kind, older_ts = records[index + 1]
+            return older_ts if older_kind == "shutdown" else None
+    return None
+
+
+def judge_heartbeat_stop(evidence: Evidence, shutdown_ts: Optional[float]) -> None:
+    """A SIGTERM marker with no shutdown right after it means the job was unloaded by hand."""
+    marker_ts = evidence.clean_marker_ts
+    evidence.heartbeat_stopped = marker_ts is not None and evidence.clean_shutdown is not None and (
+        shutdown_ts is None or shutdown_ts - marker_ts > MARKER_TO_BOOT_MAX_SECONDS)
+
+
 def newest_panic_files(panic_dir: Path, after_ts: float, boot_ts: float) -> List[str]:
     """Panic report names written between the last sign of life and an hour after the boot."""
     found = []  # type: List[str]
@@ -123,7 +139,7 @@ def preserve_previous_boot(recovery_dir: Path, boot_id: str) -> Dict[str, Any]:
             write_json_atomic(recovery_dir / PREVIOUS_BOOT_FILE, {
                 "boot_id": beat["boot_id"], "boot_ts": beat.get("boot_ts"), "last_beat_ts": beat.get("ts"),
                 "clean_marker_ts": marker.get("ts") if marker.get("boot_id") == beat["boot_id"] else None,
-                "seen_at_boot_id": boot_id,
+                "unloaded_jobs": beat.get("unloaded_jobs"), "seen_at_boot_id": boot_id,
             })
         record = read_json(recovery_dir / PREVIOUS_BOOT_FILE)
     return record if record.get("seen_at_boot_id") == boot_id else {}
@@ -135,6 +151,7 @@ def peek_previous_boot(recovery_dir: Path, boot_id: str) -> Dict[str, Any]:
     if beat.get("boot_id") and beat["boot_id"] != boot_id:
         marker = read_json(recovery_dir / CLEAN_SHUTDOWN_FILE)
         return {"boot_ts": beat.get("boot_ts"), "last_beat_ts": beat.get("ts"),
+                "unloaded_jobs": beat.get("unloaded_jobs"),
                 "clean_marker_ts": marker.get("ts") if marker.get("boot_id") == beat["boot_id"] else None}
     record = read_json(recovery_dir / PREVIOUS_BOOT_FILE)
     return record if record.get("seen_at_boot_id") == boot_id else {}
@@ -178,6 +195,7 @@ def collect_evidence(settings: Settings, read_only: bool) -> Evidence:
         last_sign_ts=last_sign_ts, last_sign_source=source,
         previous_boot_ts=number(previous.get("boot_ts")), clean_marker_ts=number(previous.get("clean_marker_ts")),
         daemon_crash=read_daemon_crash(recovery_dir, boot_id),
+        unloaded_before=[str(label) for label in previous.get("unloaded_jobs") or []],
     )
     add_shutdown_evidence(evidence, settings.panic_dir)
     return evidence
@@ -186,6 +204,8 @@ def collect_evidence(settings: Settings, read_only: bool) -> Evidence:
 def add_shutdown_evidence(evidence: Evidence, panic_dir: Path) -> None:
     """wtmp and panic reports for this evidence's boot time (called again after the precondition wait)."""
     wtmp = run_with_deadline([LAST_BIN, "-y", "shutdown", "reboot"], QUICK_COMMAND_DEADLINE_SECONDS)
-    evidence.clean_shutdown = previous_shutdown_was_clean(parse_wtmp(wtmp.stdout), evidence.boot_ts)
+    records = parse_wtmp(wtmp.stdout)
+    evidence.clean_shutdown = previous_shutdown_was_clean(records, evidence.boot_ts)
+    judge_heartbeat_stop(evidence, shutdown_before(records, evidence.boot_ts))
     after_ts = evidence.last_sign_ts if evidence.last_sign_ts is not None else evidence.boot_ts
     evidence.panic_files = newest_panic_files(panic_dir, after_ts, evidence.boot_ts)

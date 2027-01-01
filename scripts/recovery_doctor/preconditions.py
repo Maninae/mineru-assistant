@@ -7,18 +7,22 @@ reported and the recovery goes on without it.
   `tailscale up` (NO flags: any flag makes the CLI compare and possibly refuse the saved
   settings) turns it on with its saved settings. Tried once, only from state Stopped, only when
   `bring_up_tailscale` is true. NeedsLogin is the operator's to fix.
+- The macOS app's binary only behaves as a CLI without a terminal when TAILSCALE_BE_CLI is set;
+  under launchd it otherwise tries to start the GUI and prints no JSON.
 - Volumes are looked up in `/sbin/mount` output. The doctor never opens a path on a removable
   volume: that can raise a permission dialog and hang.
 """
 
 import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from health_watchdog.subprocess_deadline import CommandOutcome, run_with_deadline
 from recovery_doctor.settings import (
+    MODEL_API_HOST, NETWORK_EXTRA_WAIT_SECONDS,
     PRECONDITION_BUDGET_SECONDS, PRECONDITION_POLL_SECONDS, QUICK_COMMAND_DEADLINE_SECONDS,
     TAILSCALE_UP_DEADLINE_SECONDS, Settings,
 )
@@ -40,6 +44,11 @@ class PreconditionReport:
     notes: List[str] = field(default_factory=list)
     waited_seconds: float = 0.0
     tailscale_state: str = ""
+
+
+def run_tool(argv: List[str], deadline: float) -> CommandOutcome:
+    """`run_with_deadline` with the one variable the Tailscale binary needs under launchd."""
+    return run_with_deadline(argv, deadline, env=dict(os.environ, TAILSCALE_BE_CLI="1"))
 
 
 def network_is_up(host: str, run: CommandRunner) -> bool:
@@ -82,7 +91,7 @@ def wait_for_preconditions(
     sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
 ) -> PreconditionReport:
     """Poll until nothing is missing or the budget is spent; a dry run looks once and acts on nothing."""
-    runner = run if run is not None else run_with_deadline
+    runner = run if run is not None else run_tool
     report = PreconditionReport()
     started = clock()
     up_attempted = False
@@ -101,6 +110,27 @@ def wait_for_preconditions(
         report.waited_seconds = clock() - started
         if not report.missing or dry_run or report.waited_seconds >= PRECONDITION_BUDGET_SECONDS:
             return report
+        sleep(PRECONDITION_POLL_SECONDS)
+
+
+def wait_for_model_network(
+    settings: Settings, dry_run: bool, run: Optional[CommandRunner] = None,
+    sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
+) -> Tuple[bool, float]:
+    """(reachable, seconds waited) for the chat and model hosts, right before the report goes out.
+
+    A turn started offline fails and still uses up the report, and every late job needs the model.
+    An empty `network_probe_host` turns the check off.
+    """
+    if not settings.network_probe_host:
+        return True, 0.0
+    runner = run if run is not None else run_tool
+    started = clock()
+    while True:
+        reachable = all(network_is_up(host, runner) for host in (settings.network_probe_host, MODEL_API_HOST))
+        waited = clock() - started
+        if reachable or dry_run or waited >= NETWORK_EXTRA_WAIT_SECONDS:
+            return reachable, waited
         sleep(PRECONDITION_POLL_SECONDS)
 
 
@@ -124,7 +154,7 @@ def serve_targets(serve_status: Dict[str, object]) -> Dict[str, str]:
 
 def read_serve_targets(binary: str, run: Optional[CommandRunner] = None) -> Optional[Dict[str, str]]:
     """Parsed serve config, or None when the CLI could not answer."""
-    runner = run if run is not None else run_with_deadline
+    runner = run if run is not None else run_tool
     outcome = runner([binary, "serve", "status", "--json"], QUICK_COMMAND_DEADLINE_SECONDS)
     try:
         parsed = json.loads(outcome.stdout)

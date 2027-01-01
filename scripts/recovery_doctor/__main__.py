@@ -22,7 +22,7 @@ from typing import List, Optional
 from health_watchdog.missed_runs import pause_status
 from recovery_doctor import delivery
 from recovery_doctor.app_state import set_state_value
-from recovery_doctor.classification import DaemonCrash, Evidence
+from recovery_doctor.classification import NONE, DaemonCrash, Evidence
 from recovery_doctor.files import exclusive_lock
 from recovery_doctor.heartbeat import run_heartbeat
 from recovery_doctor.recovery import RunOptions, recover, skip_while_paused
@@ -99,7 +99,9 @@ def command_run(settings: Settings, arguments: argparse.Namespace, dry_run: bool
         if not acquired:
             logger.info("another doctor is running; exiting")
             return 0
-        recover(settings, options)
+        if recover(settings, options) != NONE:
+            # A recovery can last hours, and a kickstart during it does nothing: look for a new crash once more.
+            recover(settings, options)
     return 0
 
 

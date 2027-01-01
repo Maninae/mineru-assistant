@@ -26,6 +26,10 @@ WIP_SNAPSHOT_INTERVAL_SECONDS = 600
 WIP_SNAPSHOT_DEADLINE_SECONDS = 480
 LEDGER_ROTATE_BYTES = 2_000_000
 
+# Nothing useful can be sent, asked, or caught up offline: wait this much longer before the report.
+NETWORK_EXTRA_WAIT_SECONDS = 2700
+MODEL_API_HOST = "api.anthropic.com"
+
 # Preconditions: poll until everything is ready or the budget is gone.
 PRECONDITION_BUDGET_SECONDS = 600
 PRECONDITION_POLL_SECONDS = 15
@@ -55,12 +59,24 @@ CATCH_UP_NEXT_FIRE_MARGIN_SECONDS = 1800
 INTERRUPTED_JOB_LOOKBACK_SECONDS = 3 * 3600
 
 INTERRUPTED_WORK_WINDOW_SECONDS = 24 * 3600
-# A crash-looping daemon gets one recovery per half hour, not one per respawn.
+# A crash-looping daemon gets one recovery per cooldown, not one per respawn.
 DAEMON_CRASH_COOLDOWN_SECONDS = 1800
+# The wait doubles with every handled crash, so a turn that crashes the daemon cannot repeat all night.
+DAEMON_CRASH_COOLDOWN_MAX_SECONDS = 12 * 3600
+DAEMON_CRASH_QUIET_RESET_SECONDS = 24 * 3600
 
 WIP_REFS_KEPT = 12
 WIP_MAX_FILE_BYTES = 20_000_000
-WIP_MAX_TOTAL_BYTES = 200_000_000
+WIP_MAX_TOTAL_BYTES = 100_000_000
+# Pruned snapshots stay in the object store until git gc drops them (two weeks): more new data than
+# this is stored once an hour, and nothing is stored on a nearly full disk.
+WIP_LARGE_BYTES = 10_000_000
+WIP_LARGE_INTERVAL_SECONDS = 3600
+WIP_MIN_FREE_BYTES = 50_000_000_000
+# A copy in the object store outlives the file, so files that look like secrets are left out.
+WIP_SECRET_NAME = re.compile(
+    r"^(\.env(?!\.(example|sample|template)$)(\..*)?|\.netrc|id_(rsa|dsa|ecdsa|ed25519)"
+    r"|.*\.(pem|key|p12|pfx|keychain-db)|(client_secret|credentials|service[-_]account).*\.json)$", re.IGNORECASE)
 
 NO_AUTO_RESUME_MARKER = "[no-auto-resume]"
 PANIC_REPORTS_DIR = Path("/Library/Logs/DiagnosticReports")
@@ -84,8 +100,16 @@ OUTBOUND_TOOL_PATTERNS = (
     r"\bimsg\s+send\b",
     r"\bgmail\s+(?:drafts\s+)?send\b",
     r"\bgmail\s+batch\s+delete\b",
+    r"--imessage\b|--imessage-keychain\b|\bmylo-send\b",
+    r"\baction[\"']?\s*[=:]\s*[\"']?(?:act|upload|evaluate)\b",  # the browser CLI: a click can submit or buy
+    r"\bcurl\b(?=[^\n]*\s(?:-X\s*|--request[ =])(?:POST|PUT|PATCH|DELETE)\b)(?![^\n]*//(?:127\.0\.0\.1|localhost)\b)",
+    r"\bapplication\b\W{1,4}(?:Messages|Mail)\b",
+    r"\bgh\s+(?:issue|pr|release|gist)\s+(?:create|comment|edit|close|merge|delete|upload)\b",
 )
-OUTBOUND_TOOL_NAMES = (r"^mcp__.*(?:send|reply|forward|purchase|checkout|post_message|create_event|delete)",)
+OUTBOUND_TOOL_NAMES = (
+    r"^mcp__.*(?:send|reply|forward|respond|purchase|checkout|post_message|schedule|share|submit|upload|create_event"
+    r"|update_event|delete|trash|click|fill|press_key|_type$)",
+)
 
 
 @dataclass

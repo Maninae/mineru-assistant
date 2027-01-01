@@ -6,6 +6,9 @@ Python 3.9 compatible. Bounds what a power cut can lose to one interval.
   into the copy (GIT_INDEX_FILE), then write-tree, commit-tree, update-ref.
 - Untracked files are included, .gitignore is honored. Files over WIP_MAX_FILE_BYTES are left
   out, and a worktree with more than WIP_MAX_TOTAL_BYTES to store is skipped (named in the log).
+- Files named like secrets are left out (a stored copy would outlive the file).
+- Disk use is bounded: more than WIP_LARGE_BYTES of new data is stored hourly, and nothing is
+  stored when less than WIP_MIN_FREE_BYTES is free.
 - No new ref when the tree equals the newest snapshot or HEAD. The newest WIP_REFS_KEPT stay.
 - refs/wip/ is local: `git push` and `git push --all` ignore it. `git push --mirror` would not.
 - Objects and refs are fsynced (git's default skips loose objects), since a power cut is the point.
@@ -24,7 +27,10 @@ from typing import List, Optional
 from recovery_doctor.git_worktrees import (
     WIP_REF_PREFIX, branch_slug, discover_worktrees, git, newest_snapshot_ref, snapshot_refs,
 )
-from recovery_doctor.settings import WIP_MAX_FILE_BYTES, WIP_MAX_TOTAL_BYTES, WIP_REFS_KEPT, Settings
+from recovery_doctor.settings import (
+    WIP_LARGE_BYTES, WIP_LARGE_INTERVAL_SECONDS, WIP_MAX_FILE_BYTES, WIP_MAX_TOTAL_BYTES, WIP_MIN_FREE_BYTES,
+    WIP_REFS_KEPT, WIP_SECRET_NAME, Settings,
+)
 
 logger = logging.getLogger("recovery_doctor")
 
@@ -35,6 +41,7 @@ SNAPSHOT_IDENTITY = {
 DURABLE = ["-c", "core.fsync=loose-object,reference", "-c", "core.fsyncMethod=fsync"]
 CLEAN = "clean"
 UNCHANGED = "unchanged since the last snapshot"
+REF_TIME_FORMAT = "%Y%m%dT%H%M%SZ"
 
 
 class SnapshotFailed(Exception):
@@ -66,23 +73,43 @@ def paths_to_stage(worktree: str, index_file: str) -> List[str]:
     return [path for path in dict.fromkeys(listing.split("\0")) if path and not path.endswith("/")]
 
 
-def split_by_size(worktree: str, paths: List[str]) -> List[str]:
-    """Paths small enough to store; raises when together they are too much."""
-    kept, total = [], 0  # type: List[str], int
+def free_bytes(path: str) -> int:
+    """Free space on the volume holding `path`."""
+    return shutil.disk_usage(path).free
+
+
+def snapshot_ts(ref: str) -> float:
+    """When a snapshot ref was written (0.0 for none or an unreadable name)."""
+    try:
+        when = dt.datetime.strptime(ref.rsplit("/", 1)[-1], REF_TIME_FORMAT)
+    except ValueError:
+        return 0.0
+    return when.replace(tzinfo=dt.timezone.utc).timestamp()
+
+
+def paths_to_store(worktree: str, paths: List[str], last_ts: float, now_ts: float) -> List[str]:
+    """Paths fit to store; raises when together they are too much, or too much for so soon."""
+    kept, total, fresh = [], 0, 0  # type: List[str], int, int
     for path in paths:
         full = os.path.join(worktree, path)
         if os.path.isdir(full) and not os.path.islink(full):
             continue  # a submodule or nested repository
+        if WIP_SECRET_NAME.match(os.path.basename(path)):
+            continue
         try:
-            size = os.lstat(full).st_size
+            facts = os.lstat(full)
+            size, changed_ts = facts.st_size, facts.st_mtime
         except OSError:
-            size = 0  # deleted: staging records the removal
+            size, changed_ts = 0, 0.0  # deleted: staging records the removal
         if size > WIP_MAX_FILE_BYTES:
             continue
         kept.append(path)
         total += size
+        fresh += size if changed_ts > last_ts else 0
     if total > WIP_MAX_TOTAL_BYTES:
         raise SnapshotFailed("more than %d MB of changes" % (WIP_MAX_TOTAL_BYTES // 1_000_000))
+    if fresh > WIP_LARGE_BYTES and 0 <= now_ts - last_ts < WIP_LARGE_INTERVAL_SECONDS:
+        raise SnapshotFailed("large changes are stored hourly")
     return kept
 
 
@@ -94,6 +121,9 @@ def snapshot_worktree(path: str, now: dt.datetime) -> SnapshotResult:
     if not status.stdout.strip():
         return SnapshotResult(path, note=CLEAN)
     worktree = git(path, ["rev-parse", "--show-toplevel"]).stdout.strip() or path
+    if free_bytes(worktree) < WIP_MIN_FREE_BYTES:
+        return SnapshotResult(path, note="skipped: the disk is nearly full")
+    last_ts = snapshot_ts(newest_snapshot_ref(worktree, branch_slug(worktree)))
     scratch = tempfile.mkdtemp(prefix="wip-index-")
     try:
         index_file = os.path.join(scratch, "index")
@@ -101,7 +131,7 @@ def snapshot_worktree(path: str, now: dt.datetime) -> SnapshotResult:
         if real_index and os.path.exists(real_index):
             shutil.copyfile(real_index, index_file)
         changed = paths_to_stage(worktree, index_file)
-        stored = split_by_size(worktree, changed)
+        stored = paths_to_store(worktree, changed, last_ts, now.timestamp())
         if stored:
             checked(worktree, DURABLE + ["update-index", "--add", "--remove", "-z", "--stdin"], index_file,
                     stdin_text="\0".join(stored) + "\0")
@@ -124,7 +154,7 @@ def commit_snapshot(worktree: str, tree: str, index_file: str, now: dt.datetime,
     parent = ["-p", head] if head else []
     message = "WIP snapshot of %s" % slug
     commit = checked(worktree, DURABLE + ["commit-tree", tree] + parent + ["-m", message], index_file).strip()
-    ref = "%s%s/%s" % (WIP_REF_PREFIX, slug, now.strftime("%Y%m%dT%H%M%SZ"))
+    ref = "%s%s/%s" % (WIP_REF_PREFIX, slug, now.strftime(REF_TIME_FORMAT))
     checked(worktree, DURABLE + ["update-ref", ref, commit], index_file)
     prune_snapshots(worktree, slug)
     return SnapshotResult(worktree, ref=ref, left_out=left_out)

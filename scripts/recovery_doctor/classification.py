@@ -41,6 +41,8 @@ class Evidence:
 
     - last_sign_ts: newest proof the previous boot was alive.
     - clean_shutdown: wtmp's answer (None when it cannot tell).
+    - unloaded_before: scheduled jobs that were unloaded by hand when the previous boot ended.
+    - heartbeat_stopped: someone unloaded the heartbeat itself well before the machine went down.
     - clean_marker_ts: when the heartbeat process caught SIGTERM, if it was the last thing it did.
     """
 
@@ -56,6 +58,8 @@ class Evidence:
     clean_marker_ts: Optional[float] = None
     panic_files: List[str] = field(default_factory=list)
     daemon_crash: Optional[DaemonCrash] = None
+    unloaded_before: List[str] = field(default_factory=list)
+    heartbeat_stopped: bool = False
 
 
 def shut_down_cleanly(evidence: Evidence) -> bool:

@@ -104,3 +104,16 @@ def test_crash_record_of_another_boot_is_ignored(tmp_path):
     write_json_atomic(tmp_path / "daemon-crash.json", {"boot_id": "A", "event_id": "e", "crashed_ts": 5})
     assert evidence_module.read_daemon_crash(tmp_path, "B") is None
     assert evidence_module.read_daemon_crash(tmp_path, "A").event_id == "e"
+
+
+@pytest.mark.parametrize("clean, shutdown_ts, marker_ts, stopped", [
+    (False, None, BOOT_TS - 7200, True),              # unloaded by hand, then a power cut
+    (False, None, None, False),                       # an ordinary power cut
+    (True, BOOT_TS - 36000, BOOT_TS - 36060, False),  # shut down for the night
+    (True, BOOT_TS - 60, BOOT_TS - 7200, True),       # unloaded by hand, restarted later
+    (None, None, BOOT_TS - 7200, False),
+])
+def test_a_heartbeat_stopped_by_hand_is_told_apart_from_a_shutdown(clean, shutdown_ts, marker_ts, stopped):
+    evidence = new_boot(clean_shutdown=clean, clean_marker_ts=marker_ts)
+    evidence_module.judge_heartbeat_stop(evidence, shutdown_ts)
+    assert evidence.heartbeat_stopped is stopped

@@ -8,6 +8,9 @@ Python 3.9 compatible.
   half-way never repeats an action. The next boot sees `status: running` and widens its
   catch-up window back to the unfinished event.
 - The report goes out before the late jobs run (they can take hours), so subagents resume at once.
+- A deliberate pause wins: when most scheduled jobs had been unloaded by hand, nothing is started
+  and no turn is dispatched, although the reboot loaded those jobs again.
+- Nothing is dispatched or caught up offline; the brief on disk is the doctor's own copy.
 - A dry run reads the same things and writes nothing at all.
 """
 
@@ -16,20 +19,23 @@ import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set, Tuple
 
 from recovery_doctor import delivery, evidence as evidence_module, git_worktrees, interrupted_work
-from recovery_doctor import preconditions, report as report_module, services
+from recovery_doctor import catch_up, preconditions, report as report_module, services
 from recovery_doctor.app_state import AppStart
 from recovery_doctor.catch_up_runner import (
-    CatchUpRunner, PlistMap, collect_missed_jobs, load_scheduled_plists, plan_catch_up,
+    CatchUpRunner, PlistMap, collect_missed_jobs, load_scheduled_plists, plan_catch_up, scheduled_labels, unloaded_jobs,
 )
 from recovery_doctor.classification import (
     DAEMON_CRASH, KERNEL_PANIC, NONE, UNCLEAN_POWER, Evidence, classify, killed_before, life_started_at, stopped_at,
 )
 from recovery_doctor.files import read_json, write_json_atomic, write_text_atomic
 from recovery_doctor.launchd_table import read_launchctl_table
-from recovery_doctor.settings import APP_REPORT_WAIT_SECONDS, DAEMON_CRASH_COOLDOWN_SECONDS, Settings
+from recovery_doctor.settings import (
+    APP_REPORT_WAIT_SECONDS, DAEMON_CRASH_COOLDOWN_MAX_SECONDS, DAEMON_CRASH_COOLDOWN_SECONDS,
+    DAEMON_CRASH_QUIET_RESET_SECONDS, Settings,
+)
 
 logger = logging.getLogger("recovery_doctor")
 
@@ -69,8 +75,12 @@ class EventState:
 
     def crash_cooldown_left(self, now_ts: float) -> float:
         """Seconds until another daemon crash of this boot may be handled."""
-        handled = evidence_module.number(self.values.get("crash_handled_ts")) or 0.0
-        return max(0.0, handled + DAEMON_CRASH_COOLDOWN_SECONDS - now_ts)
+        handled = evidence_module.number(self.values.get("crash_handled_ts"))
+        if handled is None or handled > now_ts:  # never, or the clock was set back
+            return 0.0
+        doublings = min(int(evidence_module.number(self.values.get("crash_count")) or 1) - 1, 10)
+        cooldown = min(DAEMON_CRASH_COOLDOWN_SECONDS * 2 ** doublings, DAEMON_CRASH_COOLDOWN_MAX_SECONDS)
+        return max(0.0, handled + cooldown - now_ts)
 
     def claim(self, evidence: Evidence, incident: str, now_ts: float, stopped_ts: float) -> float:
         """Mark the event handled; returns where the catch-up window starts."""
@@ -83,6 +93,9 @@ class EventState:
                            "window_start_ts": window_start, "crash_id": ""}
             self.values["status"] = STATUS_RUNNING
         else:
+            last_handled = evidence_module.number(self.values.get("crash_handled_ts"))
+            quiet = last_handled is None or now_ts - last_handled > DAEMON_CRASH_QUIET_RESET_SECONDS
+            self.values["crash_count"] = 1 if quiet else int(self.values.get("crash_count") or 0) + 1
             self.values["crash_handled_ts"] = now_ts
         if evidence.daemon_crash is not None:
             self.values["crash_id"] = evidence.daemon_crash.event_id
@@ -130,8 +143,26 @@ def scan_interrupted(
         report.damaged = git_worktrees.damaged_repositories(worktrees)
 
 
+def paused_by_hand(settings: Settings, evidence: Evidence, incident: str) -> Tuple[Set[str], bool]:
+    """(jobs someone had unloaded, whether that means "keep quiet").
+
+    After a reboot launchd has loaded every job again, so the answer comes from the last heartbeat.
+    """
+    plists = load_scheduled_plists(settings)
+    scheduled = set(scheduled_labels(plists))
+    if incident == DAEMON_CRASH:
+        table = read_launchctl_table()
+        unloaded = set(unloaded_jobs(plists, table)) if table is not None else set()
+    else:
+        unloaded = set(evidence.unloaded_before) & scheduled
+        if evidence.heartbeat_stopped:
+            return scheduled, True
+    return unloaded, len(unloaded) * 2 > len(scheduled)
+
+
 def plan_late_jobs(
     settings: Settings, incident: str, window_start: dt.datetime, now: dt.datetime, report: report_module.RecoveryReport,
+    unloaded: Set[str],
 ) -> PlistMap:
     """Decide the catch-up; a daemon crash misses no scheduled job, so it plans none."""
     if incident == DAEMON_CRASH:
@@ -141,11 +172,21 @@ def plan_late_jobs(
         report.notes.append("launchctl did not answer, so missed jobs were not checked")
         return {}
     plists = load_scheduled_plists(settings)
-    report.catch_up = plan_catch_up(settings, collect_missed_jobs(settings, plists, table, window_start, now), now)
+    report.catch_up = plan_catch_up(
+        settings, collect_missed_jobs(settings, plists, table, window_start, now, unloaded), now)
     return plists
 
 
-def publish(settings: Settings, report: report_module.RecoveryReport, options: RunOptions) -> Optional[Path]:
+def hold_late_jobs_offline(report: report_module.RecoveryReport) -> None:
+    """Every late job needs the network; without it each one would only fail and send an alert."""
+    for decision in report.catch_up:
+        if decision.action == catch_up.RUN:
+            decision.action, decision.reason = catch_up.SKIP, "no network"
+
+
+def publish(
+    settings: Settings, report: report_module.RecoveryReport, options: RunOptions, online: bool,
+) -> Optional[Path]:
     """Brief, Telegram line, inject file. The inject file goes last: it may start a turn at once."""
     brief_path = settings.report_dir / ("recovery-%s.md" % report.recovered.strftime("%Y-%m-%d-%H%M"))
     brief, line = report_module.render_brief(report), report_module.telegram_line(report)
@@ -157,13 +198,15 @@ def publish(settings: Settings, report: report_module.RecoveryReport, options: R
     write_text_atomic(brief_path, brief)
     if not delivery.send_telegram_line(settings, line):
         logger.error("the Telegram line was not confirmed")
-    delivery.write_inject_file(settings, message, dt.datetime.now(), dispatch_now=True)
+    delivery.write_inject_file(settings, message, dt.datetime.now(), dispatch_now=online and not report.held)
     return brief_path
 
 
-def run_late_jobs(settings: Settings, plists: PlistMap, report: report_module.RecoveryReport, brief_path: Path) -> None:
+def run_late_jobs(
+    settings: Settings, plists: PlistMap, report: report_module.RecoveryReport, brief_path: Path, time_used: float,
+) -> None:
     """Run what was approved, add the results to the brief, and queue a quiet note if something failed."""
-    results = CatchUpRunner(settings, plists).run_all(report.catch_up)
+    results = CatchUpRunner(settings, plists).run_all(report.catch_up, time_used)
     if not results:
         return
     text = report_module.render_catch_up_results(results, dt.datetime.now())
@@ -215,16 +258,25 @@ def recover(settings: Settings, options: RunOptions) -> str:
         evidence_module.add_shutdown_evidence(evidence, settings.panic_dir)
         report.incident = incident = classify(evidence)
     report.panic_files = evidence.panic_files
+    unloaded, report.held = paused_by_hand(settings, evidence, incident)
+    if unloaded and incident != DAEMON_CRASH:
+        report.notes.append("%d scheduled jobs had been unloaded by hand; the restart loaded them again" % len(unloaded))
 
     check_services(settings, state, options.dry_run, report)
-    app_starts = [AppStart(spec, options.dry_run, now.timestamp()) for spec in settings.apps]
+    app_starts = [AppStart(spec, options.dry_run, now.timestamp(), held=report.held) for spec in settings.apps]
     plan_time = options.now or dt.datetime.now()
-    plists = plan_late_jobs(settings, incident, window_start, plan_time, report)
+    plists = plan_late_jobs(settings, incident, window_start, plan_time, report, unloaded)
     scan_interrupted(settings, evidence, incident, options, report)
     wait_until = time.monotonic() + APP_REPORT_WAIT_SECONDS
     report.apps = [start.result(max(0.0, wait_until - time.monotonic())) for start in app_starts]
-    brief_path = publish(settings, report, options)
+    online, waited = preconditions.wait_for_model_network(settings, options.dry_run)
+    if online:
+        report.missing_preconditions = [name for name in report.missing_preconditions if name != "network"]
+    else:
+        report.notes.append("No network after the wait: nothing was dispatched or caught up")
+        hold_late_jobs_offline(report)
+    brief_path = publish(settings, report, options, online)
     if brief_path is not None:
-        run_late_jobs(settings, plists, report, brief_path)
+        run_late_jobs(settings, plists, report, brief_path, waited)
     state.finish()
     return incident

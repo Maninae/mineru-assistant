@@ -156,3 +156,33 @@ def test_git_health_names_the_damaged_repository_only(repo, tmp_path):
     assert len(problems) == 1 and problems[0].startswith(str(repo))
     assert git_worktrees.damaged_repositories([str(repo)], clock=iter([0, 999]).__next__) == [
         "1 repositories not checked (time limit)"]
+
+
+def test_secret_looking_files_are_never_stored(repo):
+    for name in (".env", ".env.local", "server.pem", "id_ed25519", "client_secret_1.json", "credentials.json"):
+        (repo / name).write_text("s3cret")
+    (repo / ".env.example").write_text("KEY=")
+    result = snap(repo)
+    names = set(git(repo, "ls-tree", "--name-only", result.ref).split())
+    assert ".env.example" in names and result.left_out == 6
+    assert not names & {".env", ".env.local", "server.pem", "id_ed25519", "client_secret_1.json", "credentials.json"}
+
+
+def test_large_rewrites_are_stored_hourly_and_a_full_disk_stops_snapshots(repo, monkeypatch):
+    monkeypatch.setattr(wip_snapshot, "WIP_LARGE_BYTES", 1000)
+
+    def rewrite(minutes):
+        when = (START + dt.timedelta(minutes=minutes)).timestamp()
+        (repo / "render.bin").write_bytes(os.urandom(2000))
+        os.utime(repo / "render.bin", (when, when))
+        return snap(repo, minutes)
+    assert rewrite(0).ref
+    assert "hourly" in rewrite(10).note
+    (repo / "kept.txt").write_text("small\n")
+    os.utime(repo / "kept.txt", (START.timestamp() + 1200,) * 2)
+    os.utime(repo / "render.bin", (START.timestamp() - 60,) * 2)
+    assert snap(repo, 21).ref          # the big file did not change since the last snapshot
+    assert rewrite(90).ref
+    monkeypatch.setattr(wip_snapshot, "free_bytes", lambda path: 10)
+    (repo / "kept.txt").write_text("again\n")
+    assert "disk" in snap(repo, 200).note
