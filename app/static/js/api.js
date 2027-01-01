@@ -201,7 +201,12 @@
     const lines = String(markdown).split('\n');
     const idx = findFirstMeaningfulLineIndex(lines);
     if (idx < 0) return false;
-    return normalizeLineForTitleMatch(lines[idx]) === normalizeLineForTitleMatch(title);
+    const firstLine = normalizeLineForTitleMatch(lines[idx]);
+    const wantedTitle = normalizeLineForTitleMatch(title);
+    if (firstLine === wantedTitle) return true;
+    // A long opening sentence is shortened for the title (lib/tldr.py split_opening_line),
+    // so a body that opens with the title text already carries it.
+    return wantedTitle !== '' && firstLine.startsWith(wantedTitle.replace(/…$/, ''));
   }
 
   // Strip a leading `--- ... ---` YAML frontmatter block. Memory files under

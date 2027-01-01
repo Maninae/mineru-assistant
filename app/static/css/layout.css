@@ -431,6 +431,12 @@ a:hover {
   font-weight: 700;
   color: var(--text-primary);
   line-height: 1.2;
+  /* Long titles stop at two lines; the body below always carries the full text. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 .reader-status-pill {
   padding: 2px 8px;
@@ -596,6 +602,8 @@ a:hover {
     min-height: 44px;
     padding: 0 6px;
   }
+  /* A debugging aid; on a phone its width belongs to the title. */
+  .reader-header-actions .reader-action-btn[aria-label="Open JSON source"] { display: none; }
   .reader-header-actions .reader-action-btn {
     width: 44px;
     height: 44px;
