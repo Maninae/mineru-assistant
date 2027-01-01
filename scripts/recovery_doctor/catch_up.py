@@ -173,6 +173,8 @@ def decide(job: MissedJob, rule: Optional[CatchUpRule], report_only_reason: str,
         # Dated jobs work on the day before their slot, one run per missed slot, oldest first.
         days = sorted({(fire.date() - dt.timedelta(days=1)).isoformat() for fire in job.missed})
         decision.run_dates = days[-CATCH_UP_MAX_DATES:]
+        if len(days) > CATCH_UP_MAX_DATES:
+            decision.reason += "; only the newest %d of %d missed dates run" % (CATCH_UP_MAX_DATES, len(days))
     return decision
 
 

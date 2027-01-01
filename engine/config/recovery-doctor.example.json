@@ -1,0 +1,38 @@
+{
+  "_comment": "Optional per-install config for scripts/recovery_doctor. Copy to $MINERU_HOME/config/recovery-doctor.json (the profile's config/ dir). Every key is optional and every action is opt-in: with no file the doctor only classifies and reports. Labels without a dot get the install's launchd prefix. Paths are absolute, ~/-relative, or relative to MINERU_HOME. A malformed entry is dropped and named in the report.",
+  "owner_name": "Sam",
+  "daemon_label": "telegram-daemon",
+  "main_session_state_file": "cache/telegram-daemon-state.json",
+  "report_dir": "briefs_recovery",
+  "services": [
+    {"label": "telegram-daemon", "name": "chat daemon"},
+    {"label": "webapp", "name": "web app", "url": "http://127.0.0.1:5195/", "restart_if_unresponsive": true},
+    {"label": "recovery-heartbeat", "name": "recovery heartbeat"}
+  ],
+  "apps": [
+    {
+      "name": "My App",
+      "start_command": ["scripts/start-my-app.sh"],
+      "state_file": "cache/recovery/my-app-state.json",
+      "result_files": ["cache/my-app/result.json"],
+      "lock_file": "cache/my-app.lockfile",
+      "start_when_state_unknown": true,
+      "report_only_flags": {"long_task": "a long task"}
+    }
+  ],
+  "catch_up": [
+    {"label": "daily-consolidation", "pass_missed_date": true, "why": "takes the date as its argument and skips a date already done"},
+    {"label": "morning-brief", "before": "10:00", "why": "late output is noise"},
+    {"label": "weekly-deep-consolidation", "within_hours": 24}
+  ],
+  "report_only_reasons": {"cleanup-retention": "it deletes; the next cycle is fine"},
+  "extra_scheduled_label_prefixes": [],
+  "extra_plist_dirs": [],
+  "tailscale_bin": "",
+  "bring_up_tailscale": false,
+  "required_volumes": [],
+  "network_probe_host": "api.telegram.org",
+  "worktree_roots": [],
+  "wip_snapshots": false,
+  "not_restarted_notes": []
+}
