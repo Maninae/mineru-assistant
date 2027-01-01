@@ -134,7 +134,9 @@ def preserve_previous_boot(recovery_dir: Path, boot_id: str) -> Dict[str, Any]:
     """Copy the previous boot's last beat and clean marker aside; returns that record ({} if none)."""
     with exclusive_lock(recovery_dir / HEARTBEAT_LOCK_FILE, blocking=True):
         beat = read_json(recovery_dir / HEARTBEAT_FILE)
-        if beat.get("boot_id") and beat["boot_id"] != boot_id:
+        # Copied once per boot: after that the heartbeat has cleared the old marker but may not have beaten yet.
+        copied = read_json(recovery_dir / PREVIOUS_BOOT_FILE).get("seen_at_boot_id") == boot_id
+        if beat.get("boot_id") and beat["boot_id"] != boot_id and not copied:
             marker = read_json(recovery_dir / CLEAN_SHUTDOWN_FILE)
             write_json_atomic(recovery_dir / PREVIOUS_BOOT_FILE, {
                 "boot_id": beat["boot_id"], "boot_ts": beat.get("boot_ts"), "last_beat_ts": beat.get("ts"),

@@ -89,8 +89,13 @@ class EventState:
         if incident != DAEMON_CRASH:
             if self.values.get("status") == STATUS_RUNNING and previous_start is not None:
                 window_start = min(window_start, previous_start)
+                # The reboot in between loaded the paused jobs again; the pause is still the operator's wish.
+                evidence.unloaded_before = sorted(
+                    set(evidence.unloaded_before) | set(self.values.get("unloaded_before") or []))
+                evidence.heartbeat_stopped = evidence.heartbeat_stopped or self.values.get("heartbeat_stopped") is True
             self.values = {"boot_id": evidence.boot_id, "boot_ts": evidence.boot_ts, "kickstarted": {},
-                           "window_start_ts": window_start, "crash_id": ""}
+                           "window_start_ts": window_start, "crash_id": "",
+                           "unloaded_before": evidence.unloaded_before, "heartbeat_stopped": evidence.heartbeat_stopped}
             self.values["status"] = STATUS_RUNNING
         else:
             last_handled = evidence_module.number(self.values.get("crash_handled_ts"))
@@ -172,6 +177,8 @@ def plan_late_jobs(
         report.notes.append("launchctl did not answer, so missed jobs were not checked")
         return {}
     plists = load_scheduled_plists(settings)
+    if report.held:
+        unloaded = set(plists)  # also the few jobs that were left loaded
     report.catch_up = plan_catch_up(
         settings, collect_missed_jobs(settings, plists, table, window_start, now, unloaded), now)
     return plists
@@ -255,7 +262,9 @@ def recover(settings: Settings, options: RunOptions) -> str:
         report.notes += ready.notes
     if incident != DAEMON_CRASH and options.evidence is None:
         # A panic report can be written minutes after login; look again now that we have waited.
+        heartbeat_stopped = evidence.heartbeat_stopped  # may come from an unfinished recovery
         evidence_module.add_shutdown_evidence(evidence, settings.panic_dir)
+        evidence.heartbeat_stopped = evidence.heartbeat_stopped or heartbeat_stopped
         report.incident = incident = classify(evidence)
     report.panic_files = evidence.panic_files
     unloaded, report.held = paused_by_hand(settings, evidence, incident)

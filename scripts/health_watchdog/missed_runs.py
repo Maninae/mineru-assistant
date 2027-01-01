@@ -29,6 +29,7 @@ import plistlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
+from xml.parsers.expat import ExpatError
 
 from health_watchdog.config import (
     JOB_LOGS_DIR,
@@ -101,7 +102,9 @@ def load_plists(directories: Iterable[Path], prefixes: Iterable[str]) -> Dict[st
                 try:
                     with open(plist_path, "rb") as handle:
                         parsed = plistlib.load(handle)
-                except (OSError, plistlib.InvalidFileException, ValueError):
+                except (OSError, plistlib.InvalidFileException, ValueError, ExpatError):
+                    continue
+                if not isinstance(parsed, dict):
                     continue
                 label = str(parsed.get("Label", ""))
                 if label and label not in plists:

@@ -223,6 +223,67 @@ def test_heartbeat_records_which_scheduled_jobs_are_unloaded(machine, monkeypatc
     assert evidence_module.preserve_previous_boot(machine.settings.recovery_dir, "B2")["unloaded_jobs"] == [PREFIX + ".scan"]
 
 
+def add_loaded_jobs(machine, *names):
+    """More scheduled jobs next to `scan`, all loaded."""
+    for name in names:
+        with open(machine.settings.launch_agents_dir / ("%s.%s.plist" % (PREFIX, name)), "wb") as handle:
+            plistlib.dump({"Label": "%s.%s" % (PREFIX, name), "ProgramArguments": ["/usr/bin/true"],
+                           "StartCalendarInterval": {"Hour": 3, "Minute": 0}}, handle)
+        machine.table["%s.%s" % (PREFIX, name)] = LaunchdRow(None, 0)
+
+
+def test_a_job_left_loaded_during_a_pause_is_not_caught_up_either(machine):
+    add_loaded_jobs(machine, "one", "two")
+    machine.evidence.unloaded_before = [PREFIX + ".one", PREFIX + ".two"]
+    machine.run()
+    assert PREFIX + ".scan" not in machine.kicked
+    assert "catching up" not in machine.sent[0] and "paused" in machine.sent[0]
+
+
+@pytest.mark.parametrize("paused", [{"unloaded_before": [PREFIX + ".scan"]}, {"heartbeat_stopped": True}])
+def test_a_pause_survives_a_second_outage_during_the_recovery(machine, monkeypatch, paused):
+    for name, value in paused.items():
+        setattr(machine.evidence, name, value)
+    with monkeypatch.context() as patch:
+        patch.setattr(recovery, "check_services", lambda *arguments: (_ for _ in ()).throw(KeyboardInterrupt()))
+        with pytest.raises(KeyboardInterrupt):
+            machine.run()
+    # The first reboot loaded every job again, so the second outage sees nothing unloaded.
+    machine.evidence.boot_id, machine.evidence.unloaded_before, machine.evidence.heartbeat_stopped = "B2", [], False
+
+    def judge_again(evidence, panic_dir):
+        evidence.heartbeat_stopped = False
+    monkeypatch.setattr(evidence_module, "add_shutdown_evidence", judge_again)
+    machine.run()
+    assert PREFIX + ".scan" not in machine.kicked and "Game left alone" in machine.sent[0]
+    assert "dispatch_now" not in machine.injected()[0]
+    machine.evidence.boot_id = "B3"  # that recovery finished: the pause is over
+    machine.run()
+    assert "Game online" in machine.sent[1]
+
+
+def test_marker_of_the_last_boot_survives_the_heartbeat_and_the_doctor_starting_together(tmp_path):
+    write_json_atomic(tmp_path / "heartbeat", {"boot_id": "A", "boot_ts": 1, "ts": 100, "unloaded_jobs": []})
+    write_json_atomic(tmp_path / "clean-shutdown", {"boot_id": "A", "ts": 101})
+    evidence_module.preserve_previous_boot(tmp_path, "B")                     # heartbeat process
+    write_json_atomic(tmp_path / "clean-shutdown", {"boot_id": "B", "ts": None})  # it clears the marker, no beat yet
+    assert evidence_module.preserve_previous_boot(tmp_path, "B")["clean_marker_ts"] == 101  # doctor
+
+
+def test_half_written_plist_does_not_stop_the_proof_of_life(machine, monkeypatch):
+    good = (machine.settings.launch_agents_dir / (PREFIX + ".scan.plist")).read_bytes()
+    (machine.settings.launch_agents_dir / (PREFIX + ".cut.plist")).write_bytes(good[:len(good) // 2])
+    (machine.settings.launch_agents_dir / (PREFIX + ".list.plist")).write_bytes(plistlib.dumps([1]))
+    monkeypatch.setattr(heartbeat, "read_boot_identity", lambda: ("B1", 50.0))
+    monkeypatch.setattr(heartbeat, "read_launchctl_table", lambda: {})
+
+    def stop(seconds):
+        raise heartbeat.ShutdownRequested()
+    monkeypatch.setattr(heartbeat.time, "sleep", stop)
+    heartbeat.run_heartbeat(machine.settings)
+    assert read_json(machine.settings.recovery_dir / "heartbeat")["unloaded_jobs"] == [PREFIX + ".scan"]
+
+
 # --- what the inject queue needs ---------------------------------------------------------
 
 @pytest.mark.parametrize("crash", [False, True])
