@@ -1,17 +1,26 @@
 """Web Push for chat replies while the owner is away (contract 9).
 
 One daemon thread follows the chat event log from its CURRENT end (history never
-pushes). It remembers the last `bubble_final` body per turn; on that turn's
+pushes, except a script's message that arrived while the web app was down and still
+waits for its push: `chat_push_catchup.py`). It remembers the last `bubble_final` body per turn; on that turn's
 `turn_end`, when no client reported `visible: true` in the presence window, it
 sends one push: body = a plain-text preview of the turn's last bubble (markdown
 stripped, whitespace collapsed, at most PREVIEW_MAX_CHARS with an ellipsis), url
-`#chat`, tag `chat`. The owner chose this short lock-screen preview. A standalone
-`media` event (a script's photo or video, `turn_id` null) pushes too: its caption
-preview, else "Sent a photo" / "Sent a video". Events mirrored from Telegram
-(origin `telegram`) never push and never feed a turn's preview (the owner already
+`#chat`, tag `chat`. The owner chose this short lock-screen preview.
+
+Messages from scripts (`lib/outbound`: `delivery`, and `media` without a turn) push on
+their own, once per message across all surfaces:
+- Only when `meta.push` is true. The sender sets it false when Telegram already buzzed the
+  phone or the message has its own push (a brief).
+- Without that key the event predates it: media keeps its push, a `delivery` stays silent.
+- Body: the text or caption preview, else "New message" / "Sent a photo" / "Sent a video".
+  With `meta.sensitive` always the generic words, never the text.
+- They never touch a turn's preview.
+
+Events mirrored from Telegram (origin `telegram`) never push and never feed a turn's preview (the owner already
 saw them on Telegram, and a web turn sharing their turn id must not push their text).
 
-- Sending spawns `scripts/push_send.py` the way `deliver-output.py` does
+- Sending spawns `scripts/push_send.py` the way `lib/outbound/brief_push.py` does
   (`/usr/bin/python3`, the whole ambient env) with the body on STDIN
   (`--body-stdin`), so reply text never reaches argv or `ps`.
 - Logs carry counts and outcomes only: never previews, titles, or endpoints.
@@ -26,12 +35,14 @@ import json
 import logging
 import os
 import re
+import string
 import subprocess
 import threading
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 import chat_log_head
+import chat_push_catchup
 import chat_spool  # noqa: F401  (anchors `lib/` on sys.path)
 from chat_presence import ChatPresenceTracker
 from config import APP_DIR, STATIC_DIR
@@ -60,13 +71,28 @@ MIRRORED_ORIGINS = frozenset({"telegram"})
 # up to the event cap, 512 KiB).
 PREVIEW_SCAN_MAX_CHARS = 2000
 
+# Text whose punctuation is literal: inline code, a backslash escape (lib/outbound escapes plain and
+# HTML input that way), <url>, a bare URL. Each such character is moved out of ASCII before the
+# rules below run, then moved back.
+LITERAL_TEXT_PATTERN = re.compile(
+    r"`([^`\n]*)`"
+    r"|\\([!-/:-@\[-`{-~])"
+    r"|<((?:https?://|mailto:)[^\s<>]+)>"
+    r"|(https?://[^\s<>()\[\]*|`\\]+)"
+)
+LITERAL_OFFSET = 0xE000   # Unicode private use area
+PROTECT_PUNCTUATION = {code: code + LITERAL_OFFSET for code in map(ord, string.punctuation)}
+RESTORE_PUNCTUATION = {shifted: code for code, shifted in PROTECT_PUNCTUATION.items()}
+ZERO_WIDTH_SPACE = "\u200b"   # lib/outbound puts it between markers; invisible noise in a preview
+
 # Per-line patterns only: none can cross a newline, so cost is bounded by line length.
 INLINE_STRIP_RULES = [
     (re.compile(r"!\[([^\]\n]*)\]\([^)\n]*\)"), r"\1"),   # images -> alt text
     (re.compile(r"\[([^\]\n]*)\]\([^)\n]*\)"), r"\1"),    # links -> link text
     (re.compile(r"<[^>\n]+>"), ""),                           # inline HTML tags
     (re.compile(r"\|"), " "),                                 # table cell pipes
-    (re.compile(r"\*\*|__|\*|_|~~|`"), ""),                    # emphasis, strike, inline code ticks
+    (re.compile(r"\*|~~|`"), ""),                             # emphasis, strike, stray code ticks
+    (re.compile(r"(?<![^\W_])_+|_+(?![^\W_])"), ""),          # underscore emphasis, never inside a_name
 ]
 LINE_PREFIX_PATTERN = re.compile(r"[ \t]{0,3}(?:#{1,6}|>+|[-*+]|\d{1,9}[.)])[ \t]+")
 TABLE_SEPARATOR_CHARS = frozenset("|:- \t")
@@ -83,6 +109,11 @@ def is_dropped_markdown_line(stripped_line: str) -> bool:
     return len(compact) >= 3 and set(compact) in RULE_LINE_CHARS
 
 
+def protect_literal_text(match: "re.Match") -> str:
+    """The matched literal without its Markdown wrapper, its punctuation hidden from the strip rules."""
+    return next((text for text in match.groups() if text is not None), "").translate(PROTECT_PUNCTUATION)
+
+
 def markdown_to_preview(markdown_text: str) -> str:
     """Plain one-line preview: markdown stripped, whitespace collapsed, capped with an ellipsis.
 
@@ -97,10 +128,11 @@ def markdown_to_preview(markdown_text: str) -> str:
         prefix_match = LINE_PREFIX_PATTERN.match(line)
         if prefix_match:
             line = line[prefix_match.end():]
+        line = LITERAL_TEXT_PATTERN.sub(protect_literal_text, line)
         for pattern, replacement in INLINE_STRIP_RULES:
             line = pattern.sub(replacement, line)
         kept_words.extend(line.split())
-    plain = " ".join(kept_words)
+    plain = " ".join(kept_words).translate(RESTORE_PUNCTUATION).replace(ZERO_WIDTH_SPACE, "")
     if not plain:
         return PREVIEW_FALLBACK
     if len(plain) <= PREVIEW_MAX_CHARS:
@@ -108,18 +140,31 @@ def markdown_to_preview(markdown_text: str) -> str:
     return plain[: PREVIEW_MAX_CHARS - len(PREVIEW_ELLIPSIS)].rstrip() + PREVIEW_ELLIPSIS
 
 
+DELIVERY_FALLBACK_BODY = "New message"
 MEDIA_FALLBACK_BODIES = {"photo": "Sent a photo", "video": "Sent a video"}
 
 
-def media_preview(event: Dict) -> str:
-    """A standalone `media` event's push body: its caption preview, else "Sent a photo" / "Sent a video"."""
-    caption = event.get("body")
-    if isinstance(caption, str) and caption.strip():
-        preview = markdown_to_preview(caption)
-        if preview != PREVIEW_FALLBACK:
-            return preview
+def is_announcement(event: Dict) -> bool:
+    """True for a message a script sent: any `delivery`, or `media` outside a turn."""
+    event_type = event.get("type")
+    return event_type == "delivery" or (event_type == "media" and event.get("turn_id") is None)
+
+
+def announcement_push_body(event: Dict) -> Optional[str]:
+    """The push text for an announcement, or None when it must not push (rules in the module docstring)."""
     meta = event.get("meta") if isinstance(event.get("meta"), dict) else {}
-    return MEDIA_FALLBACK_BODIES.get(meta.get("kind"), MEDIA_FALLBACK_BODIES["photo"])
+    is_media = event.get("type") == "media"
+    wants_push = meta["push"] is True if "push" in meta else is_media
+    body = event.get("body")
+    has_text = isinstance(body, str) and bool(body.strip())
+    if not wants_push or not (is_media or has_text):
+        return None
+    generic = (MEDIA_FALLBACK_BODIES.get(str(meta.get("kind")), MEDIA_FALLBACK_BODIES["photo"])
+               if is_media else DELIVERY_FALLBACK_BODY)
+    if not has_text or meta.get("sensitive"):
+        return generic
+    preview = markdown_to_preview(body)
+    return generic if preview == PREVIEW_FALLBACK else preview
 
 
 def resolve_push_title(configured_title: str, manifest_path: Path = STATIC_DIR / "manifest.webmanifest") -> str:
@@ -149,7 +194,7 @@ def spawn_push_send(title: str, body: str) -> bool:
 
 
 class ChatPushNotifier:
-    """Turns `turn_end` events into at most one push each, when the owner is away."""
+    """Sends at most one push per finished turn and per announcement, when the owner is away."""
 
     def __init__(self, chat_dir: Path, presence: ChatPresenceTracker, title: str,
                  send_push: Callable[[str, str], bool] = spawn_push_send) -> None:
@@ -159,15 +204,17 @@ class ChatPushNotifier:
         self.send_push = send_push
         self.last_bubble_by_turn: "collections.OrderedDict[str, str]" = collections.OrderedDict()
         self.follower: Optional[chat_event_log.EventLogFollower] = None
+        self.owed: List[Dict] = []
         self.stop_event = threading.Event()
         self.thread: Optional[threading.Thread] = None
         self.sent_count = 0
         self.failed_count = 0
 
     def start_following_from_end(self) -> None:
-        """Begin after the log's current last seq, so nothing already written can push."""
+        """Begin after the log's current last seq; of what is already written, only owed announcements push."""
         head = chat_log_head.head_for(self.chat_dir)
         head.refresh()
+        self.owed = chat_push_catchup.owed_announcements(self.chat_dir, head.last_seq)
         self.follower = chat_event_log.EventLogFollower(self.chat_dir, head.last_seq)
 
     def push_unless_present(self, body: str) -> None:
@@ -180,13 +227,15 @@ class ChatPushNotifier:
         logger.info("chat push: %d sent, %d failed so far", self.sent_count, self.failed_count)
 
     def observe(self, event: Dict) -> None:
-        """Feed one log event; sends a push on a qualifying turn_end or standalone media event."""
+        """Feed one log event; sends a push on a qualifying turn_end or announcement."""
         if event.get("origin") in MIRRORED_ORIGINS:
             return
         event_type = event.get("type")
         turn_id = event.get("turn_id")
-        if event_type == "media" and turn_id is None:
-            self.push_unless_present(media_preview(event))
+        if is_announcement(event):
+            push_body = announcement_push_body(event)
+            if push_body is not None:
+                self.push_unless_present(push_body)
             return
         if not isinstance(turn_id, str):
             return
@@ -205,9 +254,12 @@ class ChatPushNotifier:
         """Read and observe whatever is new; returns the events (tests)."""
         if self.follower is None:
             self.start_following_from_end()
-        events = self.follower.poll()
+        owed, self.owed = self.owed, []
+        events = owed + self.follower.poll()
         for event in events:
             self.observe(event)
+            if chat_push_catchup.asks_for_push(event):
+                chat_push_catchup.save_last_handled_seq(self.chat_dir, event["seq"])
         return events
 
     def run_forever(self) -> None:

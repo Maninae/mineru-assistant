@@ -14,8 +14,8 @@ Rotation:
 Data source: $MINERU_BRIEFS_ROOT/briefs_exercise/exercises.json (private user data; shape in
 engine/config/exercises.example.json). An optional top-level `library_note` string is printed as the
 message footer (e.g. where the human-readable library lives).
-Output: renders a collage PNG and sends it as a Telegram photo (caption = the exercise text) via
-scripts/telegram_send_photo.py; falls back to plain text via scripts/deliver-output.py if the collage
+Output: renders a collage PNG and sends it as a photo (caption = the exercise text) through
+lib/outbound, to every surface that is on; falls back to plain text via scripts/deliver-output.py if the collage
 path fails. Also archives briefs_exercise/exercise-YYYY-MM-DD.md (and .png).
 
 Environment:
@@ -34,7 +34,7 @@ Usage:
 Collage feature (v1, LIVE):
   Every exercise in exercises.json carries a `frames` field with 3 cached JPEGs pulled from its
   source reel (see scripts/exercise_frame_select.py). At noon the job renders a stacked 3xN grid
-  (one row per exercise: black label bar + 3 frames) and sends it as a Telegram photo. If the collage
+  (one row per exercise: black label bar + 3 frames) and sends it as a photo. If the collage
   or the send fails (e.g. a newly-added exercise has no cached frames yet), it falls back to plain-text
   delivery so the notification never silently no-ops. `--collage-sample PATH` still renders the PNG
   only (no delivery) for review.
@@ -50,6 +50,10 @@ import sys
 from pathlib import Path
 from typing import List
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from lib.outbound import MediaKind, OutboundMessage
+from lib.outbound import deliver as deliver_to_owner
+
 WORKSPACE = Path(os.environ.get("MINERU_HOME") or (Path.home() / ".mineru")).expanduser()
 BRIEFS_ROOT = Path(os.environ.get("MINERU_BRIEFS_ROOT") or WORKSPACE).expanduser()
 OUTPUT_DIR = BRIEFS_ROOT / "briefs_exercise"
@@ -58,6 +62,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 DELIVER_SCRIPT = SCRIPTS_DIR / "deliver-output.py"
 
 EXERCISES_PER_DAY = 3
+OUTBOUND_SOURCE = "daily-exercise-suggestion"   # lib/outbound/telegram_surface.py keys a request style on it
 
 
 def load_dataset() -> dict:
@@ -127,8 +132,8 @@ def build_caption(picks: List[dict]) -> str:
 
 
 def deliver(markdown_path: Path) -> None:
-    """Hand the written brief to the standard delivery helper (Telegram + web-app feed)."""
-    subprocess.run(["python3", str(DELIVER_SCRIPT), str(markdown_path)], check=True)
+    """Hand the written brief to the standard delivery helper (every surface + web-app feed)."""
+    subprocess.run(["python3", str(DELIVER_SCRIPT), "--source", OUTBOUND_SOURCE, str(markdown_path)], check=True)
 
 
 def render_collage_for_picks(picks: List[dict], out_path: Path) -> Path:
@@ -158,20 +163,15 @@ def render_collage_for_picks(picks: List[dict], out_path: Path) -> Path:
 
 
 def deliver_collage(picks: List[dict], target_date: datetime.date) -> bool:
-    """Render the day's collage and send it as a Telegram photo with a minimal cue caption.
+    """Render the day's collage and send it as a photo with a minimal plain-text cue caption.
 
-    Returns True if the photo was delivered, False on any failure so the caller can fall back to
+    Returns True if at least one surface delivered it, False otherwise so the caller can fall back to
     plain-text delivery. The collage png is archived next to the markdown (exercise-YYYY-MM-DD.png).
-    The sibling send helper is imported lazily to keep the module's import surface light for the
-    non-delivery code paths. Caption is plain text (no parse_mode) — see build_caption.
     """
-    sys.path.insert(0, str(SCRIPTS_DIR))
-    telegram_send_photo = importlib.import_module("telegram_send_photo")
-
     png_path = OUTPUT_DIR / f"exercise-{target_date.isoformat()}.png"
     render_collage_for_picks(picks, png_path)
-    caption = build_caption(picks)
-    return telegram_send_photo.send_photo(png_path, caption, parse_mode=None)
+    message = OutboundMessage.from_media(png_path, MediaKind.PHOTO, OUTBOUND_SOURCE, build_caption(picks))
+    return deliver_to_owner(message, WORKSPACE).succeeded
 
 
 def main() -> None:
@@ -219,9 +219,9 @@ def main() -> None:
 
     output_path.write_text(message)
 
-    # Primary delivery: the visual collage as a Telegram photo, exercise text as the caption.
+    # Primary delivery: the visual collage as a photo, exercise text as the caption.
     # Any failure in the collage/photo path (missing frames for a newly-added exercise, a render
-    # error, a Telegram error) falls back to plain-text delivery so noon never silently no-ops.
+    # error, no surface took it) falls back to plain-text delivery so noon never silently no-ops.
     try:
         if deliver_collage(picks, target_date):
             print(f"Delivered collage photo for {target_date.isoformat()}")

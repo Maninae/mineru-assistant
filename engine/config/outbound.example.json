@@ -1,0 +1,11 @@
+{
+  "surfaces": {
+    "telegram": true,
+    "webchat": true
+  },
+  "sources": {
+    "example-job": {
+      "telegram": false
+    }
+  }
+}

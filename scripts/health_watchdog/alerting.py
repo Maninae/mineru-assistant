@@ -1,12 +1,13 @@
-"""Alert formatting and delivery: one Telegram message per run, with a bounded fallback.
+"""Alert formatting and delivery: one message per run, with a bounded fallback.
 
 Python 3.9 compatible (see config.py).
 
 Delivery reuses the workspace's established path, `scripts/deliver-output.py --raw`
-(Keychain token + chat allowlist, also mirrors the line into the assistant's inject
-queue). It runs as a bounded subprocess. If it fails, the message is already in the
-local log; a macOS notification is attempted only under a deadline, because
-osascript itself can hang while tccd is stuck.
+(every surface that is on, also mirrored into the assistant's inject queue). It runs as
+a bounded subprocess and succeeds when one surface took the message. When it fails, or only the web
+chat took it (its push needs the web app to be up), a macOS notification is attempted as well,
+under a deadline, because osascript itself can hang while tccd is stuck. The message is in the
+local log either way.
 """
 
 import datetime as dt
@@ -18,11 +19,14 @@ from health_watchdog.findings import SEVERITY_ICON, Finding
 from health_watchdog.subprocess_deadline import CommandOutcome, run_with_deadline
 
 PYTHON_BIN = "/usr/bin/python3"
+OUTBOUND_SOURCE = "health-watchdog"
 OSASCRIPT_BIN = "/usr/bin/osascript"
 HEADER_ICON = "🩺"
 RECOVERED_ICON = "✅"
 DETAIL_PREFIX = "   · "
 NOTIFICATION_MAX_CHARS = 200
+# deliver-output.py prints this after exit 0, followed by the surfaces that should have rung the phone.
+PHONE_NOT_PINGED_PREFIX = "Phone not pinged: "
 RECOVERED_TITLES = {
     "tcc": "tccd responsiveness",
     "tccd_cpu": "tccd CPU",
@@ -76,9 +80,15 @@ def format_crash_message(error_text: str, now: dt.datetime) -> str:
         HEADER_ICON, short_hostname(), now.strftime("%H:%M"), last_line[:CRASH_NOTE_MAX_CHARS])
 
 
-def send_telegram(message: str) -> CommandOutcome:
+def send_alert(message: str) -> CommandOutcome:
     """Deliver via deliver-output.py --raw under a deadline."""
-    return run_with_deadline([PYTHON_BIN, str(DELIVER_SCRIPT), "--raw", message], DELIVER_DEADLINE_SECONDS)
+    return run_with_deadline([PYTHON_BIN, str(DELIVER_SCRIPT), "--source", OUTBOUND_SOURCE, "--raw", message],
+                             DELIVER_DEADLINE_SECONDS)
+
+
+def phone_was_pinged(outcome: CommandOutcome) -> bool:
+    """False when the alert arrived somewhere but the surface that rings the phone failed."""
+    return not any(line.startswith(PHONE_NOT_PINGED_PREFIX) for line in outcome.stdout.splitlines())
 
 
 def notify_macos(message: str) -> CommandOutcome:

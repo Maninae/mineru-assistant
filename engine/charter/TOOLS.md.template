@@ -189,7 +189,9 @@ Personal-finance data access is via a local Typer CLI at `{{MINERU_HOME}}/bin/<f
 
 ## Telegram
 
-Telegram is the **delivery channel** for all scheduled briefs and the daemon's conversation surface.
+Telegram is a **delivery channel** for scheduled briefs and the daemon's conversation surface.
+
+**Outbound surfaces (`{{MINERU_HOME}}/bin/outbound`):** every scheduled message goes to each surface that is on (Telegram, web chat). `outbound status` shows them; `outbound off telegram` / `on telegram` switches one, and `--source <name>` limits it to one sender. It takes effect on the next message, no restart. Code and rules: `lib/outbound/CLAUDE.md`.
 
 ### The daemon is `{{DAEMON_PERSONA_NAME}}`
 

@@ -14,6 +14,8 @@
  *   - [origin hook] Telegram-origin events (`origin: "telegram"`) go to chat_origin_rows.js: rows only,
  *                   never turns, lock mode, delivery markers, acks or transcripts. `origin: "import"`
  *                   draws nothing here (imported rows come only from GET /api/chat/history).
+ *   - Announcements from scripts (`delivery`, and `media` with origin "delivery") go to
+ *                   chat_delivery_rows.js: one ungrouped row each, never any state.
  *                   Every row gets dataset.ts / dataset.side so chat_history.js can insert by time.
  *
  * ctx: {state, node(id), applyLockEvent(locked)}
@@ -88,11 +90,19 @@
       });
     }
 
+    // A script's announcement: one row and nothing else (no turn, lock, marker or ack, whatever it carries).
+    function applyDeliveryEvent(event, ts) {
+      const row = window.MineruChatDeliveryRows.buildDeliveryRow(event, ts);
+      if (row) appendRow(row, ts, null);
+      return !!row;
+    }
+
     function applyEvent(event) {
       const meta = event.meta || {};
       const ts = event.ts || Date.now() / 1000;
       if (event.origin === 'telegram') return applyMirroredEvent(event, ts);   // [origin hook]
       if (event.origin === 'import') return false;   // [origin hook] imported rows come only from history
+      if (window.MineruChatDeliveryRows.isDeliveryEvent(event)) return applyDeliveryEvent(event, ts);
       switch (event.type) {
         case 'user_msg':
           // Measure before rowForUserMsg: replacing a restored row removes one first.
@@ -104,9 +114,6 @@
           if (event.turn_id) turnFor(event.turn_id, ts);
           if (meta.lock === 'unlocked') applyLockEvent(false);
           return true;
-        case 'delivery':
-          if (event.body) appendRow(R().buildAssistantRow(event.body, ts), ts, 'assistant');
-          return !!event.body;
         case 'notice': {
           // A lock-state or delivery-marker notice may carry no body: it draws nothing.
           const text = typeof event.body === 'string' ? event.body.trim() : '';
@@ -115,7 +122,7 @@
           if (meta.lock === 'locked' || meta.lock === 'unlocked') applyLockEvent(meta.lock === 'locked');
           return !!text;
         }
-        case 'media':   // media hook: an outbound photo or video from a delivery script
+        case 'media':   // media hook: a photo or video that is not a script's announcement
           appendRow(window.MineruChatMediaRender.buildMediaEventRow(event, ts), ts, 'assistant');
           return true;
         case 'turn_start':

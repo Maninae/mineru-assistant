@@ -158,7 +158,7 @@ _cc_auth_expired_in_log() {
 # ----------------------------------------------------------------------------
 # _send_failure_alert <job-name> <exit-code> <reason>
 #
-# Fires a single-line failure alert to Telegram via deliver-output.py --raw.
+# Fires a single-line failure alert via deliver-output.py --raw (every surface that is on).
 # Guarded with `|| true` so alert failures cannot mask the real exit code.
 #
 # When the job log shows CC's 401 auth-expiry signature, the generic message is

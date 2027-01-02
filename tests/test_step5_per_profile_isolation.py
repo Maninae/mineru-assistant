@@ -34,6 +34,7 @@ from unittest.mock import patch
 import pytest
 
 from lib.keychain_account import resolve_keychain_account
+from lib.outbound import brief_push, session_inject
 
 from mineru_cli.cron import get_job, load_cron_config, render_plist
 from mineru_cli.install import build_render_context
@@ -742,50 +743,20 @@ def test_push_send_app_dir_defaults_to_repo_layout(
     assert ns["APP_DIR"] == REPO_ROOT / "app"
 
 
-def test_deliver_output_passes_env_to_push_send() -> None:
-    """`deliver-output.py::fire_web_push_for_brief` invokes push_send with env=."""
-    src = (REPO_ROOT / "scripts" / "deliver-output.py").read_text(encoding="utf-8")
-    # The env= kwarg is present on the subprocess.run call inside
-    # fire_web_push_for_brief so push_send inherits MINERU_HOME +
-    # MINERU_KEYCHAIN_ACCOUNT + MINERU_INJECT_QUEUE_DIR from deliver's
-    # own os.environ (which get_profile() already exported).
-    start = src.find("def fire_web_push_for_brief")
-    end = src.find("\ndef ", start + 1)
-    body = src[start:end]
-    assert "env={**os.environ}" in body or "env=" in body, (
-        "deliver-output.py::fire_web_push_for_brief does not pass env= to push_send"
-    )
+def test_deliver_output_passes_env_to_push_send(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A brief's push runs with the whole environment, so push_send picks THIS profile's Keychain account."""
+    monkeypatch.setenv("MINERU_KEYCHAIN_ACCOUNT", "alice-kc")
+    calls = []
+    monkeypatch.setattr(brief_push.subprocess, "run", lambda argv, **kwargs: calls.append(kwargs))
+    brief_push.fire_web_push_for_brief(tmp_path / "briefs_demo" / "demo.md", "# Title\n\nbody\n")
+    assert calls[0]["env"]["MINERU_KEYCHAIN_ACCOUNT"] == "alice-kc"
 
 
 def test_deliver_output_inject_queue_dir_honors_mineru_inject_queue_dir_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`scripts/deliver-output.py::INJECT_QUEUE_DIR` respects MINERU_INJECT_QUEUE_DIR."""
-    monkeypatch.setenv("MINERU_INJECT_QUEUE_DIR", "/tmp/custom-queue")
+    """The inject queue is the profile's own, falling back to the workspace's."""
     monkeypatch.setenv("MINERU_HOME", "/tmp/some-home")
-    src = (REPO_ROOT / "scripts" / "deliver-output.py").read_text(encoding="utf-8")
-    # Extract the multi-line INJECT_QUEUE_DIR resolution block. The
-    # Path( ... ) call spans 6 lines including a nested os.environ.get
-    # with a default expression, so we grep for the final `)` at the
-    # module's own indentation (start of a line).
-    start = src.find("_MINERU_HOME = Path")
-    # Find the closing `)` of the INJECT_QUEUE_DIR block, which sits
-    # at column 0 on its own line.
-    marker = "INJECT_QUEUE_DIR = Path("
-    marker_start = src.find(marker, start)
-    # Walk forward and match parens.
-    depth = 0
-    i = marker_start + len(marker) - 1
-    while i < len(src):
-        if src[i] == "(":
-            depth += 1
-        elif src[i] == ")":
-            depth -= 1
-            if depth == 0:
-                break
-        i += 1
-    end = i + 1
-    body = "import os\nfrom pathlib import Path\n" + src[start:end]
-    ns: Dict[str, Any] = {}
-    exec(body, ns)  # noqa: S102
-    assert ns["INJECT_QUEUE_DIR"] == Path("/tmp/custom-queue")
+    assert session_inject.inject_queue_dir() == Path("/tmp/some-home/cache/inject-queue")
+    monkeypatch.setenv("MINERU_INJECT_QUEUE_DIR", "/tmp/custom-queue")
+    assert session_inject.inject_queue_dir() == Path("/tmp/custom-queue")

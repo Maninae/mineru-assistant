@@ -9,7 +9,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 from health_watchdog import config  # noqa: E402
-from health_watchdog.browser_hygiene import renderer_processes, summarize_tabs  # noqa: E402
+from health_watchdog.browser_hygiene import compact_tab_url, renderer_processes, summarize_tabs  # noqa: E402
 from health_watchdog.landline_health import count_silent_kills  # noqa: E402
 from health_watchdog.plist_inventory import classify_plist, service_labels  # noqa: E402
 from health_watchdog.process_table import (  # noqa: E402
@@ -212,3 +212,11 @@ def test_run_with_deadline_captures_output_and_start_errors():
     assert ok.succeeded and ok.stdout.strip() == "hi"
     missing = run_with_deadline(["/nonexistent/binary"], deadline_seconds=5)
     assert missing.status == "error" and not missing.succeeded
+
+
+def test_page_text_cannot_form_a_link_in_an_alert():
+    tabs = [{"url": "https://news.example/[a](https://evil.example)", "title": "[Sign in](https://evil.example) <b>`x`"},
+            {"url": "data:[x](https://evil.example)", "title": ""}]
+    lines = summarize_tabs(tabs) + [compact_tab_url(tab["url"], 60) for tab in tabs]
+    assert lines[0].startswith("news.example - Sign in")
+    assert not set("".join(lines)) & set("[]()<>`")

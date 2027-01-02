@@ -77,6 +77,7 @@ from typer.testing import CliRunner
 
 from mineru_cli.app import app
 from mineru_cli.verbs import telegram as telegram_verb
+from mineru_cli.wrappers import outbound as outbound_wrapper
 from mineru_cli.wrappers import telegram_image_cache as image_cache
 from mineru_cli.wrappers.telegram_image_cache import (
     CACHE_FILE_MODE,
@@ -134,6 +135,19 @@ def isolated_cache_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "sent_images"
     monkeypatch.setenv(MINERU_SENT_IMAGE_DIR_ENV, str(root))
     return root
+
+
+@pytest.fixture(autouse=True)
+def outbound_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> List[List[str]]:
+    """Never run the workspace's outbound commands; record them. Telegram is on, every copy succeeds."""
+    calls: List[List[str]] = []
+
+    def record(relative_path: str, args: List[str], ctx, timeout: float) -> int:
+        calls.append([relative_path, *args])
+        return 0
+
+    monkeypatch.setattr(outbound_wrapper, "run_workspace_command", record)
+    return calls
 
 
 @pytest.fixture(autouse=True)
@@ -980,3 +994,45 @@ def test_telegram_root_help_mentions_photo_and_photos() -> None:
     text = result.stdout.lower()
     assert "photo" in text
     assert "photos" in text
+
+
+# ==========================================================================
+# photo verb - the other surfaces
+# ==========================================================================
+
+
+def test_photo_is_copied_after_telegram_took_it(envbacked_secrets, sample_photo: Path, outbound_commands) -> None:
+    with patch.object(telegram_verb, "send_photo", SendPhotoRecorder()):
+        result = runner.invoke(app, ["telegram", "photo", str(sample_photo), "--caption", "<b>x</b>", "--parse-mode", "html"])
+    assert result.exit_code == 0 and json.loads(result.stdout)["ok"] is True
+    assert outbound_commands == [
+        ["bin/outbound", "is-on", "telegram", "--source", "mineru-telegram-photo"],
+        ["scripts/outbound_copy.py", "--already-on", "telegram", "--source", "mineru-telegram-photo",
+         f"--photo={sample_photo}", "--caption=<b>x</b>", "--format", "html"]]
+
+
+def test_photo_is_refused_while_telegram_is_off(envbacked_secrets, sample_photo: Path, monkeypatch) -> None:
+    monkeypatch.setattr(outbound_wrapper, "run_workspace_command", lambda *args: outbound_wrapper.SURFACE_OFF_EXIT_CODE)
+    recorder = SendPhotoRecorder()
+    with patch.object(telegram_verb, "send_photo", recorder):
+        result = runner.invoke(app, ["telegram", "photo", str(sample_photo)])
+    assert result.exit_code == 1 and recorder.calls == [] and "turned off" in result.stderr
+
+
+@pytest.mark.parametrize("extra_args,transport_result", [
+    (["--chat-id", "-100999"], None),
+    ([], {"ok": False, "message_id": None, "telegram_file_id": None, "error": "bad_request", "retry_after": None}),
+])
+def test_photo_for_someone_else_or_not_sent_is_not_copied(
+    envbacked_secrets, sample_photo: Path, outbound_commands, extra_args, transport_result
+) -> None:
+    with patch.object(telegram_verb, "send_photo", SendPhotoRecorder(scripted_result=transport_result)):
+        runner.invoke(app, ["telegram", "photo", str(sample_photo), *extra_args])
+    assert [call[0] for call in outbound_commands] == ["bin/outbound"]
+
+
+def test_a_failed_copy_does_not_fail_the_send(envbacked_secrets, sample_photo: Path, monkeypatch) -> None:
+    monkeypatch.setattr(outbound_wrapper, "run_workspace_command", lambda path, *args: 0 if path == "bin/outbound" else 1)
+    with patch.object(telegram_verb, "send_photo", SendPhotoRecorder()):
+        result = runner.invoke(app, ["telegram", "photo", str(sample_photo)])
+    assert result.exit_code == 0 and "not copied" in result.stderr

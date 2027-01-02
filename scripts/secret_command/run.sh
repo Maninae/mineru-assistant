@@ -29,7 +29,7 @@ if [ "$cli_exit" -ne 0 ]; then
   crash_class="$(printf '%s\n' "$cli_stderr" | tail -n 1 | sed -nE 's/^([A-Za-z_][A-Za-z0-9_.]*(Error|Exception|Exit|Interrupt))(:.*)?$/\1/p')"
   mkdir -p "$LOG_DIR" && chmod 700 "$LOG_DIR"
   ( umask 077; printf '%s\tcrash\t-\texit=%s %s\n' "$(date +%Y-%m-%dT%H:%M:%S%z)" "$cli_exit" "${crash_class:-unknown}" >> "$LOG_DIR/command.log" )
-  if ! "$PYTHON_BIN" "$DELIVER_BIN" --raw "⚠️ /secret failed before it could reply (exit $cli_exit). Log: $WORKSPACE/logs/secret-command/command.log" >/dev/null 2>&1; then
+  if ! "$PYTHON_BIN" "$DELIVER_BIN" --source secret-command --raw "⚠️ /secret failed before it could reply (exit $cli_exit). Log: $WORKSPACE/logs/secret-command/command.log" >/dev/null 2>&1; then
     echo "secret_command: ALERT FAILED (cli exit $cli_exit)" >&2
   fi
 fi

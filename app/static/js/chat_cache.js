@@ -12,7 +12,8 @@
  *   server event. Each one is validated on read; anything off-shape is dropped.
  * - Newest MAX_EVENTS kept, pruned in the write's own transaction.
  * - Never stored: media bytes, passphrases (daemon or web), drafts, push endpoints,
- *   anything from /secret.
+ *   anything from /secret. A message marked `meta.sensitive` (a /secret link) is stored
+ *   with PRIVATE_BODY in place of its text, so its row stays and its text does not.
  * - Used only when the server says the passphrase gate is `off`; with it on
  *   (another operator's choice to lock the app) the store is wiped, never written.
  * - Every call fails soft (private mode, quota, a blocked upgrade): the app then
@@ -30,6 +31,7 @@
     'user_msg', 'bubble_final', 'notice', 'delivery', 'media',
     'turn_start', 'turn_end', 'status', 'typing', 'ack', 'bubble_delta',
   ]);
+  const PRIVATE_BODY = '*Private message: not kept on this device. If it was a link, ask for a new one.*';
   const META_KEYS = ['lastSeq', 'lock', 'logId', 'gate', 'feeds'];
 
   let dbPromise = null;
@@ -86,6 +88,12 @@
     return true;
   }
 
+  // The event as it may be stored on the phone.
+  function deviceCopy(event) {
+    if (!event.meta || !event.meta.sensitive || typeof event.body !== 'string') return event;
+    return Object.assign({}, event, { body: PRIVATE_BODY });
+  }
+
   // {events: [...] oldest first, meta: {...}} or null when nothing usable is stored.
   async function readAll() {
     try {
@@ -113,7 +121,7 @@
       if (!db) return;
       const tx = db.transaction(['events', 'meta'], 'readwrite');
       const store = tx.objectStore('events');
-      (events || []).forEach(function (event) { if (isValidEvent(event)) store.put(event); });
+      (events || []).forEach(function (event) { if (isValidEvent(event)) store.put(deviceCopy(event)); });
       const metaStore = tx.objectStore('meta');
       Object.keys(meta || {}).forEach(function (key) {
         if (META_KEYS.indexOf(key) >= 0 && meta[key] !== undefined) metaStore.put(meta[key], key);

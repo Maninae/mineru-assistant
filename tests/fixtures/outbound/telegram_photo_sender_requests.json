@@ -1,0 +1,14 @@
+{
+ "daily-exercise-suggestion": {
+  "body": "------BOUNDARY\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n4242\r\n------BOUNDARY\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nHips & back: keep <90 degrees, don't *rush*.\n\nBreathe.\r\n------BOUNDARY\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"collage.png\"\r\nContent-Type: image/png\r\n\r\n\u0089PNG\r\n\u001a\n\u0000\u0000\u0000\rIHDR\u0000\u0000\u0000\u0001\u0000\u0000\u0000\u0001\b\u0006\u0000\u0000\u0000\u001f\u0015\u00c4\u0089\u0000\u0000\u0000\rIDATx\u00dacd\u00f8\u00cfP\u000f\u0000\u0003\u0086\u0001\u0080Z4}k\u0000\u0000\u0000\u0000IEND\u00aeB`\u0082\r\n------BOUNDARY--\r\n",
+  "headers": "[[\"content-length\", \"549\"], [\"content-type\", \"multipart/form-data; boundary=----BOUNDARY\"]]",
+  "method": "POST",
+  "url": "https://api.telegram.org/botTESTTOKEN/sendPhoto"
+ },
+ "telegram-send-photo": {
+  "body": "------BOUNDARY\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n4242\r\n------BOUNDARY\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n<b>Done</b> &amp; dusted\r\n------BOUNDARY\r\nContent-Disposition: form-data; name=\"parse_mode\"\r\n\r\nHTML\r\n------BOUNDARY\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"collage.png\"\r\nContent-Type: image/png\r\n\r\n\u0089PNG\r\n\u001a\n\u0000\u0000\u0000\rIHDR\u0000\u0000\u0000\u0001\u0000\u0000\u0000\u0001\b\u0006\u0000\u0000\u0000\u001f\u0015\u00c4\u0089\u0000\u0000\u0000\rIDATx\u00dacd\u00f8\u00cfP\u000f\u0000\u0003\u0086\u0001\u0080Z4}k\u0000\u0000\u0000\u0000IEND\u00aeB`\u0082\r\n------BOUNDARY--\r\n",
+  "headers": "[[\"content-length\", \"632\"], [\"content-type\", \"multipart/form-data; boundary=----BOUNDARY\"]]",
+  "method": "POST",
+  "url": "https://api.telegram.org/botTESTTOKEN/sendPhoto"
+ }
+}

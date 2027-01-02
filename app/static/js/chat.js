@@ -20,6 +20,7 @@
  *   chat_bubble_actions.js touch: long-press menu (Copy / Quote / Select)
  *   chat_time_reveal.js    touch: swipe left to slide the times into view
  *   chat_origin_rows.js  [origin hook] rows mirrored from Telegram (origin "telegram") and imported ones
+ *   chat_delivery_rows.js  announcements from scripts (`delivery`, delivered photos): rows only, no state
  *   chat_history.js      [origin hook] "Load older": pages older history in above the tail
  *
  * [origin hook] Telegram-origin events (chat_events.js -> chat_origin_rows.js) never touch state.turns, the lock

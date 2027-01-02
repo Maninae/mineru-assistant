@@ -1,0 +1,182 @@
+{
+ "bad_request": {
+  "exit_code": 1,
+  "requests": [
+   {
+    "body": "{\"chat_id\": \"4242\", \"text\": \"no\", \"disable_web_page_preview\": true, \"parse_mode\": \"HTML\"}",
+    "headers": "[[\"content-type\", \"application/json\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendMessage"
+   }
+  ],
+  "stdout": ""
+ },
+ "brief_file": {
+  "exit_code": 0,
+  "requests": [
+   {
+    "body": "{\"chat_id\": \"4242\", \"text\": \"<b>Demo Brief</b>\\nTLDR: All quiet.\\n\\n- one &amp; two\\n- <s>old</s> <i>new</i>\\n\\n<pre>if a &lt; b:\\n</pre>\\n\", \"disable_web_page_preview\": true, \"parse_mode\": \"HTML\"}",
+    "headers": "[[\"content-type\", \"application/json\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendMessage"
+   }
+  ],
+  "stdout": "Delivered 81 chars via Telegram\n"
+ },
+ "brief_long_chunked": {
+  "exit_code": 0,
+  "requests": [
+   {
+    "body": "{\"chat_id\": \"4242\", \"text\": \"<b>Long brief</b>\\nParagraph 0 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 1 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 2 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 3 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 4 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 5 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 6 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 7 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 8 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 9 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 10 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 11 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 12 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 13 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 14 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 15 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 16 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 17 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 18 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 19 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 20 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 21 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 22 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 23 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 24 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 25 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 26 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 27 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 28 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 29 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 30 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 31 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 32 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 33 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\", \"disable_web_page_preview\": true, \"parse_mode\": \"HTML\"}",
+    "headers": "[[\"content-type\", \"application/json\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendMessage"
+   },
+   {
+    "body": "{\"chat_id\": \"4242\", \"text\": \"Paragraph 34 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 35 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 36 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 37 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 38 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 39 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 40 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 41 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 42 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 43 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 44 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 45 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 46 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 47 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 48 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 49 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 50 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 51 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 52 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 53 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 54 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 55 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 56 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 57 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 58 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 59 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 60 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 61 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 62 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 63 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 64 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 65 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 66 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 67 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\", \"disable_web_page_preview\": true, \"parse_mode\": \"HTML\"}",
+    "headers": "[[\"content-type\", \"application/json\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendMessage"
+   },
+   {
+    "body": "{\"chat_id\": \"4242\", \"text\": \"Paragraph 68 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 69 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 70 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 71 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 72 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 73 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 74 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 75 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 76 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 77 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 78 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 79 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 80 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 81 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 82 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 83 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 84 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 85 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 86 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 87 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 88 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\\n\\nParagraph 89 has <b>bold</b>, <code>code &lt;x&gt;</code> &amp; a <a href=\\\"https://example.com/?a=1&amp;b=2\\\">link</a>.\", \"disable_web_page_preview\": true, \"parse_mode\": \"HTML\"}",
+    "headers": "[[\"content-type\", \"application/json\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendMessage"
+   }
+  ],
+  "stdout": "Delivered 7292 chars via Telegram\n"
+ },
+ "network_down": {
+  "exit_code": 1,
+  "requests": [
+   {
+    "body": "{\"chat_id\": \"4242\", \"text\": \"no\", \"disable_web_page_preview\": true, \"parse_mode\": \"HTML\"}",
+    "headers": "[[\"content-type\", \"application/json\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendMessage"
+   }
+  ],
+  "stdout": ""
+ },
+ "photo_caption": {
+  "exit_code": 0,
+  "requests": [
+   {
+    "body": "------BOUNDARY\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n4242\r\n------BOUNDARY\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nSmith &amp; &lt;Burns&gt; **done**\r\n------BOUNDARY\r\nContent-Disposition: form-data; name=\"parse_mode\"\r\n\r\nHTML\r\n------BOUNDARY\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"shot.png\"\r\nContent-Type: image/png\r\n\r\n\u0089PNG\r\n\u001a\n\u0000\u0000\u0000\rIHDR\u0000\u0000\u0000\u0001\u0000\u0000\u0000\u0001\b\u0006\u0000\u0000\u0000\u001f\u0015\u00c4\u0089\u0000\u0000\u0000\rIDATx\u00dacd\u00f8\u00cfP\u000f\u0000\u0003\u0086\u0001\u0080Z4}k\u0000\u0000\u0000\u0000IEND\u00aeB`\u0082\r\n------BOUNDARY--\r\n",
+    "headers": "[[\"content-type\", \"multipart/form-data; boundary=----BOUNDARY\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendPhoto"
+   }
+  ],
+  "stdout": "Delivered photo TMP/shot.png via Telegram\n"
+ },
+ "photo_long_caption": {
+  "exit_code": 0,
+  "requests": [
+   {
+    "body": "------BOUNDARY\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n4242\r\n------BOUNDARY\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx&amp;&amp;&amp;&amp;\r\n------BOUNDARY\r\nContent-Disposition: form-data; name=\"parse_mode\"\r\n\r\nHTML\r\n------BOUNDARY\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"shot.png\"\r\nContent-Type: image/png\r\n\r\n\u0089PNG\r\n\u001a\n\u0000\u0000\u0000\rIHDR\u0000\u0000\u0000\u0001\u0000\u0000\u0000\u0001\b\u0006\u0000\u0000\u0000\u001f\u0015\u00c4\u0089\u0000\u0000\u0000\rIDATx\u00dacd\u00f8\u00cfP\u000f\u0000\u0003\u0086\u0001\u0080Z4}k\u0000\u0000\u0000\u0000IEND\u00aeB`\u0082\r\n------BOUNDARY--\r\n",
+    "headers": "[[\"content-type\", \"multipart/form-data; boundary=----BOUNDARY\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendPhoto"
+   },
+   {
+    "body": "{\"chat_id\": \"4242\", \"text\": \"&amp; tail &amp; more\", \"disable_web_page_preview\": true, \"parse_mode\": \"HTML\"}",
+    "headers": "[[\"content-type\", \"application/json\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendMessage"
+   }
+  ],
+  "stdout": "Delivered photo TMP/shot.png via Telegram\n"
+ },
+ "photo_no_caption": {
+  "exit_code": 0,
+  "requests": [
+   {
+    "body": "------BOUNDARY\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n4242\r\n------BOUNDARY\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"shot.png\"\r\nContent-Type: image/png\r\n\r\n\u0089PNG\r\n\u001a\n\u0000\u0000\u0000\rIHDR\u0000\u0000\u0000\u0001\u0000\u0000\u0000\u0001\b\u0006\u0000\u0000\u0000\u001f\u0015\u00c4\u0089\u0000\u0000\u0000\rIDATx\u00dacd\u00f8\u00cfP\u000f\u0000\u0003\u0086\u0001\u0080Z4}k\u0000\u0000\u0000\u0000IEND\u00aeB`\u0082\r\n------BOUNDARY--\r\n",
+    "headers": "[[\"content-type\", \"multipart/form-data; boundary=----BOUNDARY\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendPhoto"
+   }
+  ],
+  "stdout": "Delivered photo TMP/shot.png via Telegram\n"
+ },
+ "photo_odd_name": {
+  "exit_code": 0,
+  "requests": [
+   {
+    "body": "------BOUNDARY\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n4242\r\n------BOUNDARY\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nc\r\n------BOUNDARY\r\nContent-Disposition: form-data; name=\"parse_mode\"\r\n\r\nHTML\r\n------BOUNDARY\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"odd name.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n\u0089PNG\r\n\u001a\n\u0000\u0000\u0000\rIHDR\u0000\u0000\u0000\u0001\u0000\u0000\u0000\u0001\b\u0006\u0000\u0000\u0000\u001f\u0015\u00c4\u0089\u0000\u0000\u0000\rIDATx\u00dacd\u00f8\u00cfP\u000f\u0000\u0003\u0086\u0001\u0080Z4}k\u0000\u0000\u0000\u0000IEND\u00aeB`\u0082\r\n------BOUNDARY--\r\n",
+    "headers": "[[\"content-type\", \"multipart/form-data; boundary=----BOUNDARY\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendPhoto"
+   }
+  ],
+  "stdout": "Delivered photo TMP/od\"d  name.bin via Telegram\n"
+ },
+ "plain_file": {
+  "exit_code": 0,
+  "requests": [
+   {
+    "body": "{\"chat_id\": \"4242\", \"text\": \"**bold** <b>x</b> & [a](b)\\n\", \"disable_web_page_preview\": true}",
+    "headers": "[[\"content-type\", \"application/json\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendMessage"
+   }
+  ],
+  "stdout": "Delivered 27 chars via Telegram as plain text\n"
+ },
+ "rate_limited_then_ok": {
+  "exit_code": 0,
+  "requests": [
+   {
+    "body": "{\"chat_id\": \"4242\", \"text\": \"retry me\", \"disable_web_page_preview\": true, \"parse_mode\": \"HTML\"}",
+    "headers": "[[\"content-type\", \"application/json\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendMessage"
+   },
+   {
+    "body": "{\"chat_id\": \"4242\", \"text\": \"retry me\", \"disable_web_page_preview\": true, \"parse_mode\": \"HTML\"}",
+    "headers": "[[\"content-type\", \"application/json\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendMessage"
+   }
+  ],
+  "stdout": "Delivered 8 chars via Telegram\n"
+ },
+ "raw_joined_words": {
+  "exit_code": 0,
+  "requests": [
+   {
+    "body": "{\"chat_id\": \"4242\", \"text\": \"hello there\", \"disable_web_page_preview\": true, \"parse_mode\": \"HTML\"}",
+    "headers": "[[\"content-type\", \"application/json\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendMessage"
+   }
+  ],
+  "stdout": "Delivered 11 chars via Telegram\n"
+ },
+ "raw_markup": {
+  "exit_code": 0,
+  "requests": [
+   {
+    "body": "{\"chat_id\": \"4242\", \"text\": \"<b>Job</b> <code>a&lt;b&gt;</code> failed &amp; <i>why</i> &lt;tag&gt; <a href=\\\"https://example.com/x\\\">log</a> \\ud83e\\udd8a\", \"disable_web_page_preview\": true, \"parse_mode\": \"HTML\"}",
+    "headers": "[[\"content-type\", \"application/json\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendMessage"
+   }
+  ],
+  "stdout": "Delivered 66 chars via Telegram\n"
+ },
+ "raw_plain": {
+  "exit_code": 0,
+  "requests": [
+   {
+    "body": "{\"chat_id\": \"4242\", \"text\": \"hello there\", \"disable_web_page_preview\": true, \"parse_mode\": \"HTML\"}",
+    "headers": "[[\"content-type\", \"application/json\"]]",
+    "method": "POST",
+    "url": "https://api.telegram.org/botTESTTOKEN/sendMessage"
+   }
+  ],
+  "stdout": "Delivered 11 chars via Telegram\n"
+ }
+}

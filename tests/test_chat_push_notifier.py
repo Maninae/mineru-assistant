@@ -3,7 +3,8 @@
 Covers: the 30 s presence window, pushes only on turn_end when away, the turn's LAST
 bubble as the preview, no push for a turn without a bubble or for history already in
 the log at start, markdown stripping and the 140-char ellipsis, the push title
-fallback, and that `spawn_push_send` hands the body to push_send.py on stdin (never
+fallback, the push rule for messages from scripts (`meta.push`, `meta.sensitive`, events older
+than those keys), and that `spawn_push_send` hands the body to push_send.py on stdin (never
 argv) with the ambient env, logging no text. The subprocess is always faked.
 
 Run: python3 -m pytest tests/test_chat_push_notifier.py -q
@@ -13,6 +14,7 @@ import json
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -23,6 +25,12 @@ import chat_log_head  # noqa: E402
 import chat_push_notifier  # noqa: E402
 from chat_presence import ChatPresenceTracker  # noqa: E402
 from lib import chat_event_log  # noqa: E402
+from lib.outbound import OutboundMessage, TextFormat  # noqa: E402
+from lib.outbound.html_to_markdown import html_to_markdown  # noqa: E402
+from lib.outbound.markdown_text import escape_markdown  # noqa: E402
+from lib.outbound.surface import DeliveryContext  # noqa: E402
+from lib.outbound.webchat_surface import WebchatSurface  # noqa: E402
+from outbound_fakes import enable_webchat  # noqa: E402
 
 
 def without_log_id(snapshot):
@@ -215,3 +223,150 @@ def test_log_head_tracks_latest_lock_and_seq(tmp_path):
     assert without_log_id(head.snapshot()) == {"last_seq": 3, "lock": "unlocked"}
     chat_event_log.append_event(chat_dir, "notice", "webchat", meta={"lock": "bogus"})
     assert without_log_id(head.snapshot()) == {"last_seq": 4, "lock": "locked"}   # present but unknown fails closed (r2 n8)
+
+
+def delivery(body="**Done** in 3 min", turn_id=None, **meta):
+    event = {"type": "delivery", "origin": "delivery", "body": body, "meta": {"source": "raw", **meta}}
+    return dict(event, turn_id=turn_id) if turn_id else event
+
+
+def media(caption=None, **meta):
+    event = {"type": "media", "origin": "delivery", "meta": {"media_id": "a" * 24, "kind": "photo", **meta}}
+    return dict(event, body=caption) if caption is not None else event
+
+
+def pushed_bodies(tmp_path, *events, presence=None):
+    notifier, sent = make_notifier(make_chat_dir(tmp_path), presence)
+    for event in events:
+        notifier.observe(event)
+    return [body for _, body in sent]
+
+
+def test_announcements_push_only_when_the_sender_asks(tmp_path):
+    assert pushed_bodies(
+        tmp_path, delivery(push=True), delivery(push=False), delivery(push="yes"), delivery(push=None),
+        media("A caption", push=True), media("A caption", push=False), media(push=True), media(push=True, kind="video"),
+    ) == ["Done in 3 min", "A caption", "Sent a photo", "Sent a video"]
+
+
+def test_events_from_before_the_push_key(tmp_path):
+    assert pushed_bodies(tmp_path, media("Old caption"), media(), delivery(),
+                         {"type": "media", "origin": "delivery"}, {"type": "delivery", "origin": "delivery", "body": "x"},
+                         ) == ["Old caption", "Sent a photo", "Sent a photo"]
+
+
+def test_sensitive_announcements_push_generic_words_only(tmp_path):
+    bodies = pushed_bodies(tmp_path, delivery(PRIVATE_REPLY, push=True, sensitive=True),
+                           media(PRIVATE_REPLY, push=True, sensitive=True),
+                           media(PRIVATE_REPLY, push=True, sensitive=True, kind="video"))
+    assert bodies == ["New message", "Sent a photo", "Sent a video"]
+
+
+def test_announcement_without_words(tmp_path):
+    assert pushed_bodies(tmp_path, delivery("  \n", push=True), delivery(None, push=True),
+                         delivery("---", push=True), media("---", push=True)) == ["New message", "Sent a photo"]
+
+
+def test_announcement_waits_for_an_absent_owner(tmp_path):
+    presence = ChatPresenceTracker(clock=FakeClock())
+    presence.record("device_01", True)
+    assert pushed_bodies(tmp_path, delivery(push=True), media(push=True), presence=presence) == []
+
+
+def test_announcement_never_joins_a_turn(tmp_path):
+    turn = "a" * 12
+    assert pushed_bodies(
+        tmp_path, {"type": "bubble_final", "origin": "webchat", "turn_id": turn, "body": "the reply"},
+        delivery("the announcement", turn_id=turn, push=False),
+        {"type": "turn_end", "origin": "webchat", "turn_id": turn}) == ["the reply"]
+
+
+def test_the_sender_and_the_notifier_agree_on_who_pings(tmp_path):
+    chat_dir = enable_webchat(tmp_path)
+    notifier, sent = make_notifier(chat_dir)
+    surface = WebchatSurface()
+    for pinged, options in ((True, {}), (False, {"has_own_push": True}), (False, {"sensitive": True}), (False, {})):
+        message = OutboundMessage.from_text("3 of 4 *done*", "job", TextFormat.PLAIN, **options)
+        surface.deliver(message, DeliveryContext(workspace=tmp_path, already_pinged=pinged))
+    notifier.poll_once()
+    assert [body for _, body in sent] == ["New message", "3 of 4 *done*"]
+
+
+def test_preview_shows_literal_text_as_written():
+    preview = chat_push_notifier.markdown_to_preview
+    for text in ("Dailies *done* in report_cli.py", "# not a title", "1. first", "- 3 of 4 [ok] <tag> | a_b_",
+                 r"back\slash `raw` ~~x~~", "see https://x.io/a_b*c_d now"):
+        assert preview(escape_markdown(text)) == text
+    assert preview("<https://x.io/a_b> and **https://x.io/c_d**") == "https://x.io/a_b and https://x.io/c_d"
+    assert preview("run `a*b_c` in file_name.py, __bold__ and _it_") == "run a*b_c in file_name.py, bold and it"
+    assert preview(html_to_markdown("<b>Maple</b>: <code>a_b</code> &lt;x&gt;")) == "Maple: a_b <x>"
+
+
+def test_preview_cost_is_bounded():
+    for piece in ("`", "\\", "_", "<", "[", "https://", "<https://"):
+        started = time.monotonic()
+        chat_push_notifier.markdown_to_preview(piece * 100_000)
+        assert time.monotonic() - started < 1.0
+
+
+# --- messages that arrived while the web app was down ---------------------------------
+
+def append_announcement(chat_dir, body, push=True, event_type="delivery"):
+    meta = {"source": "job"} if push is None else {"source": "job", "push": push}
+    return chat_event_log.append_event(chat_dir, event_type, "delivery", body=body, meta=meta)
+
+
+def pushed_bodies_after_start(chat_dir, presence=None):
+    notifier, sent = make_notifier(chat_dir, presence)
+    notifier.poll_once()
+    notifier.poll_once()
+    return [body for _, body in sent]
+
+
+def test_an_alert_written_while_the_web_app_was_down_pushes_once_at_start(tmp_path):
+    chat_dir = make_chat_dir(tmp_path)
+    append_turn(chat_dir, "turn-1", [PRIVATE_REPLY])
+    append_announcement(chat_dir, "already buzzed", push=False)
+    append_announcement(chat_dir, "CRITICAL one")
+    append_announcement(chat_dir, "older than the key", push=None, event_type="media")
+    append_announcement(chat_dir, "CRITICAL two")
+    assert pushed_bodies_after_start(chat_dir) == ["CRITICAL one", "CRITICAL two"]
+    assert pushed_bodies_after_start(chat_dir) == []
+    state_file = chat_dir / "push-notifier.json"
+    assert state_file.stat().st_mode & 0o777 == 0o600 and "CRITICAL" not in state_file.read_text()
+
+
+def test_what_the_running_notifier_handled_is_not_owed_after_a_restart(tmp_path):
+    chat_dir = make_chat_dir(tmp_path)
+    presence = ChatPresenceTracker(clock=FakeClock())
+    presence.record("device_01", True)   # the owner is looking: handled without a push
+    notifier, sent = make_notifier(chat_dir, presence)
+    append_announcement(chat_dir, "seen on screen")
+    notifier.poll_once()
+    assert sent == [] and pushed_bodies_after_start(chat_dir) == []
+
+
+def test_old_announcements_are_not_owed(tmp_path, monkeypatch):
+    chat_dir = make_chat_dir(tmp_path)
+    real_time = time.time
+    with monkeypatch.context() as patched:
+        patched.setattr(chat_event_log.time, "time", lambda: real_time() - 31 * 60)
+        append_announcement(chat_dir, "yesterday's news")
+    append_announcement(chat_dir, "fresh")
+    assert pushed_bodies_after_start(chat_dir) == ["fresh"]
+
+
+def test_an_unusable_or_outdated_state_file_loses_no_alert(tmp_path):
+    for index, state in enumerate(["junk", "[]", '{"last_handled_seq": true}', '{"last_handled_seq": 999}']):
+        (tmp_path / str(index)).mkdir()
+        chat_dir = make_chat_dir(tmp_path / str(index))
+        (chat_dir / "push-notifier.json").write_text(state)
+        append_announcement(chat_dir, "alert")
+        assert pushed_bodies_after_start(chat_dir) == ["alert"], state
+
+
+def test_a_flood_is_capped_to_the_newest(tmp_path):
+    chat_dir = make_chat_dir(tmp_path)
+    for number in range(14):
+        append_announcement(chat_dir, "alert %d" % number)
+    assert pushed_bodies_after_start(chat_dir) == ["alert %d" % number for number in range(4, 14)]

@@ -24,6 +24,7 @@ window.MineruChatOriginRows = {
 };
 window.MineruChatAckMarks = { applyAck() {} };
 window.MineruChatMediaRender = { applyDeliveryMarker() {}, applyTranscript() {} };
+require(path.join(process.argv[2], 'chat_delivery_rows.js'));
 require(path.join(process.argv[2], 'chat_events.js'));
 
 const log = named('chat-log');

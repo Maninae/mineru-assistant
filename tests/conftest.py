@@ -5,6 +5,7 @@ machine that loaded zero private literals (file missing, wrong MINERU_HOME) is v
 """
 
 import tempfile
+import urllib.request
 
 import pytest
 
@@ -14,6 +15,19 @@ from leak_gate_literals import OPERATOR_BANNED_LITERALS, describe_operator_banne
 def pytest_report_header(config):
     """Add the leak-gate operator literal count (never the values) to the header."""
     return describe_operator_banned_literals(OPERATOR_BANNED_LITERALS)
+
+
+@pytest.fixture(autouse=True)
+def no_real_telegram_calls(monkeypatch):
+    """Fail any in-process request to the real Bot API: a test that forgot its fake must not message anyone."""
+    real_urlopen = urllib.request.urlopen
+
+    def guarded_urlopen(request, *args, **kwargs):
+        url = request if isinstance(request, str) else request.full_url
+        assert "api.telegram.org" not in url, "a test reached for the real Telegram API"
+        return real_urlopen(request, *args, **kwargs)
+
+    monkeypatch.setattr(urllib.request, "urlopen", guarded_urlopen)
 
 
 @pytest.fixture

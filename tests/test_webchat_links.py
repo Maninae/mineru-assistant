@@ -107,7 +107,7 @@ class ChatLinksStaticContractTests(unittest.TestCase):
 
     def test_bubbles_are_decorated_after_sanitizing(self):
         render_js = read("js/chat_render.js")
-        build = render_js.split("function buildAssistantRow", 1)[1]
+        build = render_js.split("function buildMarkdownBubble", 1)[1]
         self.assertLess(build.index("renderMarkdownSafe"), build.index("decorateWorkspaceContent"))
         index_html = read("index.html")
         self.assertLess(index_html.index("/static/js/chat_links.js"), index_html.index("/static/js/chat_render.js"))
