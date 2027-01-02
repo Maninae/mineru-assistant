@@ -141,3 +141,21 @@ def test_a_link_to_a_photo_reaches_both_surfaces(tmp_path):
 def test_known_media_heads_pass(head):
     from lib.outbound.telegram_api import starts_like_media
     assert starts_like_media(head) and not starts_like_media(b"x" + head)
+
+
+def test_an_unreadable_keychain_counts_as_a_missed_ping(tmp_path, monkeypatch):
+    enable_webchat(tmp_path)
+    with fake_outbound_environment(tmp_path):
+        monkeypatch.setattr("lib.outbound.telegram_credentials.keychain_get", lambda *args, **kwargs: None)
+        monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+        monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+        result = deliver(OutboundMessage.from_text("x", "raw"))
+    assert result.status_of("telegram") is OutcomeStatus.UNAVAILABLE
+    assert result.surfaces_to_retry_for_a_ping == ["telegram"]
+
+
+def test_a_web_chat_this_install_does_not_use_is_not_a_missed_ping(tmp_path):
+    with fake_outbound_environment(tmp_path, statuses=[200]):
+        result = deliver(OutboundMessage.from_text("x", "raw"))
+    assert result.status_of("webchat") is OutcomeStatus.UNAVAILABLE
+    assert result.surfaces_to_retry_for_a_ping == []

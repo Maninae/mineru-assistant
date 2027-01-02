@@ -57,7 +57,7 @@ class SurfaceAttempt:
             status, detail = OutcomeStatus.FAILED, str(failed)
         except BaseException as unexpected:   # SystemExit included: a surface must not end the process
             status, detail = OutcomeStatus.FAILED, type(unexpected).__name__
-        self.outcome = SurfaceOutcome(self.name, status, detail, self.surface.phone_buzzed)
+        self.outcome = SurfaceOutcome(self.name, status, detail, self.surface.phone_buzzed, self.quiet)
         self.settled.set()
 
     @property
@@ -99,12 +99,12 @@ def wait_for_stragglers(attempts: List[SurfaceAttempt], return_by: float) -> Non
         waiting[0].settled.wait(STRAGGLER_POLL_SECONDS)
 
 
-def report_failures(result: DeliveryResult, quiet_surfaces: List[str], source: str) -> None:
+def report_failures(result: DeliveryResult, source: str) -> None:
     """One stderr line per surface that should have delivered, and a plain verdict when nothing did."""
     for outcome in result.outcomes:
         if outcome.status is OutcomeStatus.FAILED:
             print(f"outbound: {outcome.surface} failed: {outcome.detail}", file=sys.stderr)
-        elif outcome.status is OutcomeStatus.UNAVAILABLE and outcome.surface not in quiet_surfaces:
+        elif outcome.status is OutcomeStatus.UNAVAILABLE and not outcome.quiet:
             print(f"outbound: {outcome.surface} unavailable: {outcome.detail}", file=sys.stderr)
     if result.succeeded:
         return
@@ -148,5 +148,5 @@ def deliver(message: OutboundMessage, workspace: Optional[Path] = None, surfaces
     wait_for_stragglers(list(attempts.values()), return_by)
     result = DeliveryResult([settled_early.get(name) or attempts[name].outcome_or_timeout()
                              for name in names])
-    report_failures(result, [name for name, attempt in attempts.items() if attempt.quiet], message.source)
+    report_failures(result, message.source)
     return result

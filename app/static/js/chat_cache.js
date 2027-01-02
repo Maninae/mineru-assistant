@@ -31,7 +31,7 @@
     'user_msg', 'bubble_final', 'notice', 'delivery', 'media',
     'turn_start', 'turn_end', 'status', 'typing', 'ack', 'bubble_delta',
   ]);
-  const PRIVATE_BODY = '*Private message: not kept on this device.*';
+  const PRIVATE_BODY = '*Private message: not kept on this device. If it was a link, ask for a new one.*';
   const META_KEYS = ['lastSeq', 'lock', 'logId', 'gate', 'feeds'];
 
   let dbPromise = null;
