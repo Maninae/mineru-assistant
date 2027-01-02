@@ -8,7 +8,8 @@ Landline passes the whole argument as ONE argv element (or none). Every path end
 line; exit 0 means that line went out, 1 means it could not be sent (run.sh then sends a fallback alert).
 
 - The link is `<webapp_base_url>/secret#<token>`: the token rides in the fragment, which the browser never
-  sends to the server. It is sent to Telegram only, never logged, never injected into the AI session.
+  sends to the server. It goes to the owner's chats only (Telegram, web chat),
+  never into a log file or the AI session.
 - Names follow the store-secret.sh rule and must contain a letter, so a value typed by mistake in the
   name's place (all digits and hyphens) is refused rather than turned into a Keychain item name.
 - An invalid argument is never echoed back (it might be a value typed in the wrong place).

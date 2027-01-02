@@ -168,12 +168,13 @@ def caption_fields(caption: str, parse_mode: Optional[str]) -> List[Tuple[str, s
     return [("caption", caption)] + ([("parse_mode", parse_mode)] if parse_mode else [])
 
 
-def post_photo(credentials: TelegramCredentials, path: Path, caption: str, parse_mode: Optional[str]) -> None:
-    """sendPhoto. `caption` must already fit TELEGRAM_CAPTION_LIMIT."""
+def post_photo(credentials: TelegramCredentials, path: Path, caption: str, parse_mode: Optional[str],
+               upload_name: Optional[str] = None) -> None:
+    """sendPhoto. `caption` must already fit TELEGRAM_CAPTION_LIMIT; `upload_name` replaces the file's own name."""
     photo_bytes = read_upload(path)
     fields = [("chat_id", credentials.chat_id)] + caption_fields(caption, parse_mode)
     body, content_type = build_multipart_body(
-        fields, "photo", sanitize_multipart_filename(path.name),
+        fields, "photo", sanitize_multipart_filename(upload_name or path.name),
         mimetypes.guess_type(path.name)[0] or "application/octet-stream", photo_bytes)
     call_bot_api(credentials, "sendPhoto", body, content_type, PHOTO_TIMEOUT_SECONDS)
 

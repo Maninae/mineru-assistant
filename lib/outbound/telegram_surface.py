@@ -8,7 +8,7 @@ Python 3.9, stdlib only.
 
 import html
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import Dict, NamedTuple, Optional
 
 from lib.outbound.message import MediaKind, OutboundMessage, TextFormat
 from lib.outbound.surface import DeliveryContext, Surface
@@ -19,12 +19,31 @@ from lib.telegram_fmt import md_to_telegram_html
 HTML_PARSE_MODE = "HTML"
 
 
+class PhotoRequestStyle(NamedTuple):
+    """How one sender's photo request differs from the default. The owner sees no difference."""
+
+    upload_name: Optional[str] = None      # sent instead of the file's own name
+    escape_plain_caption: bool = True      # False: the caption goes as written, with no parse mode
+
+
+DEFAULT_PHOTO_STYLE = PhotoRequestStyle()
+# These senders had their own request code; this keeps their requests byte-identical. New senders need no entry.
+PHOTO_STYLE_BY_SOURCE: Dict[str, PhotoRequestStyle] = {
+    "telegram-send-photo": PhotoRequestStyle(upload_name="collage.png"),
+    "daily-exercise-suggestion": PhotoRequestStyle(upload_name="collage.png", escape_plain_caption=False),
+}
+
+
 class CaptionPlan(NamedTuple):
     """What rides with the media, and what follows it as a message."""
 
     caption: str
     parse_mode: Optional[str]
     follow_up: str = ""
+
+
+def photo_style(message: OutboundMessage) -> PhotoRequestStyle:
+    return PHOTO_STYLE_BY_SOURCE.get(message.source, DEFAULT_PHOTO_STYLE)
 
 
 def plan_plain_photo_caption(caption: str) -> CaptionPlan:
@@ -38,7 +57,7 @@ def plan_caption(message: OutboundMessage) -> CaptionPlan:
     if not message.text:
         return CaptionPlan("", None)
     if message.text_format is TextFormat.PLAIN:
-        if message.media_kind is MediaKind.PHOTO:
+        if message.media_kind is MediaKind.PHOTO and photo_style(message).escape_plain_caption:
             return plan_plain_photo_caption(message.text)
         return CaptionPlan(message.text[:TELEGRAM_CAPTION_LIMIT], None, message.text[TELEGRAM_CAPTION_LIMIT:])
     markup = message.text if message.text_format is TextFormat.HTML else md_to_telegram_html(message.text)
@@ -74,7 +93,9 @@ class TelegramSurface(Surface):
                 post_text(credentials, md_to_telegram_html(message.text), HTML_PARSE_MODE)
             return
         plan = plan_caption(message)
-        post_media = post_photo if message.media_kind is MediaKind.PHOTO else post_video
-        post_media(credentials, message.media_path, plan.caption, plan.parse_mode)
+        if message.media_kind is MediaKind.PHOTO:
+            post_photo(credentials, message.media_path, plan.caption, plan.parse_mode, photo_style(message).upload_name)
+        else:
+            post_video(credentials, message.media_path, plan.caption, plan.parse_mode)
         if plan.follow_up.strip():
             post_text(credentials, plan.follow_up, plan.parse_mode)

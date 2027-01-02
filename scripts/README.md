@@ -23,6 +23,8 @@ scripts/
 | `build_contact_map.py` | Export macOS Contacts to JSON |
 | `lookup_contact.py` | Resolve phone/email to contact name |
 | `deliver-output.py` | Command line for `lib/outbound/`: send a brief, a line or a photo to every surface that is on (Telegram, web chat). Switch surfaces with `bin/outbound` |
+| `telegram_send_video.py` | Same surfaces, one video with a plain caption |
+| `telegram_send_photo.py` | Same surfaces, one photo with an HTML caption (plain caption: `deliver-output.py --photo`) |
 | `concat-memory.py` | Concatenate memory files for export |
 | `collect-daily-sessions.sh` | List daily session files |
 

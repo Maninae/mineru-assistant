@@ -7,7 +7,7 @@ so they are in hand even if the TCC probe hangs; the OrbStack probe (up to two 3
 deadlines, more during a restart) runs after the browser checks. The hung-job
 killer, the browser stop, orphan termination and the OrbStack restart are the only
 actions, all honoured by DRY_RUN (the page-open probe still runs: it opens and closes
-one about:blank tab, a read, not a repair); the single Telegram message goes out last. Exit code is 0 unless the run itself crashed.
+one about:blank tab, a read, not a repair); the single message goes out last. Exit code is 0 unless the run itself crashed.
 """
 
 import datetime as dt
@@ -224,15 +224,15 @@ def handle_hung_jobs(table, launchctl_pids, jobs, state: dict, now_ts: float) ->
 
 
 def deliver(message: str) -> None:
-    """Telegram first; on failure the message is already logged, try a bounded notification."""
+    """Every surface that is on; if none took it the message is already logged, try a bounded notification."""
     if DRY_RUN:
         logger.info("DRY_RUN: would send:\n%s", message)
         return
-    outcome = alerting.send_telegram(message)
+    outcome = alerting.send_alert(message)
     if outcome.succeeded:
-        logger.info("alert sent via Telegram (%s)", outcome_summary(outcome))
+        logger.info("alert sent (%s)", outcome_summary(outcome))
         return
-    logger.error("Telegram send failed: %s %s", outcome_summary(outcome), outcome.stderr.strip()[-300:])
+    logger.error("alert send failed: %s %s", outcome_summary(outcome), outcome.stderr.strip()[-300:])
     notify = alerting.notify_macos(message)
     logger.info("macOS notification fallback: %s", outcome_summary(notify))
 
@@ -283,7 +283,7 @@ def main() -> int:
         logger.error("watchdog crashed:\n%s", error_text)
         if not DRY_RUN:
             try:
-                outcome = alerting.send_telegram(alerting.format_crash_message(error_text, dt.datetime.now()))
+                outcome = alerting.send_alert(alerting.format_crash_message(error_text, dt.datetime.now()))
                 logger.info("crash alert: %s", outcome_summary(outcome))
             except Exception:  # noqa: BLE001 - best effort; the log already has the crash
                 logger.error("crash alert failed:\n%s", traceback.format_exc())

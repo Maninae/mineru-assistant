@@ -14,7 +14,7 @@ sequenceDiagram
     Phone->>Daemon: /secret passport-number
     Daemon->>CLI: spawn (lock-gated, arg as one argv element)
     CLI->>CLI: mint token (hash only on disk)
-    CLI->>Phone: Telegram: <base>/secret#<token> (no preview)
+    CLI->>Phone: Telegram + web chat: <base>/secret#<token> (no preview)
     Phone->>App: GET /secret (fragment stays in the browser)
     Phone->>App: POST /api/secret/check {token} (never consumes)
     Phone->>App: POST /api/secret/store {token, value, note}
@@ -22,7 +22,7 @@ sequenceDiagram
     App->>App: burn token
     App->>Phone: "Stored passport-number" page
     App-->>CLI: spawn secret_command.notify stored <name>
-    CLI->>Phone: Telegram: Stored passport-number
+    CLI->>Phone: Telegram + web chat: Stored passport-number
 ```
 
 - `/secret` alone replies with the stored names (`serve-secret.py --list`), no values.
@@ -33,11 +33,11 @@ sequenceDiagram
 | File | Role |
 |---|---|
 | `run.sh` | Landline entry point; runs `cli.py`, sends one fallback alert (without the argument) on any non-zero exit |
-| `cli.py` | List names, validate the name, mint a token, send the link; exactly one Telegram line per run |
+| `cli.py` | List names, validate the name, mint a token, send the link; exactly one message per run |
 | `notify.py` | `stored <name>` / `blocked <everyone|device-ip> <until> <reason> [device-name]` lines, spawned detached by the web app (which never handles the bot token) |
 | `base_url_config.py` | Reads and validates `webapp_base_url` from `$MINERU_HOME/config/secret-command.json` |
 | `keychain_names.py` | Name-only Keychain lookups: the list (reusing serve-secret.py) and an attributes-only existence check |
-| `telegram_notice.py` | Sends through `scripts/deliver-output.py` in-process; the names-only log |
+| `telegram_notice.py` | Sends through `lib/outbound` (source `secret-command`, marked sensitive); the names-only log |
 | `clear_blocks.py`, `clear-blocks.sh` | Lift every bad-token block by hand: `~/.mineru/scripts/secret_command/clear-blocks.sh` |
 | `../../lib/secret_tokens.py`, `../../lib/secret_block_state.py` | Token store shared with the web app; the bad-token block rules |
 | `../../app/secret_store_endpoint.py`, `../../app/secret_keychain_writer.py`, `../../app/secret_form.html`, `../../app/static/secret/` | Web side (see `app/CLAUDE.md`, contract #18) |
@@ -45,7 +45,7 @@ sequenceDiagram
 ## Invariants
 
 - The value exists only in the POST body and in memory on its way to `security -i`'s stdin. Never argv, a file, an env var, a log line, an exception message, a response body, or a URL.
-- The token (256 bits) exists only in the Telegram message and the browser. The state file (`cache/secret-command/pending-tokens.json`, dir 0700, file 0600) holds its SHA-256, the name, the expiry (10 min), and whether the name already had a value. The link puts it in the URL fragment, so no server log ever sees it, and the page wipes it from the address bar on load.
+- The token (256 bits) exists only in the message (the Telegram chat, and the web chat's private event log, which is also what the web app shows) and the browser. It is dead after one use or 10 minutes, so the copy left in the chat opens nothing. Keep it off one surface with `bin/outbound off webchat --source secret-command`. Notifications never show it: the message is marked sensitive. The state file (`cache/secret-command/pending-tokens.json`, dir 0700, file 0600) holds its SHA-256, the name, the expiry (10 min), and whether the name already had a value. The link puts it in the URL fragment, so no server log ever sees it, and the page wipes it from the address bar on load.
 - GET never consumes a token; only a store whose Keychain write succeeded does. Re-minting a name cancels its previous link; at most 5 links are open.
 - **Bad tokens block (the operator's decision, Dec 17 2026).** Rules live in `lib/secret_block_state.py`:
   - 10 bad tokens from one device in 15 minutes block that device for 15 minutes: both form endpoints refuse every token from it, valid ones included, with the ordinary 404.
@@ -57,7 +57,7 @@ sequenceDiagram
   - The form sends nothing until the operator taps Continue (a trusted click, ignored for the first second after it appears; the page also sends `Cross-Origin-Opener-Policy: same-origin`), so a hostile web page that opens or re-points a `/secret#...` URL cannot spend the bad-token budget and block his device.
   - A state file that exists but cannot be read or parsed fails closed (transient errors such as running out of file descriptors are raised instead, a bland 500 that leaves links and blocks intact): its tokens are dropped, the file is replaced at once, and the form is blocked for everyone for 15 minutes with its own cause in the alert and the `/secret` reply ("could not be read"). A stored block never runs longer than 15 minutes from when it is read.
   - Tapping one of the operator's own dead links (used, expired, cancelled by a re-mint, or pushed out by the 5-link cap, in the last 25 minutes) is a plain 404 that does not count.
-- Never `deliver-output.py --raw` for the link: `--raw` also injects the text into the AI session. The fallback alert in `run.sh` uses `--raw` because it carries no token and no argument.
+- Never `deliver-output.py --raw` for the link: `--raw` also injects the text into the AI session, and is not marked sensitive. The fallback alert in `run.sh` uses `--raw` because it carries no token and no argument.
 - An invalid argument is never echoed (it may be a value typed in the name's place); names must contain a letter for the same reason.
 - Values and notes are printable ASCII on one line: `security -w` prints anything else as hex, which serve-secret.py would text verbatim. Notes also refuse a backslash (`security` prints such a comment as hex and serve-secret.py drops it). The writer always passes `-j`, so replacing a value without a note clears the old note.
 - The value field is `type=password` (a secure field, so the phone keyboard does not learn it); Show switches it to text. Save empties the field before sending (restored only if the save fails), so a password manager finds nothing to offer to save. Opening a second link in the same tab reloads the page for the new link.

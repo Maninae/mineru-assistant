@@ -3,13 +3,13 @@
 
 Runs daily via launchd. Sweeps Redfin filtered searches across the user's
 target cities, applies a per-city DESIRABLE-LOCATION gate to new listings,
-ranks survivors by value, and delivers a short capped digest to Telegram via
+ranks survivors by value, and delivers a short capped digest via
 deliver-output.py. Stays silent when there is nothing worth surfacing.
 
 Design:
   - Deterministic Python. No LLM. This is plumbing; keep it reliable.
   - stdlib-only. Shells out to bin/browser (stealth Chromium) and
-    scripts/deliver-output.py (Telegram delivery).
+    scripts/deliver-output.py (delivery to every surface that is on).
   - Config lives in $MINERU_HOUSE_SCAN_CONFIG (default
     $MINERU_HOME/config/house_scan_config.json; a starter lives at
     engine/config/house_scan_config.example.json). Every tunable knob (price
@@ -85,6 +85,7 @@ DEFAULT_CONFIG_PATH = Path(
 DEFAULT_SCHOOL_VERDICTS_PATH = "config/house_scan_school_verdicts.json"
 DEFAULT_BROWSER_BIN = MINERU_ROOT / "bin" / "browser"
 DEFAULT_DELIVER_BIN = MINERU_ROOT / "scripts" / "deliver-output.py"
+OUTBOUND_SOURCE = "house-scan"
 
 # JS extractor injected into the Redfin search page. Returns a JSON string
 # (so the browser's `evaluate` response is a plain string we can json.loads).
@@ -753,7 +754,7 @@ def deliver_brief(deliver_bin: str, brief_path: Path, log: logging.Logger) -> bo
         return False
     try:
         proc = subprocess.run(
-            [deliver_bin, str(brief_path)], capture_output=True, text=True, timeout=120
+            [deliver_bin, "--source", OUTBOUND_SOURCE, str(brief_path)], capture_output=True, text=True, timeout=120
         )
     except subprocess.TimeoutExpired:
         log.error("deliver-output.py timed out")
@@ -771,7 +772,7 @@ def deliver_raw(deliver_bin: str, text: str, log: logging.Logger) -> bool:
         return False
     try:
         proc = subprocess.run(
-            [deliver_bin, "--raw", text], capture_output=True, text=True, timeout=60
+            [deliver_bin, "--source", OUTBOUND_SOURCE, "--raw", text], capture_output=True, text=True, timeout=60
         )
     except subprocess.TimeoutExpired:
         log.error("deliver-output.py --raw timed out")

@@ -4,11 +4,11 @@ Noon (12:00 PM) daily, only while its launchd job is loaded (an install may keep
 
 ## What it does
 
-Picks **3 movements**, each from a **different body group**, from {{USER_NAME}}'s exercise library and delivers them to Telegram at noon as a **visual collage photo** (the caption gives a one-sentence cue per move). The selection is a date-seeded rotation, so day-to-day variety is guaranteed and every run is reproducible.
+Picks **3 movements**, each from a **different body group**, from {{USER_NAME}}'s exercise library and delivers them at noon as a **visual collage photo** (the caption gives a one-sentence cue per move). The selection is a date-seeded rotation, so day-to-day variety is guaranteed and every run is reproducible.
 
 - **Script:** `{{MINERU_HOME}}/scripts/daily-exercise-suggestion.py`
 - **Library (private user data):** `{{BRIEFS_ROOT}}/briefs_exercise/exercises.json` — `groups`, `rotation_order`, and `exercises` (each tagged with a group, dose, one-line how-to, and optionally its `source_reel`, the `start_s`/`end_s` window in that reel, `crop_top`, and 3 cached `frames`). Shape: `engine/config/exercises.example.json`. An optional `library_note` becomes the message footer.
-- **Output:** renders a collage PNG and sends it as a Telegram photo via `scripts/telegram_send_photo.py`; **falls back to plain text** via `scripts/deliver-output.py` if the collage or send fails (e.g. a new exercise has no cached frames yet, or Pillow is missing). Archives `{{BRIEFS_ROOT}}/briefs_exercise/exercise-YYYY-MM-DD.md` (+ `.png`).
+- **Output:** renders a collage PNG and sends it as a photo through `lib/outbound` (every surface that is on: Telegram, web chat); **falls back to plain text** via `scripts/deliver-output.py` if the collage or send fails (e.g. a new exercise has no cached frames yet, or Pillow is missing). Archives `{{BRIEFS_ROOT}}/briefs_exercise/exercise-YYYY-MM-DD.md` (+ `.png`).
 - **"Today"** follows the `TZ` the launchd job stamps from the profile timezone ({{USER_TIMEZONE}}).
 - **Launchd:** `{{LAUNCHD_PREFIX}}.exercise-suggestion`.
 
@@ -18,7 +18,6 @@ Each row = a black label bar (group — name — dose) above 3 frames spanning t
 
 - `scripts/exercise_frame_select.py` — from a reel + `[start_s, end_s]`, extracts candidate frames (ffmpeg), drops the blurriest quartile, dHashes the rest, and picks 3 sharp, time-ordered, maximally-different frames. Frames cache to `briefs_exercise/frames/<slug>/{01,02,03}.jpg`.
 - `scripts/exercise_collage.py` — stacks the rows into one PNG (Pillow).
-- `scripts/telegram_send_photo.py` — Bot API `sendPhoto`.
 - `scripts/download-video.sh` — fetches a source reel with yt-dlp (keeps yt-dlp fresh, walks the login-wall fallbacks).
 
 Pillow must be importable by the plist's interpreter (`/usr/bin/python3` has it); without it the job still delivers text. `select_frames` also needs numpy and system ffmpeg, and `/usr/bin/python3` has no numpy, so run frame selection under a Python that has both (check with `<py> -c 'import numpy, PIL'`; this install's is named in TECHNICAL.local).

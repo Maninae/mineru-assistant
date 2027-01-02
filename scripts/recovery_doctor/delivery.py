@@ -1,9 +1,10 @@
-"""The doctor's two outputs: one Telegram line to the operator, one inject file to the main session.
+"""The doctor's two outputs: one line to the operator, one inject file to the main session.
 
 Python 3.9 compatible.
 
-- Telegram goes through the workspace's `scripts/deliver-output.py --raw` (Keychain token, chat
-  allowlist). The doctor has no other way to reach anyone.
+- The line goes through the workspace's `scripts/deliver-output.py --raw`, to every surface that is on
+  (Telegram, web chat). It counts as sent when one of them took it. The doctor has no other way to
+  reach anyone.
 - The inject file is the chat daemon's ordinary queue format (`<YYYYMMDDTHHMMSS>-<label>.json`
   with `label` and `content`) plus `"dispatch_now": true`, which asks the daemon to start a turn
   by itself. A daemon that does not know the key ignores it and prepends the report to the next
@@ -24,6 +25,7 @@ from recovery_doctor.settings import DELIVER_DEADLINE_SECONDS, Settings
 logger = logging.getLogger("recovery_doctor")
 
 PYTHON_BIN = "/usr/bin/python3"
+OUTBOUND_SOURCE = "recovery-doctor"
 INJECT_STEM_FORMAT = "%Y%m%dT%H%M%S"
 INJECT_LABEL = "recovery-report"
 TELEGRAM_ATTEMPTS = 3
@@ -35,7 +37,7 @@ def send_telegram_line(
     sleep: Callable[[float], None] = time.sleep,
 ) -> bool:
     """Send the one line. Retries only a clean failure: after a timeout it may have gone out already."""
-    argv = [PYTHON_BIN, str(settings.home / "scripts" / "deliver-output.py"), "--raw", text]
+    argv = [PYTHON_BIN, str(settings.home / "scripts" / "deliver-output.py"), "--source", OUTBOUND_SOURCE, "--raw", text]
     for attempt in range(TELEGRAM_ATTEMPTS):
         outcome = run(argv, DELIVER_DEADLINE_SECONDS)
         if outcome.succeeded:

@@ -43,6 +43,8 @@ if not result.succeeded: ...   # nothing delivered; safe to retry
 - `HTML`: Telegram's tag set. A sender that used `html.escape(text)` with `parse_mode="HTML"` keeps its exact bytes by passing that escaped text as `HTML`.
 - `PLAIN`: shown as written. Use it for text another program produced.
 - Captions default to `PLAIN`. A plain photo caption goes to Telegram escaped with `parse_mode=HTML`, a plain video caption with no parse mode, as the older senders did.
+- `PHOTO_STYLE_BY_SOURCE` in `telegram_surface.py` keeps two older photo senders' requests byte-identical. Do not add new senders to it.
+- A message holding a live link or code: `sensitive=True`, and no session inject (`scripts/secret_command/telegram_notice.py` is the example).
 
 ## Adding a surface
 
