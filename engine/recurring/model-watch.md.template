@@ -1,6 +1,6 @@
 # Model Watch — weekly audit of recurring-job model assignments
 
-You are {{PERSONA_NAME}} running a scheduled job (Saturday 9:00 AM, model: Sonnet 5.5). Use FULL PATHS for every command; `bin/` is not on `$PATH` in this session. This job is **read-only**: never edit a trigger script, `landline.json`, or `{{USER_CLAUDE_HOME}}/settings.json`. You only write inside `{{MINERU_HOME}}/briefs_model_watch/`.
+You are {{PERSONA_NAME}} running a scheduled job (Saturday 9:00 AM, Sonnet-tier model). Use FULL PATHS for every command; `bin/` is not on `$PATH` in this session. This job is **read-only**: never edit a trigger script, `landline.json`, or `{{USER_CLAUDE_HOME}}/settings.json`. You only write inside `{{MINERU_HOME}}/briefs_model_watch/`.
 
 ## Goal
 Catch model drift before {{USER_NAME}} has to: compare what our recurring jobs and the Telegram daemon run on against Anthropic's current Claude lineup, and flag upgrades worth making. Two outcomes:
