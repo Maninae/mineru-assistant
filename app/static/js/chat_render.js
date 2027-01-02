@@ -155,13 +155,20 @@
     document.querySelectorAll('.assistant-bubble.chat-markdown').forEach(window.MineruChatLinks.linkifyPaths);
   }
 
-  function buildAssistantRow(markdown, tsSeconds) {
+  // One assistant bubble of sanitized Markdown, without its row (also a delivered photo's caption).
+  function buildMarkdownBubble(markdown) {
     const bubble = el('div', 'chat-bubble assistant-bubble chat-markdown');
     bubble.innerHTML = renderMarkdownSafe(markdown || '');
     decorateReaderLinks(bubble);
     decorateWorkspaceContent(bubble, markdown || '');
     wrapTables(bubble);
-    return assistantRowAround(bubble, markdown || '', tsSeconds);
+    return bubble;
+  }
+
+  // `copySource`: what Copy gives when it is not the Markdown itself (chat_delivery_rows.js).
+  function buildAssistantRow(markdown, tsSeconds, copySource) {
+    const source = typeof copySource === 'string' ? copySource : markdown || '';
+    return assistantRowAround(buildMarkdownBubble(markdown), source, tsSeconds);
   }
 
   // [origin hook] An assistant bubble as plain text (no markdown, no links): imported rows, and the
@@ -275,7 +282,7 @@
 
   window.MineruChatRender = {
     el, dayKey, buildDaySeparator, buildOwnerRow, setOwnerRowState, buildMeta,
-    buildAssistantRow, buildPlainAssistantRow, attachStamp, buildCopyButton, buildNoticeRow, buildStatusGroup, appendStatusLines, setStatusLive, toolLinesOnly,
+    buildMarkdownBubble, buildAssistantRow, buildPlainAssistantRow, attachStamp, buildCopyButton, buildNoticeRow, buildStatusGroup, appendStatusLines, setStatusLive, toolLinesOnly,
     copyText,
   };
 })();

@@ -458,19 +458,29 @@
   }
 
   // An outbound `media` event (a delivery script's photo or video), assistant side.
-  function buildMediaEventRow(event, tsSeconds) {
+  // `caption` ({text, bubble}, chat_delivery_rows.js) replaces the event's body: `text` for Copy and
+  // Quote, `bubble` an already rendered caption (null: show `text` as plain text).
+  function buildMediaEventRow(event, tsSeconds, caption) {
     const meta = event.meta || {};
     const row = el('div', 'chat-row assistant has-media');
     const item = normalizeAttachments([{ media_id: meta.media_id, kind: meta.kind, width: meta.width, height: meta.height,
       size: meta.size }])[0];
-    const caption = typeof event.body === 'string' && event.body.trim() ? buildCaption(event.body, 'assistant') : null;
+    const captionText = caption ? caption.text : event.body;
+    let captionBubble = null;
+    if (caption && caption.bubble) {
+      captionBubble = caption.bubble;
+      captionBubble.classList.add('chat-caption');
+      captionBubble.mineruCopySource = captionText;
+    } else if (typeof captionText === 'string' && captionText.trim()) {
+      captionBubble = buildCaption(captionText, 'assistant');
+    }
     if (!item || (item.kind !== 'photo' && item.kind !== 'video')) {
       row.appendChild(buildExpired('Attachment unavailable'));
-      if (caption) row.appendChild(caption);
+      if (captionBubble) row.appendChild(captionBubble);
     } else {
       const media = item.kind === 'photo' ? buildPhotoGrid([item]) : buildVideo(item);
-      setMediaActionSources(media, item.kind === 'photo' ? 'Photo' : 'Video', event.body);
-      row.appendChild(buildMediaCard('assistant', media, caption));
+      setMediaActionSources(media, item.kind === 'photo' ? 'Photo' : 'Video', captionText);
+      row.appendChild(buildMediaCard('assistant', media, captionBubble));
     }
     row.appendChild(R().buildMeta());
     R().attachStamp(row, tsSeconds);

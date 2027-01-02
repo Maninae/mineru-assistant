@@ -317,7 +317,7 @@
 .chat-row.grouped .chat-media-card.owner-card { border-bottom-right-radius: 18px; }
 .chat-row.grouped .chat-media-card.assistant-card { border-bottom-left-radius: 18px; }
 /* Beats the side and grouped corner rules on bare grids and videos (.chat-row.owner .chat-photo-grid). */
-.chat-row .chat-media-card > .chat-media-bubble { width: 100%; border-radius: 0; }
+.chat-row .chat-media-card > .chat-bubble.chat-media-bubble { width: 100%; border-radius: 0; }
 /* Like text rows, the delivery mark sits left of the card's bottom edge: no line of its own, so the
    row does not grow and shrink as the mark comes and goes. A failed send keeps Retry below. */
 .chat-row.owner.has-media:has(> .chat-media-card):not(.failed) {
@@ -332,6 +332,8 @@
   border-radius: 0;
   padding: 7px 13px 8px;
 }
+/* A script's caption is Markdown (chat_delivery_rows.js); an older one is plain text with its line breaks. */
+.chat-media-card.assistant-card > .chat-caption:not(.chat-markdown) { white-space: pre-wrap; }
 /* The long-press dip moves the whole card, not just the half under the finger. */
 .chat-media-card > .chat-bubble.chat-pressing,
 .chat-media-card > .chat-bubble.chat-menu-target { transform: none; filter: none; }
@@ -364,7 +366,8 @@
 .chat-bubble.chat-media-bubble { padding: 0; max-width: none; white-space: normal; }
 .chat-row.has-media > .chat-caption { margin-top: 3px; }
 .chat-row.owner.has-media > .chat-caption { border-top-right-radius: 6px; }
-.chat-row.assistant.has-media > .chat-caption { border-top-left-radius: 6px; white-space: pre-wrap; }
+.chat-row.assistant.has-media > .chat-caption { border-top-left-radius: 6px; }
+.chat-row.assistant.has-media > .chat-caption:not(.chat-markdown) { white-space: pre-wrap; }
 .chat-row.owner.has-media.grouped .chat-photo-grid,
 .chat-row.owner.has-media.grouped .chat-video { border-bottom-right-radius: 18px; }
 

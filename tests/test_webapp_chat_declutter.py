@@ -222,7 +222,7 @@ class PhotoCardUnderNode(unittest.TestCase):
     def test_card_corners_and_mark_placement(self):
         css = read("css/chat_media.css")
         # Must out-rank `.chat-row.owner .chat-photo-grid` (0,3,0), or a notch shows above the caption.
-        self.assertIn(".chat-row .chat-media-card > .chat-media-bubble { width: 100%; border-radius: 0; }", css)
+        self.assertIn(".chat-row .chat-media-card > .chat-bubble.chat-media-bubble { width: 100%; border-radius: 0; }", css)
         # The delivery mark sits beside the card, so the row never grows or shrinks with it.
         self.assertIn(".chat-row.owner.has-media:has(> .chat-media-card):not(.failed) {", css)
 

@@ -22,6 +22,9 @@
   }
 
   function buildWebRow(event, meta, ts) {
+    if (window.MineruChatDeliveryRows.isDeliveryEvent(event)) {
+      return { side: '', row: window.MineruChatDeliveryRows.buildDeliveryRow(event, ts) };
+    }
     switch (event.type) {
       case 'user_msg': {
         const id = meta.client_msg_id;
@@ -30,9 +33,6 @@
       }
       case 'bubble_final':
         return { side: 'assistant', row: assistantRow(typeof event.body === 'string' ? event.body : '', ts) };
-      case 'delivery':
-        return typeof event.body === 'string' && event.body
-          ? { side: 'assistant', row: assistantRow(event.body, ts) } : null;
       case 'notice': {
         if (meta.transcript) window.MineruChatMediaRender.applyTranscript(meta.transcript);
         const text = typeof event.body === 'string' ? event.body.trim() : '';
