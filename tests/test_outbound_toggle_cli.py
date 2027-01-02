@@ -105,3 +105,12 @@ def test_the_command_runs_under_the_system_python_and_the_example_parses(tmp_pat
     done = subprocess.run([str(link), "status"], env=environment, capture_output=True, text=True, timeout=60)
     if sys.platform == "darwin":
         assert done.returncode == 0 and "only for 'example-job': telegram off" in done.stdout, done.stderr
+
+
+def test_is_on_answers_with_its_exit_code(home, capsys):
+    assert toggle_cli.main(["is-on", "telegram"]) == 0
+    toggle_cli.main(["off", "telegram", "--source", "job"])
+    capsys.readouterr()
+    assert toggle_cli.main(["is-on", "telegram", "--source", "job"]) == 3
+    assert toggle_cli.main(["is-on", "telegram"]) == 0
+    assert capsys.readouterr().out == ""

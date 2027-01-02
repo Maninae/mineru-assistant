@@ -2,7 +2,10 @@
 
 - Every failure is a `SurfaceFailed` whose text is safe to print: the API's own error description can
   quote the message and the URL holds the token, so neither is ever passed on.
-- HTTP 429 is retried once after the reply's `retry_after` (capped).
+- HTTP 429 is retried once after the reply's `retry_after` (capped). `dispatcher.deliver` may return
+  before a long wait is over when another surface has the message; the Telegram copy is then lost.
+- Only a file that starts like an image or a video is uploaded, so a path that leads to some other
+  file (a link, a mix-up) never leaves the machine.
 - Request bytes are pinned by `tests/test_outbound_telegram_bytes.py`.
 
 Python 3.9, stdlib only.
@@ -19,8 +22,9 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
+from lib.chat_media_sniff import detect_image_format
 from lib.outbound.surface import SurfaceFailed
 from lib.outbound.telegram_credentials import TelegramCredentials
 
@@ -31,6 +35,7 @@ TELEGRAM_VIDEO_MAX_BYTES = 50 * 1024 * 1024
 TEXT_TIMEOUT_SECONDS = 30
 PHOTO_TIMEOUT_SECONDS = 60
 VIDEO_TIMEOUT_SECONDS = 180
+MEDIA_HEAD_BYTES = 16
 
 RATE_LIMIT_STATUS = 429
 RETRY_AFTER_DEFAULT_SECONDS = 5
@@ -95,7 +100,7 @@ def urlopen_with_one_rate_limit_retry(request: urllib.request.Request, timeout: 
             raise
         error_body = rate_limit_error.read().decode("utf-8", errors="replace")
         wait_seconds = parse_telegram_retry_after_seconds(error_body)
-        print(f"Telegram HTTP 429, retrying once in {wait_seconds}s", file=sys.stderr)
+        print(f"Telegram HTTP 429: one retry after {wait_seconds}s, if the send has that long", file=sys.stderr)
         time.sleep(wait_seconds)
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read())
@@ -121,7 +126,8 @@ def call_bot_api(credentials: TelegramCredentials, method: str, body: bytes, con
         raise SurfaceFailed(f"{method} {safe_reason('200 without ok', json.dumps(reply))}")
 
 
-def post_text(credentials: TelegramCredentials, text: str, parse_mode: Optional[str]) -> None:
+def post_text(credentials: TelegramCredentials, text: str, parse_mode: Optional[str],
+              after_each_chunk: Optional[Callable[[], None]] = None) -> None:
     """sendMessage, in as many chunks as the text needs. Stops at the first failed chunk."""
     for chunk in chunk_message(text):
         payload = {"chat_id": credentials.chat_id, "text": chunk, "disable_web_page_preview": True}
@@ -129,6 +135,8 @@ def post_text(credentials: TelegramCredentials, text: str, parse_mode: Optional[
             payload["parse_mode"] = parse_mode
         call_bot_api(credentials, "sendMessage", json.dumps(payload).encode("utf-8"), "application/json",
                      TEXT_TIMEOUT_SECONDS)
+        if after_each_chunk is not None:
+            after_each_chunk()
 
 
 def sanitize_multipart_filename(name: str) -> str:
@@ -154,11 +162,20 @@ def build_multipart_body(fields: List[Tuple[str, str]], file_field: str, file_na
     return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
+def starts_like_media(head: bytes) -> bool:
+    """JPEG, PNG, GIF or WebP; or a container (MP4, MOV, HEIC: `ftyp`; WebM: EBML)."""
+    return (detect_image_format(head) is not None or head[4:8] == b"ftyp"
+            or head.startswith(b"\x1a\x45\xdf\xa3"))
+
+
 def read_upload(path: Path) -> bytes:
-    """The file to upload; SurfaceFailed (without its path) when it is missing or not a file."""
+    """The file to upload; SurfaceFailed (without its path) when it is missing or not an image or video."""
     if not path.is_file():
         raise SurfaceFailed("the media file is missing or not a regular file")
-    return path.read_bytes()
+    file_bytes = path.read_bytes()
+    if not starts_like_media(file_bytes[:MEDIA_HEAD_BYTES]):
+        raise SurfaceFailed("the media file is not an image or a video")
+    return file_bytes
 
 
 def caption_fields(caption: str, parse_mode: Optional[str]) -> List[Tuple[str, str]]:

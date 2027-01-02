@@ -6,6 +6,7 @@
 - A surface still running then gets more time only while nothing else delivered. Once something did,
   `deliver` returns by RETURN_BY_SECONDS, which fits the 60 s deadline of the callers that kill a
   slow send (health watchdog, recovery doctor).
+- A surface that rang the phone and then failed (a later chunk was refused) still counts as the one ping.
 - One stderr line per failed surface: a class name or a short reason, never text or secrets.
 
 Python 3.9, stdlib only.
@@ -15,7 +16,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
 from lib.outbound.message import MediaKind, OutboundMessage
 from lib.outbound.registry import load_surface, surface_names
@@ -56,7 +57,7 @@ class SurfaceAttempt:
             status, detail = OutcomeStatus.FAILED, str(failed)
         except BaseException as unexpected:   # SystemExit included: a surface must not end the process
             status, detail = OutcomeStatus.FAILED, type(unexpected).__name__
-        self.outcome = SurfaceOutcome(self.name, status, detail)
+        self.outcome = SurfaceOutcome(self.name, status, detail, self.surface.phone_buzzed)
         self.settled.set()
 
     @property
@@ -66,7 +67,8 @@ class SurfaceAttempt:
     def outcome_or_timeout(self) -> SurfaceOutcome:
         """The outcome, or a failure naming how long we waited."""
         waited = time.monotonic() - self.started
-        return self.outcome or SurfaceOutcome(self.name, OutcomeStatus.FAILED, f"no answer after {waited:.0f} s")
+        return self.outcome or SurfaceOutcome(self.name, OutcomeStatus.FAILED, f"no answer after {waited:.0f} s",
+                                              self.surface.phone_buzzed)
 
 
 def load_routing_or_everything_on(workspace: Path) -> Routing:
@@ -75,6 +77,9 @@ def load_routing_or_everything_on(workspace: Path) -> Routing:
         routing = read_routing(workspace)
     except RoutingConfigError as config_error:
         print(f"WARNING: config/outbound.json ignored, every surface is ON: {config_error}", file=sys.stderr)
+        return Routing()
+    except Exception as unexpected:   # whatever it is, it must not cost the owner an alert
+        print(f"WARNING: config/outbound.json ignored, every surface is ON: {type(unexpected).__name__}", file=sys.stderr)
         return Routing()
     for name in routing.unknown_surfaces():
         print(f"WARNING: config/outbound.json names an unknown surface {name!r}", file=sys.stderr)
@@ -110,22 +115,25 @@ def report_failures(result: DeliveryResult, quiet_surfaces: List[str], source: s
     print(f"ERROR: message from {source!r} was not sent: {reason}", file=sys.stderr)
 
 
-def deliver(message: OutboundMessage, workspace: Optional[Path] = None) -> DeliveryResult:
+def deliver(message: OutboundMessage, workspace: Optional[Path] = None, surfaces: Optional[Sequence[str]] = None,
+            already_pinged: bool = False) -> DeliveryResult:
     """Send `message` to every surface that is on for its source. Never raises for a surface's sake.
 
     Args:
         message: what to send.
         workspace: the install root; defaults to `MINERU_HOME`.
+        surfaces: only these, for a message the others already have. One that is off stays off.
+        already_pinged: the sender already rang the phone for this message.
     Returns:
-        One outcome per registered surface; `.succeeded` when at least one delivered.
+        One outcome per surface tried; `.succeeded` when at least one delivered.
     """
     root = workspace_root() if workspace is None else Path(workspace)
     routing = load_routing_or_everything_on(root)
     return_by = time.monotonic() + RETURN_BY_SECONDS[message.media_kind]
     settled_early: Dict[str, SurfaceOutcome] = {}
     attempts: Dict[str, SurfaceAttempt] = {}
-    already_pinged = False
-    for name in surface_names():
+    names = [name for name in surface_names() if surfaces is None or name in surfaces]
+    for name in names:
         if not routing.is_on(name, message.source):
             settled_early[name] = SurfaceOutcome(name, OutcomeStatus.OFF)
             continue
@@ -136,9 +144,9 @@ def deliver(message: OutboundMessage, workspace: Optional[Path] = None) -> Deliv
             continue
         attempts[name] = attempt
         attempt.settled.wait(attempt.surface.first_wait_seconds(message))
-        already_pinged = already_pinged or (attempt.delivered and attempt.surface.pings_by_itself)
+        already_pinged = already_pinged or attempt.surface.phone_buzzed
     wait_for_stragglers(list(attempts.values()), return_by)
     result = DeliveryResult([settled_early.get(name) or attempts[name].outcome_or_timeout()
-                             for name in surface_names()])
+                             for name in names])
     report_failures(result, [name for name, attempt in attempts.items() if attempt.quiet], message.source)
     return result

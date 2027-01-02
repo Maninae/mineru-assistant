@@ -35,6 +35,9 @@
         <string>{{MINERU_HOME}}/logs/health-watchdog/watchdog.log</string>
         <key>LANDLINE_PEER_NAME</key>
         <string>The health watchdog</string>
+        <!-- Each alert also goes to the other surfaces (web chat), after the watchdog's own send. Split on spaces. -->
+        <key>LANDLINE_ALERT_COPY_COMMAND</key>
+        <string>/usr/bin/python3 {{MINERU_HOME}}/scripts/outbound_copy.py --already-on telegram --source daemon-watchdog</string>
         <key>MINERU_HOME</key>
         <string>{{MINERU_HOME}}</string>
         <key>MINERU_KEYCHAIN_ACCOUNT</key>

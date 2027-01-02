@@ -3,12 +3,13 @@
     outbound status
     outbound on  <surface> [--source <name>]
     outbound off <surface> [--source <name>] [--force]
+    outbound is-on <surface> [--source <name>]      prints nothing; for scripts
 
 - Refuses to switch off the last surface that could still deliver, in general or for any source that
   has an override, unless --force. A surface that is on but not set up does not count as one.
 - `--source` takes an exact name or a `*` pattern. An override equal to what the source would get
   anyway is removed, so a later general switch applies to it again.
-- Exit codes: 0 done, 1 refused or the config file is unusable, 2 wrong usage.
+- Exit codes: 0 done (or on), 1 refused or the config file is unusable, 2 wrong usage, 3 `is-on`: off.
 
 Python 3.9, stdlib only.
 """
@@ -19,12 +20,14 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from lib.outbound.dispatcher import load_routing_or_everything_on
 from lib.outbound.registry import load_surface, surface_names
 from lib.outbound.routing import (
     Routing, RoutingConfigError, config_path, read_routing, routing_write_lock, workspace_root, write_routing,
 )
 
 NAME_COLUMN_WIDTH = 10
+SURFACE_OFF_EXIT_CODE = 3
 
 
 class ToggleRefused(Exception):
@@ -108,12 +111,18 @@ def build_parser() -> argparse.ArgumentParser:
         toggle.add_argument("--source", help="only for this sender (exact name, or a pattern with *)")
         if command == "off":
             toggle.add_argument("--force", action="store_true", help="even if nothing is left to deliver")
+    is_on = commands.add_parser("is-on", help="exit 0 when a surface is on, 3 when it is off")
+    is_on.add_argument("surface", choices=surface_names())
+    is_on.add_argument("--source", help="for this sender")
     return parser
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     arguments = build_parser().parse_args(argv)
     workspace = workspace_root()
+    if arguments.command == "is-on":
+        is_on = load_routing_or_everything_on(workspace).is_on(arguments.surface, arguments.source)
+        return 0 if is_on else SURFACE_OFF_EXIT_CODE
     try:
         if arguments.command != "status":
             apply_switch(workspace, arguments.surface, arguments.command == "on", arguments.source,

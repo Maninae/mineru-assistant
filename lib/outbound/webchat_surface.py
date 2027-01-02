@@ -12,6 +12,10 @@ carry these `meta` keys (media events add them to their media fields):
 `body` is always Markdown; HTML and plain input are converted so they look the same.
 On when `<workspace>/landline.json` lists "webchat" in `transports` and names an existing private
 `webchat.state_dir`, which is never created here. Python 3.9, stdlib only.
+
+That workspace must belong to the sender's Keychain account (`keychain_account` in landline.json):
+Telegram picks its recipient by account, the web chat by folder, and a job of a second install that
+lost its `MINERU_HOME` must not put a private message into the first install's chat.
 """
 
 import json
@@ -20,6 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from lib import chat_event_log, chat_media_store
+from lib.keychain_account import DEFAULT_KEYCHAIN_ACCOUNT, resolve_keychain_account
 from lib.outbound.html_to_markdown import html_to_markdown
 from lib.outbound.markdown_text import escape_markdown, escape_raw_html_tags
 from lib.outbound.message import OutboundMessage, TextFormat
@@ -37,7 +42,8 @@ TRUNCATION_NOTE = "\n\n*(cut here: the message was too long for the chat)*"
 def resolve_webchat_dir(workspace: Path) -> Optional[Path]:
     """The chat dir when `<workspace>/landline.json` enables web chat, else None.
 
-    Raises OSError / ValueError / PermissionError for an unreadable config or an unsafe directory.
+    Raises SurfaceUnavailable when the workspace belongs to another Keychain account, and
+    OSError / ValueError / PermissionError for an unreadable config or an unsafe directory.
     """
     config_path = Path(workspace) / LANDLINE_CONFIG_FILENAME
     if not config_path.is_file():
@@ -50,6 +56,8 @@ def resolve_webchat_dir(workspace: Path) -> Optional[Path]:
     state_dir = webchat.get("state_dir") if isinstance(webchat, dict) else None
     if not isinstance(state_dir, str) or not os.path.isabs(state_dir):
         return None
+    if (config.get("keychain_account") or DEFAULT_KEYCHAIN_ACCOUNT) != resolve_keychain_account("outbound"):
+        raise SurfaceUnavailable("this workspace belongs to another Keychain account (check MINERU_HOME)")
     chat_dir = Path(state_dir)
     if not chat_dir.exists() and not chat_dir.is_symlink():
         raise FileNotFoundError("web chat dir does not exist")
@@ -99,7 +107,9 @@ class WebchatSurface(Surface):
         chat_dir = self.chat_dir_or_unavailable(context.workspace)
         body, meta = text_as_markdown(message), delivery_meta(message, context)
         if message.media_path is not None:
-            chat_media_store.store_outbound_media(chat_dir, message.media_path, body, extra_meta=meta)
+            # The store refuses a link itself; what the link leads to is checked like any other file.
+            media_file = Path(os.path.realpath(str(message.media_path)))
+            chat_media_store.store_outbound_media(chat_dir, media_file, body, extra_meta=meta)
             return
         if len(body) > MAX_BODY_CHARS:
             body = body[:MAX_BODY_CHARS] + TRUNCATION_NOTE

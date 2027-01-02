@@ -38,7 +38,8 @@ Phase 2 status (P2-08):
     what `deliver-output.py` and the Landline daemon consult. Tests
     redirect the read via `MINERU_TELEGRAM_ALLOWLIST_FILE` pointing at
     a tmp file with comma-separated chat ids.
-  - `photo <path>`: WRITE, OUTBOUND — sends an image via the
+  - `photo <path>`: WRITE, OUTBOUND (Telegram, then a copy to the other
+    surfaces that are on; refused while Telegram is switched off) — sends an image via the
     self-contained sendPhoto transport in
     `mineru_cli.wrappers.telegram_photo`. Reads the file bytes,
     computes sha256, stages the bytes file in the retention cache
@@ -100,6 +101,7 @@ from mineru_cli.profile import get_profile
 from mineru_cli.secrets import SecretsConfig, build_resolver
 from mineru_cli.wrappers import telegram_photo as photo_transport
 from mineru_cli.wrappers.deliver_output import run_deliver_output
+from mineru_cli.wrappers.outbound import copy_photo_to_other_surfaces, telegram_is_off
 from mineru_cli.wrappers.telegram_image_cache import (
     DEFAULT_RETENTION_DAYS,
     RETENTION_FOREVER,
@@ -574,6 +576,9 @@ RETENTION_CHOICES = ("30", "60", "90", "365", "forever")
 PARSE_MODE_CHOICES = ("html", "markdown")
 PARSE_MODE_TO_WIRE = {"html": "HTML", "markdown": "MarkdownV2"}
 
+# This sender's name in the workspace's `config/outbound.json`.
+PHOTO_OUTBOUND_SOURCE = "mineru-telegram-photo"
+
 # Caption ellipsis — one character so the truncation math is trivial and
 # the sidecar records the exact bytes that hit Telegram.
 CAPTION_ELLIPSIS = "…"
@@ -891,6 +896,13 @@ def photo(
         wire_parse_mode = PARSE_MODE_TO_WIRE[normalized_parse_mode]
 
     resolver = _resolver_for_ctx(ctx)
+    if telegram_is_off(PHOTO_OUTBOUND_SOURCE, ctx):
+        typer.echo(
+            "mineru telegram photo: Telegram is turned off (see `outbound status`). "
+            "`deliver-output.py --photo` reaches the surfaces that are on.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
     # We resolve the chat id BEFORE the send so the sidecar records it
     # even on the cached-file fast path (the transport also resolves it
     # for the actual HTTP call; both paths agree).
@@ -935,6 +947,8 @@ def photo(
             "expires_at": dedup_hit.expires_at,
             "ok": bool(result.get("ok")),
         }
+        if result.get("ok") and chat_id is None:
+            _copy_to_other_surfaces(ctx, src, caption, parse_mode)
         _finish_photo(result, summary)
         return
 
@@ -992,7 +1006,20 @@ def photo(
         "expires_at": committed.expires_at,
         "ok": True,
     }
+    if chat_id is None:
+        _copy_to_other_surfaces(ctx, src, caption, parse_mode)
     _finish_photo(result, summary)
+
+
+def _copy_to_other_surfaces(ctx: typer.Context, src: Path, caption: Optional[str], parse_mode: Optional[str]) -> None:
+    """Put the photo Telegram just took in the web chat too (not for a `--chat-id` send: that is someone else's).
+
+    A failed copy is one stderr line and never an exit code: a caller that retried would send the
+    Telegram photo twice.
+    """
+    text_format = (parse_mode or "plain").lower()
+    if not copy_photo_to_other_surfaces(src, caption, text_format, PHOTO_OUTBOUND_SOURCE, ctx):
+        typer.echo("mineru telegram photo: sent to Telegram, but not copied to the other surfaces.", err=True)
 
 
 def _finish_photo(result: dict, summary: dict) -> None:

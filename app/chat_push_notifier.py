@@ -1,7 +1,8 @@
 """Web Push for chat replies while the owner is away (contract 9).
 
 One daemon thread follows the chat event log from its CURRENT end (history never
-pushes). It remembers the last `bubble_final` body per turn; on that turn's
+pushes, except a script's message that arrived while the web app was down and still
+waits for its push: `chat_push_catchup.py`). It remembers the last `bubble_final` body per turn; on that turn's
 `turn_end`, when no client reported `visible: true` in the presence window, it
 sends one push: body = a plain-text preview of the turn's last bubble (markdown
 stripped, whitespace collapsed, at most PREVIEW_MAX_CHARS with an ellipsis), url
@@ -41,6 +42,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 import chat_log_head
+import chat_push_catchup
 import chat_spool  # noqa: F401  (anchors `lib/` on sys.path)
 from chat_presence import ChatPresenceTracker
 from config import APP_DIR, STATIC_DIR
@@ -202,15 +204,17 @@ class ChatPushNotifier:
         self.send_push = send_push
         self.last_bubble_by_turn: "collections.OrderedDict[str, str]" = collections.OrderedDict()
         self.follower: Optional[chat_event_log.EventLogFollower] = None
+        self.owed: List[Dict] = []
         self.stop_event = threading.Event()
         self.thread: Optional[threading.Thread] = None
         self.sent_count = 0
         self.failed_count = 0
 
     def start_following_from_end(self) -> None:
-        """Begin after the log's current last seq, so nothing already written can push."""
+        """Begin after the log's current last seq; of what is already written, only owed announcements push."""
         head = chat_log_head.head_for(self.chat_dir)
         head.refresh()
+        self.owed = chat_push_catchup.owed_announcements(self.chat_dir, head.last_seq)
         self.follower = chat_event_log.EventLogFollower(self.chat_dir, head.last_seq)
 
     def push_unless_present(self, body: str) -> None:
@@ -250,9 +254,12 @@ class ChatPushNotifier:
         """Read and observe whatever is new; returns the events (tests)."""
         if self.follower is None:
             self.start_following_from_end()
-        events = self.follower.poll()
+        owed, self.owed = self.owed, []
+        events = owed + self.follower.poll()
         for event in events:
             self.observe(event)
+            if chat_push_catchup.asks_for_push(event):
+                chat_push_catchup.save_last_handled_seq(self.chat_dir, event["seq"])
         return events
 
     def run_forever(self) -> None:

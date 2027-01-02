@@ -39,6 +39,9 @@ from health_watchdog.subprocess_deadline import CommandOutcome, run_with_deadlin
 
 RENDERER_MARKER = "--type=renderer"
 TAB_TITLE_MAX_CHARS = 40
+# Titles and addresses come from web pages and end up in a Markdown alert: without these characters
+# they cannot form a link or a tag that shows something else than it is.
+MARKUP_CHARACTERS = str.maketrans("", "", "[]()<>`*\\")
 
 
 @dataclass
@@ -77,13 +80,18 @@ def load_tab_snapshot(path: Path = BROWSER_TABS_SNAPSHOT) -> List[Dict[str, Any]
     return [tab for tab in tabs if isinstance(tab, dict)]
 
 
+def without_markup(page_text: str) -> str:
+    """Page-written text with the characters that form Markdown links, tags and code removed."""
+    return page_text.translate(MARKUP_CHARACTERS)
+
+
 def summarize_tabs(tabs: List[Dict[str, Any]], limit: int = BROWSER_TAB_SUMMARY_LIMIT) -> List[str]:
     """"host - title" lines, hosts only (no paths/queries), capped at `limit`."""
     lines = []  # type: List[str]
     for tab in tabs[:limit]:
         host = urlparse(str(tab.get("url", ""))).netloc or str(tab.get("url", ""))[:30]
         title = str(tab.get("title", "")).strip()[:TAB_TITLE_MAX_CHARS]
-        lines.append("%s - %s" % (host, title) if title else host)
+        lines.append(without_markup("%s - %s" % (host, title) if title else host))
     if len(tabs) > limit:
         lines.append("... and %d more" % (len(tabs) - limit))
     return lines
@@ -121,11 +129,11 @@ def compact_tab_url(url: Any, path_tail_chars: int) -> str:
     """
     parsed = urlparse(str(url or ""))
     if not parsed.netloc:
-        return str(url or "")[:path_tail_chars]
+        return without_markup(str(url or "")[:path_tail_chars])
     path = parsed.path if parsed.path != "/" else ""
     if len(path) > path_tail_chars:
         path = "…" + path[-path_tail_chars:]
-    return parsed.netloc + path
+    return without_markup(parsed.netloc + path)
 
 
 def profile_processes(table: List[ProcessInfo], profile_dir: Path = BROWSER_PROFILE_DIR) -> List[ProcessInfo]:

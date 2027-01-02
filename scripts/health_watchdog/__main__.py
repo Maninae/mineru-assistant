@@ -224,15 +224,18 @@ def handle_hung_jobs(table, launchctl_pids, jobs, state: dict, now_ts: float) ->
 
 
 def deliver(message: str) -> None:
-    """Every surface that is on; if none took it the message is already logged, try a bounded notification."""
+    """Every surface that is on; a bounded macOS notification too when none took it or no phone rang."""
     if DRY_RUN:
         logger.info("DRY_RUN: would send:\n%s", message)
         return
     outcome = alerting.send_alert(message)
     if outcome.succeeded:
         logger.info("alert sent (%s)", outcome_summary(outcome))
-        return
-    logger.error("alert send failed: %s %s", outcome_summary(outcome), outcome.stderr.strip()[-300:])
+        if alerting.phone_was_pinged(outcome):
+            return
+        logger.warning("the alert arrived without ringing the phone: %s", outcome.stderr.strip()[-300:])
+    else:
+        logger.error("alert send failed: %s %s", outcome_summary(outcome), outcome.stderr.strip()[-300:])
     notify = alerting.notify_macos(message)
     logger.info("macOS notification fallback: %s", outcome_summary(notify))
 

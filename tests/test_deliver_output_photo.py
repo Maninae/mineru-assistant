@@ -155,7 +155,7 @@ class SendTelegramPhotoTest(unittest.TestCase):
     def test_api_ok_false_returns_false(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             img = Path(tmp) / "shot.png"
-            img.write_bytes(b"\x89PNG")
+            img.write_bytes(b"\x89PNG\r\n\x1a\n")
 
             def fake_urlopen(req, timeout=None):
                 return self._fake_response(ok=False)
@@ -172,7 +172,7 @@ class SendTelegramPhotoTest(unittest.TestCase):
         # in send_telegram_photo before the multipart body is built.
         with tempfile.TemporaryDirectory() as tmp:
             img = Path(tmp) / "shot.png"
-            img.write_bytes(b"\x89PNG")
+            img.write_bytes(b"\x89PNG\r\n\x1a\n")
 
             captured: dict = {}
 
@@ -197,7 +197,7 @@ class SendTelegramPhotoTest(unittest.TestCase):
         # escape and gets its literal caption through.
         with tempfile.TemporaryDirectory() as tmp:
             img = Path(tmp) / "shot.png"
-            img.write_bytes(b"\x89PNG")
+            img.write_bytes(b"\x89PNG\r\n\x1a\n")
 
             captured: dict = {}
 
@@ -219,7 +219,7 @@ class SendTelegramPhotoTest(unittest.TestCase):
         # (partial delivery) and the tail 400s. Both parts must be escaped.
         with tempfile.TemporaryDirectory() as tmp:
             img = Path(tmp) / "shot.png"
-            img.write_bytes(b"\x89PNG")
+            img.write_bytes(b"\x89PNG\r\n\x1a\n")
             # Make head fit but tail contains "&": force overflow so the
             # tail path is exercised.
             padding = "x" * telegram_api.TELEGRAM_CAPTION_LIMIT
@@ -250,7 +250,7 @@ class SendTelegramPhotoTest(unittest.TestCase):
         # something safe.
         with tempfile.TemporaryDirectory() as tmp:
             weird = Path(tmp) / "ok.png"
-            weird.write_bytes(b"\x89PNG")
+            weird.write_bytes(b"\x89PNG\r\n\x1a\n")
 
             captured: dict = {}
 
@@ -284,7 +284,7 @@ class SendTelegramPhotoTest(unittest.TestCase):
     def test_long_caption_splits_into_photo_head_plus_followup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             img = Path(tmp) / "shot.png"
-            img.write_bytes(b"\x89PNG")
+            img.write_bytes(b"\x89PNG\r\n\x1a\n")
             over_limit = "x" * (telegram_api.TELEGRAM_CAPTION_LIMIT + 200)
 
             calls: list = []

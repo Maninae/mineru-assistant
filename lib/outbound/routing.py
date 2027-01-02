@@ -88,9 +88,10 @@ def read_routing(workspace: Path) -> Routing:
     path = config_path(workspace)
     if not os.path.lexists(str(path)):
         return Routing()
-    if not path.is_file():   # a link whose target is gone is a lost config, not "no config"
-        raise RoutingConfigError("not a readable file (a broken link?)")
     try:
+        # is_file() itself raises when a folder on the way to a link's target cannot be searched.
+        if not path.is_file():   # a link whose target is gone is a lost config, not "no config"
+            raise RoutingConfigError("not a readable file (a broken link?)")
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError) as read_error:
         raise RoutingConfigError(f"unreadable ({type(read_error).__name__})")

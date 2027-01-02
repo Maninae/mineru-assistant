@@ -165,3 +165,25 @@ def test_message_validation_and_repr():
     for bad in ({"source": "", "text": "x"}, {"source": "s"}, {"source": "s", "media_path": "x"}):
         with pytest.raises(ValueError):
             OutboundMessage(**bad)
+
+
+def test_a_config_link_into_a_locked_folder_is_loud_and_loses_nothing(tmp_path, capsys):
+    locked = tmp_path / "profile"
+    locked.mkdir()
+    (locked / "outbound.json").write_text("{}")
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "outbound.json").symlink_to(locked / "outbound.json")
+    locked.chmod(0)
+    try:
+        with scripted_surfaces(telegram=ScriptedSurface(ok), webchat=ScriptedSurface(ok)):
+            assert len(deliver(MESSAGE, tmp_path).delivered_surfaces) == 2
+    finally:
+        locked.chmod(0o700)
+    assert "WARNING: config/outbound.json ignored" in capsys.readouterr().err
+
+
+def test_an_unexpected_config_error_loses_nothing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(dispatcher, "read_routing", lambda workspace: (_ for _ in ()).throw(RuntimeError("x")))
+    with scripted_surfaces(telegram=ScriptedSurface(ok), webchat=ScriptedSurface(ok)):
+        assert deliver(MESSAGE, tmp_path).succeeded
+    assert "every surface is ON: RuntimeError" in capsys.readouterr().err

@@ -105,7 +105,7 @@ def injected(home):
 def test_script_exits_zero_when_only_the_web_chat_got_it(tmp_path):
     chat_dir = enable_webchat(tmp_path)
     run = run_deliver_output(DELIVER_SCRIPT, ["--raw", "alert"], tmp_path, statuses=[500])
-    assert run["exit_code"] == 0 and run["stdout"] == "Delivered 5 chars via the web chat\n"
+    assert run["exit_code"] == 0 and run["stdout"] == "Delivered 5 chars via the web chat\nPhone not pinged: telegram\n"
     assert injected(tmp_path) == [{"label": "raw", "content": "alert"}]
     assert chat_events(chat_dir)[0]["meta"] == {"source": "raw", "push": True}
 
@@ -158,3 +158,20 @@ def test_a_broken_inject_queue_does_not_make_the_caller_retry(tmp_path):
     (tmp_path / "inject").write_text("a file where the folder should be")
     run = run_deliver_output(DELIVER_SCRIPT, ["--raw", "alert"], tmp_path)
     assert run["exit_code"] == 0 and "session inject failed" in run["stderr"]
+
+
+@pytest.mark.parametrize("workspace_account,sender_account,delivered", [
+    (None, "second-user", False), ("second-user", "mineru", False), ("second-user", "second-user", True),
+    (None, "mineru", True)])
+def test_a_sender_of_another_install_never_writes_into_this_chat(tmp_path, monkeypatch, capsys, workspace_account,
+                                                                 sender_account, delivered):
+    chat_dir = enable_webchat(tmp_path)
+    if workspace_account:
+        config = json.loads((tmp_path / "landline.json").read_text())
+        (tmp_path / "landline.json").write_text(json.dumps(dict(config, keychain_account=workspace_account)))
+    monkeypatch.setenv("MINERU_KEYCHAIN_ACCOUNT", sender_account)
+    with fake_outbound_environment(tmp_path):
+        result = deliver(OutboundMessage.from_text("for user two", source="job"))
+    assert result.status_of("telegram") is OutcomeStatus.DELIVERED
+    assert bool(chat_events(chat_dir)) is delivered
+    assert ("another Keychain account" in capsys.readouterr().err) is not delivered

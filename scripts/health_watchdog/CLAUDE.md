@@ -35,7 +35,7 @@ __main__.py            orchestrator: logging, pause guard, run order, deliver, p
    ├── missed_runs.py       loaded scheduled plists -> newest sign of life per job (file stats + one launchctl list)
    ├── evaluate_missed_runs.py  silent-too-long -> per-job CRITICAL (pure)
    ├── state.py             JSON state, cooldown + recovery decisions (pure)
-   ├── alerting.py          message format, deliver-output.py --raw (every surface), bounded osascript fallback
+   ├── alerting.py          message format, deliver-output.py --raw (every surface); bounded macOS notification when none took it or no phone rang
    ├── findings.py          Finding / Severity
    ├── subprocess_deadline.py  run_with_deadline(): poll, TERM, KILL, else ABANDON
    └── config.py            every threshold, path, deadline, allowlist

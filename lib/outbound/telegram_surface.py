@@ -67,9 +67,10 @@ def plan_caption(message: OutboundMessage) -> CaptionPlan:
 
 
 class TelegramSurface(Surface):
-    """Sends through the Bot API to the one allowlisted chat."""
+    """Sends through the Bot API to the one allowlisted chat. Every accepted request buzzes the phone."""
 
-    pings_by_itself = True
+    def note_phone_buzzed(self) -> None:
+        self.phone_buzzed = True
 
     def check_available(self, workspace: Path) -> None:
         resolve_telegram_credentials()
@@ -86,16 +87,17 @@ class TelegramSurface(Surface):
         credentials = resolve_telegram_credentials()
         if message.media_path is None:
             if message.text_format is TextFormat.PLAIN:
-                post_text(credentials, message.text, None)
+                post_text(credentials, message.text, None, self.note_phone_buzzed)
             elif message.text_format is TextFormat.HTML:
-                post_text(credentials, message.text, HTML_PARSE_MODE)
+                post_text(credentials, message.text, HTML_PARSE_MODE, self.note_phone_buzzed)
             else:
-                post_text(credentials, md_to_telegram_html(message.text), HTML_PARSE_MODE)
+                post_text(credentials, md_to_telegram_html(message.text), HTML_PARSE_MODE, self.note_phone_buzzed)
             return
         plan = plan_caption(message)
         if message.media_kind is MediaKind.PHOTO:
             post_photo(credentials, message.media_path, plan.caption, plan.parse_mode, photo_style(message).upload_name)
         else:
             post_video(credentials, message.media_path, plan.caption, plan.parse_mode)
+        self.note_phone_buzzed()
         if plan.follow_up.strip():
             post_text(credentials, plan.follow_up, plan.parse_mode)

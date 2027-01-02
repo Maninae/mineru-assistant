@@ -30,7 +30,7 @@ class DeliveryContext:
     """What a surface may need beyond the message.
 
     - workspace: the install root (`MINERU_HOME`).
-    - already_pinged: an earlier surface delivered this message and buzzed the owner's phone.
+    - already_pinged: the owner's phone already buzzed for this message.
     """
 
     workspace: Path
@@ -40,8 +40,9 @@ class DeliveryContext:
 class Surface(ABC):
     """One place the owner reads messages. One subclass per module, one line in `registry.py`."""
 
-    # True when delivering here makes the phone buzz with no help from us.
-    pings_by_itself = False
+    # Set to True by an adapter whose surface rings the phone by itself, as soon as any part of the
+    # message arrived: a later part may still fail, and the phone has rung all the same.
+    phone_buzzed = False
 
     @abstractmethod
     def check_available(self, workspace: Path) -> None:

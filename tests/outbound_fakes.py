@@ -47,7 +47,7 @@ class ScriptedSurface(Surface):
     def __init__(self, behavior: Callable[..., None], pings: bool = False, first_wait: float = 5.0,
                  hard_limit: float = 5.0) -> None:
         self.behavior = behavior
-        self.pings_by_itself = pings
+        self.pings = pings
         self.first_wait, self.hard_limit = first_wait, hard_limit
         self.contexts: List[Any] = []
 
@@ -63,6 +63,7 @@ class ScriptedSurface(Surface):
     def deliver(self, message: Any, context: Any) -> None:
         self.contexts.append(context)
         self.behavior(message, context)
+        self.phone_buzzed = self.pings
 
 
 @contextlib.contextmanager

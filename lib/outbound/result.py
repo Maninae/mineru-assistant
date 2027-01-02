@@ -19,11 +19,16 @@ class OutcomeStatus(str, Enum):
 
 @dataclass(frozen=True)
 class SurfaceOutcome:
-    """One surface's result; `detail` is a short reason, never message text or a secret."""
+    """One surface's result.
+
+    - detail: a short reason, never message text or a secret.
+    - phone_buzzed: the surface rang the phone by itself, even when a later part of the message failed.
+    """
 
     surface: str
     status: OutcomeStatus
     detail: str = ""
+    phone_buzzed: bool = False
 
 
 @dataclass(frozen=True)
@@ -40,6 +45,17 @@ class DeliveryResult:
     @property
     def delivered_surfaces(self) -> List[str]:
         return [outcome.surface for outcome in self.outcomes if outcome.status is OutcomeStatus.DELIVERED]
+
+    @property
+    def surfaces_to_retry_for_a_ping(self) -> List[str]:
+        """The failed surfaces, when the message arrived somewhere but no phone rang by itself.
+
+        The web chat only asks the web app for a push, which needs that app and the network. An urgent
+        sender should not count on it: it repeats the message on these surfaces, or alerts another way.
+        """
+        if not self.succeeded or any(outcome.phone_buzzed for outcome in self.outcomes):
+            return []
+        return [outcome.surface for outcome in self.outcomes if outcome.status is OutcomeStatus.FAILED]
 
     def status_of(self, surface: str) -> Optional[OutcomeStatus]:
         """The surface's status, or None for a name that is not registered."""

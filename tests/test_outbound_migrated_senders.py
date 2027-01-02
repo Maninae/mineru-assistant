@@ -156,7 +156,7 @@ def captured_doctor_argv(home):
 
     def run(argv, deadline):
         calls.append((argv, deadline))
-        return SimpleNamespace(succeeded=True)
+        return SimpleNamespace(succeeded=True, stdout="")
     assert delivery.send_telegram_line(SimpleNamespace(home=home), "disk low", run=run)
     return calls[0]
 

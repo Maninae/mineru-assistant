@@ -321,8 +321,48 @@
     'onload', 'onerror', 'onclick', 'onfocus', 'onblur', 'onmouseover', 'onmouseout', 'onkeyup', 'onkeydown',
   ];
 
+  // marked's time grows with the square (or worse) of link parentheses and emphasis marks that never
+  // close: 8,000 characters of `[a](` froze the page for 9 s. Real text has next to none of them.
+  const MAX_UNCLOSED_LINK_PARENS = 50;
+  const MAX_UNCLOSED_EMPHASIS = 1500;
+
+  function unclosedLinkParens(text) {
+    let total = 0;
+    text.split(/\s+/).forEach(function (run) {
+      if (run.indexOf('](') === -1) return;
+      let open = 0;
+      for (let i = 0; i < run.length; i += 1) {
+        if (run[i] === '(') open += 1;
+        else if (run[i] === ')' && open > 0) open -= 1;
+      }
+      total += open;
+    });
+    return total;
+  }
+
+  // The most emphasis marks left open at once in one paragraph: `**a` opens, `a**` closes.
+  function unclosedEmphasis(text) {
+    let most = 0;
+    text.split(/\n[ \t]*\n/).forEach(function (block) {
+      let open = 0;
+      block.split(/\s+/).forEach(function (word) {
+        if (/^[*_~]/.test(word)) open += 1;
+        if (/[*_~]$/.test(word) && open > 0) open -= 1;
+        if (open > most) most = open;
+      });
+    });
+    return most;
+  }
+
+  function isTooSlowToParse(text) {
+    return unclosedLinkParens(text) > MAX_UNCLOSED_LINK_PARENS || unclosedEmphasis(text) > MAX_UNCLOSED_EMPHASIS;
+  }
+
+  // Markdown to sanitized HTML; text that would freeze the parser comes back as plain text.
   function renderMarkdownSafe(text) {
-    const rendered = marked.parse(text || '', { breaks: true, gfm: true });
+    const source = text || '';
+    if (isTooSlowToParse(source)) return '<p>' + escapeHtml(source).replace(/\n/g, '<br>') + '</p>';
+    const rendered = marked.parse(source, { breaks: true, gfm: true });
     const clean = DOMPurify.sanitize(rendered, {
       USE_PROFILES: { html: true },
       ALLOW_DATA_ATTR: false,

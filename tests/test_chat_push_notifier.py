@@ -307,3 +307,66 @@ def test_preview_cost_is_bounded():
         started = time.monotonic()
         chat_push_notifier.markdown_to_preview(piece * 100_000)
         assert time.monotonic() - started < 1.0
+
+
+# --- messages that arrived while the web app was down ---------------------------------
+
+def append_announcement(chat_dir, body, push=True, event_type="delivery"):
+    meta = {"source": "job"} if push is None else {"source": "job", "push": push}
+    return chat_event_log.append_event(chat_dir, event_type, "delivery", body=body, meta=meta)
+
+
+def pushed_bodies_after_start(chat_dir, presence=None):
+    notifier, sent = make_notifier(chat_dir, presence)
+    notifier.poll_once()
+    notifier.poll_once()
+    return [body for _, body in sent]
+
+
+def test_an_alert_written_while_the_web_app_was_down_pushes_once_at_start(tmp_path):
+    chat_dir = make_chat_dir(tmp_path)
+    append_turn(chat_dir, "turn-1", [PRIVATE_REPLY])
+    append_announcement(chat_dir, "already buzzed", push=False)
+    append_announcement(chat_dir, "CRITICAL one")
+    append_announcement(chat_dir, "older than the key", push=None, event_type="media")
+    append_announcement(chat_dir, "CRITICAL two")
+    assert pushed_bodies_after_start(chat_dir) == ["CRITICAL one", "CRITICAL two"]
+    assert pushed_bodies_after_start(chat_dir) == []
+    state_file = chat_dir / "push-notifier.json"
+    assert state_file.stat().st_mode & 0o777 == 0o600 and "CRITICAL" not in state_file.read_text()
+
+
+def test_what_the_running_notifier_handled_is_not_owed_after_a_restart(tmp_path):
+    chat_dir = make_chat_dir(tmp_path)
+    presence = ChatPresenceTracker(clock=FakeClock())
+    presence.record("device_01", True)   # the owner is looking: handled without a push
+    notifier, sent = make_notifier(chat_dir, presence)
+    append_announcement(chat_dir, "seen on screen")
+    notifier.poll_once()
+    assert sent == [] and pushed_bodies_after_start(chat_dir) == []
+
+
+def test_old_announcements_are_not_owed(tmp_path, monkeypatch):
+    chat_dir = make_chat_dir(tmp_path)
+    real_time = time.time
+    with monkeypatch.context() as patched:
+        patched.setattr(chat_event_log.time, "time", lambda: real_time() - 31 * 60)
+        append_announcement(chat_dir, "yesterday's news")
+    append_announcement(chat_dir, "fresh")
+    assert pushed_bodies_after_start(chat_dir) == ["fresh"]
+
+
+def test_an_unusable_or_outdated_state_file_loses_no_alert(tmp_path):
+    for index, state in enumerate(["junk", "[]", '{"last_handled_seq": true}', '{"last_handled_seq": 999}']):
+        (tmp_path / str(index)).mkdir()
+        chat_dir = make_chat_dir(tmp_path / str(index))
+        (chat_dir / "push-notifier.json").write_text(state)
+        append_announcement(chat_dir, "alert")
+        assert pushed_bodies_after_start(chat_dir) == ["alert"], state
+
+
+def test_a_flood_is_capped_to_the_newest(tmp_path):
+    chat_dir = make_chat_dir(tmp_path)
+    for number in range(14):
+        append_announcement(chat_dir, "alert %d" % number)
+    assert pushed_bodies_after_start(chat_dir) == ["alert %d" % number for number in range(4, 14)]

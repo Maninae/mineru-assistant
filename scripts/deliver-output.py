@@ -7,10 +7,14 @@
     deliver-output.py --photo <p> [--caption <text>]
   Options:
     --source <name>                      who is sending, for per-source switches (before --raw)
+    --again-on <surface>                 a repeat of a --raw text that already arrived elsewhere: this
+                                         surface only, no second copy in the session (before --raw)
     --imessage <number> | --imessage-keychain <service>   also copy it to another person
     --imessage-format <name>             how that copy is formatted
 
-Exit 0 means at least one surface delivered; 1 means none did, or the input was unusable. The work
+Exit 0 means at least one surface delivered; 1 means none did, or the input was unusable. After exit 0
+a stdout line "Phone not pinged: telegram" means the message arrived, but the surface that rings the
+phone failed: an urgent sender repeats it with `--again-on telegram` or alerts another way. The work
 is in `lib/outbound/` (see its CLAUDE.md); surfaces are switched with `bin/outbound`.
 Python 3.9, stdlib only.
 """
@@ -26,7 +30,7 @@ from lib.outbound.brief_push import fire_web_push_for_brief
 from lib.outbound.imessage_copy import (
     extract_imessage_format, extract_imessage_recipient, send_imessage, send_imessage_photo,
 )
-from lib.outbound.registry import surface_label
+from lib.outbound.registry import surface_label, surface_names
 from lib.outbound.session_inject import build_inject_pointer, enqueue_after_delivery, warn_if_triage_manifest_missing
 # Imported from here by path in older scripts; new code uses `lib.outbound.deliver`.
 from lib.outbound.session_inject import enqueue_for_session  # noqa: F401
@@ -35,10 +39,13 @@ from lib.outbound.telegram_legacy import load_telegram_config, send_telegram, se
 
 RAW_SOURCE = "raw"
 PHOTO_SOURCE = "photo"
+# Callers match on this (health_watchdog/alerting.py, recovery_doctor/delivery.py): keep the wording.
+PHONE_NOT_PINGED_PREFIX = "Phone not pinged: "
 USAGE = """Usage: deliver-output.py <file_path> [--imessage <number> | --imessage-keychain <service>] [--imessage-format <name>]
        deliver-output.py --raw <text>
        deliver-output.py --plain-file <path>
        deliver-output.py --photo <path> [--caption <text>] [--imessage <number> | --imessage-keychain <service>]
+       deliver-output.py --again-on <surface> --raw <text>
        (any of them: --source <name> first, to name the sender)"""
 
 
@@ -80,14 +87,14 @@ def extract_photo_args(argv: List[str]) -> Tuple[List[str], Optional[str], Optio
     return out, photo, caption
 
 
-def extract_source(argv: List[str]) -> Tuple[List[str], Optional[str]]:
-    """Pop --source <name>. Looks only before `--raw`, so a raw text may contain the word."""
+def extract_leading_option(argv: List[str], flag: str) -> Tuple[List[str], Optional[str]]:
+    """Pop `flag <name>`. Looks only before `--raw`, so a raw text may contain the word."""
     options_end = argv.index("--raw") if "--raw" in argv else len(argv)
-    if "--source" not in argv[:options_end]:
+    if flag not in argv[:options_end]:
         return argv, None
-    position = argv.index("--source")
+    position = argv.index(flag)
     if position + 1 >= options_end:
-        fail("--source needs a name")
+        fail(f"{flag} needs a name")
     return argv[:position] + argv[position + 2:], argv[position + 1]
 
 
@@ -96,13 +103,16 @@ def delivered_via(result: DeliveryResult) -> str:
     return " and ".join(surface_label(name) for name in result.delivered_surfaces)
 
 
-def deliver_or_exit(message: OutboundMessage, what: str, suffix: str = "") -> DeliveryResult:
+def deliver_or_exit(message: OutboundMessage, what: str, suffix: str = "",
+                    only_on: Optional[str] = None) -> DeliveryResult:
     """Send it and print one line per surface that got it; exit 1 when none did."""
-    result = deliver(message)
+    result = deliver(message, surfaces=None if only_on is None else [only_on])
     if not result.succeeded:
         sys.exit(1)
     for index, name in enumerate(result.delivered_surfaces):
         print(f"{'Also delivered' if index else 'Delivered'} {what} via {surface_label(name)}{suffix}")
+    if result.surfaces_to_retry_for_a_ping:
+        print(PHONE_NOT_PINGED_PREFIX + " ".join(result.surfaces_to_retry_for_a_ping))
     return result
 
 
@@ -148,6 +158,12 @@ def deliver_raw(text: str, source: Optional[str], imessage_number: Optional[str]
     enqueue_after_delivery(RAW_SOURCE, text)
 
 
+def repeat_raw(text: str, source: Optional[str], surface: str) -> None:
+    """A message that already arrived elsewhere, on one more surface; it is in the session already."""
+    exit_if_blank(text)
+    deliver_or_exit(OutboundMessage.from_text(text, source or RAW_SOURCE), f"{len(text)} chars", only_on=surface)
+
+
 def deliver_brief(path: Path, source: Optional[str], imessage_number: Optional[str], imessage_format: str) -> None:
     """A Markdown file: the session gets a pointer to it, and it fires its own deep-linked push."""
     content = read_content(path)
@@ -161,7 +177,13 @@ def deliver_brief(path: Path, source: Optional[str], imessage_number: Optional[s
 
 
 def main() -> None:
-    argv, source = extract_source(sys.argv[1:])
+    argv, source = extract_leading_option(sys.argv[1:], "--source")
+    argv, again_on = extract_leading_option(argv, "--again-on")
+    if again_on is not None:
+        if again_on not in surface_names() or argv[:1] != ["--raw"]:
+            fail(f"--again-on needs one of {', '.join(surface_names())}, then --raw <text>")
+        repeat_raw(" ".join(argv[1:]), source, again_on)
+        return
     argv, imessage_number = extract_imessage_recipient(argv)
     argv, imessage_format = extract_imessage_format(argv)
     argv, photo_path, caption = extract_photo_args(argv)
