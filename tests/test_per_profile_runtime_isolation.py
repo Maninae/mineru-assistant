@@ -38,7 +38,7 @@ from unittest.mock import patch
 
 import pytest
 
-from lib.keychain_account import resolve_keychain_account
+from lib.outbound import telegram_credentials
 import typer
 from typer.testing import CliRunner
 
@@ -688,26 +688,14 @@ def test_run_deliver_output_no_ctx_inherits_ambient_env(
     assert "env" not in calls[0]["kwargs"]
 
 
-def test_deliver_output_script_default_account_honors_env(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The deliver-output.py script's keychain_get default reads MINERU_KEYCHAIN_ACCOUNT.
-
-    Compiles the script's `keychain_get` default via a fresh import
-    with the env set; ensures the default account matches the env.
-    """
+def test_deliver_output_default_account_honors_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keychain lookups use MINERU_KEYCHAIN_ACCOUNT, read at call time."""
     monkeypatch.setenv("MINERU_KEYCHAIN_ACCOUNT", "alice-kc")
-    # Load the script's source and eval the `_DEFAULT_KEYCHAIN_ACCOUNT`
-    # line in isolation. Full import would trigger a bunch of side effects
-    # (imports Path, etc.), so this narrow check is cleaner.
-    repo = Path(__file__).resolve().parent.parent
-    src = (repo / "scripts" / "deliver-output.py").read_text(encoding="utf-8")
-    ns: Dict[str, Any] = {"os": os, "resolve_keychain_account": resolve_keychain_account}
-    for line in src.splitlines():
-        if line.startswith("_DEFAULT_KEYCHAIN_ACCOUNT"):
-            exec(line, ns)  # noqa: S102 — narrow, script-owned line
-            break
-    assert ns["_DEFAULT_KEYCHAIN_ACCOUNT"] == "alice-kc"
+    fake_run, calls = _make_run_recorder(returncode=44)
+    monkeypatch.setattr(telegram_credentials.subprocess, "run", fake_run)
+    assert telegram_credentials.keychain_get("telegram-bot-token") is None
+    argv = calls[0]["cmd"]
+    assert argv[argv.index("-a") + 1] == "alice-kc"
 
 
 # ===========================================================================

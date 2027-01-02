@@ -76,7 +76,7 @@ class TestContactLookup:
 |----------------|-----------|
 | `test_contact_lookup.py` | `scripts/lookup_contact.py`, `scripts/build_contact_map.py` |
 | `test_firewall.py` | `bin/imsg-firewall`, `bin/gog-firewall` |
-| `test_delivery.py` | `scripts/deliver-output.py` |
+| `test_outbound_*.py`, `test_deliver_output_*.py` | `lib/outbound/`, `scripts/deliver-output.py`, `bin/outbound` |
 
 ## Requirements
 

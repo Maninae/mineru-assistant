@@ -32,71 +32,65 @@ spec.loader.exec_module(deliver_output)
 
 
 class ExtractTldrLineTest(unittest.TestCase):
-    """Covers the delivery-side path. Every case runs against BOTH the
-    re-exported `deliver_output.extract_tldr_line` and the underlying
-    `lib.tldr.extract_tldr_line`, so a drift between the two would fail loudly.
-    """
+    """Covers the delivery-side path (`lib.tldr.extract_tldr_line`, used by the inject pointer)."""
 
-    def _both(self, content: str) -> str:
-        via_delivery = deliver_output.extract_tldr_line(content)
-        via_lib = tldr.extract_tldr_line(content)
-        self.assertEqual(via_delivery, via_lib, "delivery and lib disagree")
-        return via_lib
+    def extract(self, content: str) -> str:
+        return tldr.extract_tldr_line(content)
 
     def test_explicit_tldr_line_wins_over_heading(self):
         content = "# 🌅 Morning Brief\n\nTLDR: Rain until noon, River's checkup at 3pm.\n\nLong body..."
-        self.assertEqual(self._both(content), "Rain until noon, River's checkup at 3pm.")
+        self.assertEqual(self.extract(content), "Rain until noon, River's checkup at 3pm.")
 
     def test_bold_tldr_variant(self):
         content = "# Header\n\n**TLDR:** Budget via Example Vendor is the winner.\n"
-        self.assertEqual(self._both(content), "Budget via Example Vendor is the winner.")
+        self.assertEqual(self.extract(content), "Budget via Example Vendor is the winner.")
 
     def test_falls_back_to_first_heading(self):
         content = "\n## 💰 Weekly Financial Summary — Aug 17\n\nSpending was up..."
-        self.assertEqual(self._both(content), "💰 Weekly Financial Summary — Aug 17")
+        self.assertEqual(self.extract(content), "💰 Weekly Financial Summary — Aug 17")
 
     def test_falls_back_to_first_nonempty_line(self):
         content = "\n\nJuno went for a walk 9 times since Friday.\nMore detail..."
-        self.assertEqual(self._both(content), "Juno went for a walk 9 times since Friday.")
+        self.assertEqual(self.extract(content), "Juno went for a walk 9 times since Friday.")
 
     def test_skips_yaml_frontmatter(self):
         content = "---\ndescription: x\ntags: [a]\n---\n# Real Heading\nbody"
-        self.assertEqual(self._both(content), "Real Heading")
+        self.assertEqual(self.extract(content), "Real Heading")
 
     def test_truncates_long_lines(self):
         content = "TLDR: " + "word " * 100
-        tldr_out = self._both(content)
+        tldr_out = self.extract(content)
         self.assertLessEqual(len(tldr_out), tldr.TLDR_MAX_CHARS)
         self.assertTrue(tldr_out.endswith("…"))
 
     def test_empty_content_returns_empty(self):
-        self.assertEqual(self._both(""), "")
+        self.assertEqual(self.extract(""), "")
 
     def test_tldr_prefix_words_do_not_hijack(self):
         # "TLDRs"/"TLDR-worthy" prose must NOT match; falls back to the heading.
         content = "TLDRs are great and I love them\n# Actual Heading\nbody"
-        self.assertEqual(self._both(content), "Actual Heading")
+        self.assertEqual(self.extract(content), "Actual Heading")
         content = "# Actual Heading\nTLDR-worthy summary of the day\nbody"
-        self.assertEqual(self._both(content), "Actual Heading")
+        self.assertEqual(self.extract(content), "Actual Heading")
 
     def test_bare_tldr_with_no_text_falls_back(self):
         content = "TLDR:\n# Fallback Heading\nbody"
-        self.assertEqual(self._both(content), "Fallback Heading")
+        self.assertEqual(self.extract(content), "Fallback Heading")
 
     def test_canonical_tl_semicolon_dr_spelling(self):
         content = "# Header\nTL;DR: The canonical spelling works too.\n"
-        self.assertEqual(self._both(content), "The canonical spelling works too.")
+        self.assertEqual(self.extract(content), "The canonical spelling works too.")
 
     def test_crlf_line_endings(self):
         content = "# Header\r\nTLDR: Windows line endings handled.\r\nbody\r\n"
-        self.assertEqual(self._both(content), "Windows line endings handled.")
+        self.assertEqual(self.extract(content), "Windows line endings handled.")
 
     def test_real_brief_produces_sane_tldr(self):
         # Sanity against a real workspace brief when available (skipped elsewhere).
         briefs = sorted(Path.home().glob(".mineru/briefs_morning/*.md"))
         if not briefs:
             self.skipTest("no real morning briefs on this machine")
-        result = self._both(briefs[-1].read_text(encoding="utf-8"))
+        result = self.extract(briefs[-1].read_text(encoding="utf-8"))
         self.assertTrue(result)
         self.assertLessEqual(len(result), tldr.TLDR_MAX_CHARS)
         self.assertNotIn("\n", result)

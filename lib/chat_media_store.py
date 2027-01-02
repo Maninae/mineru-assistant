@@ -1,12 +1,12 @@
 """Web chat media store: uploads from the phone and photos/videos from delivery scripts.
 
-Public API (the web app and `scripts/deliver-output.py` import it; the daemon reads
+Public API (the web app and `lib/outbound` import it; the daemon reads
 the layout directly, see `lib/chat_media_sidecar.py`):
   - `ensure_media_dir(chat_dir)`, `read_sidecar(chat_dir, media_id)`, `content_path(chat_dir, sidecar)`
   - `sniff_upload(path, kind, duration_hint, name=None) -> SniffResult` (raises `MediaRejected`)
   - `finalize_upload(chat_dir, tmp_path, kind, name, duration_hint) -> sidecar` (origin upload, pending)
   - `mark_sent(chat_dir, media_id, client_msg_id) -> sidecar`
-  - `store_outbound_media(chat_dir, src_path, caption) -> media event`
+  - `store_outbound_media(chat_dir, src_path, caption, extra_meta=None) -> media event`
   - `sweep_media(chat_dir, now) -> counts` (retention, `lib/chat_media_sweep.py`)
 
 Kinds (decided from bytes, never from a header or a name):
@@ -220,8 +220,13 @@ def sniff_outbound(path: Path, size: int) -> SniffResult:
     return result
 
 
-def store_outbound_media(chat_dir: Path, src_path: Path, caption: Optional[str]) -> Dict:
-    """Copy a script's photo/video into the store (origin outbound, sent) and append its `media` event."""
+def store_outbound_media(chat_dir: Path, src_path: Path, caption: Optional[str],
+                         extra_meta: Optional[Dict] = None) -> Dict:
+    """Copy a script's photo/video into the store (origin outbound, sent) and append its `media` event.
+
+    `extra_meta` joins the event's meta (the sender's keys, `lib/outbound/webchat_surface.py`); the
+    media fields win on a clash.
+    """
     chat_dir = Path(chat_dir)
     ensure_media_dir(chat_dir)
     try:
@@ -258,7 +263,8 @@ def store_outbound_media(chat_dir: Path, src_path: Path, caption: Optional[str])
         if content_source is not None and content_source != staged:
             remove_quietly(content_source)
     body = caption[:MAX_CAPTION_CHARS] if isinstance(caption, str) and caption.strip() else None
-    meta = {key: record[key] for key in ("media_id", "kind", "mime", "size", "width", "height")}
+    meta = dict(extra_meta or {})
+    meta.update({key: record[key] for key in ("media_id", "kind", "mime", "size", "width", "height")})
     return chat_event_log.append_event(chat_dir, "media", MEDIA_EVENT_ORIGIN, body=body, meta=meta)
 
 

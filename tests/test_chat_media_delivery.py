@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """Outbound media (Phase 3 sections 7-10): push for standalone `media` events, the retention
-thread, the shell CSP's blob:/media-src change, and deliver-output.py's web chat photo arm.
+thread, and the shell CSP's blob:/media-src change. Sending a photo: `test_outbound_webchat_surface.py`.
 
 Run: python3 -m pytest tests/test_chat_media_delivery.py -q
 """
 
-import importlib.util
-import json
 import os
 import sys
 import time
@@ -23,12 +21,7 @@ import chat_presence  # noqa: E402
 import chat_push_notifier  # noqa: E402
 import http_helpers  # noqa: E402
 from lib import chat_event_log, chat_media_store  # noqa: E402
-from test_chat_media_helpers import make_jpeg_header, make_png  # noqa: E402
-
-MODULE_PATH = Path(__file__).resolve().parent.parent / "scripts" / "deliver-output.py"
-spec = importlib.util.spec_from_file_location("deliver_output_media", MODULE_PATH)
-deliver_output = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(deliver_output)
+from test_chat_media_helpers import make_png  # noqa: E402
 
 
 @pytest.fixture
@@ -116,100 +109,3 @@ def test_shell_csp_allows_blob_previews_and_nothing_wider():
     assert directives["media-src"] == "'self' blob:"
     assert directives["script-src"] == "'self'" and directives["connect-src"] == "'self'"
     assert directives["default-src"] == "'self'" and directives["object-src"] == "'none'"
-
-
-# --- deliver-output.py web chat arm -------------------------------------------
-
-def write_landline_config(workspace: Path, config) -> None:
-    workspace.mkdir(exist_ok=True)
-    (workspace / "landline.json").write_text(json.dumps(config))
-
-
-def media_events(chat_dir: Path):
-    return [event for event in chat_event_log.iter_log_events(chat_dir / chat_event_log.LOG_FILENAME)
-            if event["type"] == "media"]
-
-
-def test_webchat_arm_stores_the_photo(tmp_path, chat_dir, capsys):
-    workspace = tmp_path / "ws"
-    write_landline_config(workspace, {"transports": ["telegram", "webchat"], "webchat": {"state_dir": str(chat_dir)}})
-    photo = tmp_path / "shot.jpg"
-    photo.write_bytes(make_jpeg_header())
-    assert deliver_output.deliver_photo_to_webchat(str(photo), "caption", workspace) is True
-    [event] = media_events(chat_dir)
-    assert (event["origin"], event["body"], event["meta"]["mime"]) == ("delivery", "caption", "image/jpeg")
-
-
-@pytest.mark.parametrize("config", [
-    {"transports": ["telegram"], "webchat": {"state_dir": "ABS"}},
-    {"transports": ["webchat"], "webchat": {"state_dir": "relative/chat"}},
-    {"transports": ["webchat"]},
-    {"transports": "webchat", "webchat": {"state_dir": "ABS"}},
-])
-def test_webchat_arm_disabled_configs(tmp_path, chat_dir, config):
-    workspace = tmp_path / "ws"
-    if config.get("webchat", {}).get("state_dir") == "ABS":
-        config["webchat"]["state_dir"] = str(chat_dir)
-    write_landline_config(workspace, config)
-    photo = tmp_path / "shot.png"
-    photo.write_bytes(make_png())
-    assert deliver_output.deliver_photo_to_webchat(str(photo), None, workspace) is False
-    assert media_events(chat_dir) == []
-
-
-def test_webchat_arm_never_creates_or_trusts_an_unsafe_dir(tmp_path, capsys):
-    workspace = tmp_path / "ws"
-    missing = tmp_path / "missing-chat"
-    write_landline_config(workspace, {"transports": ["webchat"], "webchat": {"state_dir": str(missing)}})
-    photo = tmp_path / "shot.png"
-    photo.write_bytes(make_png())
-    assert deliver_output.deliver_photo_to_webchat(str(photo), None, workspace) is False
-    assert not missing.exists()
-    loose = tmp_path / "loose"
-    loose.mkdir(mode=0o755)
-    os.chmod(loose, 0o755)
-    write_landline_config(workspace, {"transports": ["webchat"], "webchat": {"state_dir": str(loose)}})
-    assert deliver_output.deliver_photo_to_webchat(str(photo), None, workspace) is False
-    (workspace / "landline.json").write_text("{not json")
-    assert deliver_output.deliver_photo_to_webchat(str(photo), None, workspace) is False
-    stderr = capsys.readouterr().err
-    assert "FileNotFoundError" in stderr and "PermissionError" in stderr and str(tmp_path) not in stderr
-
-
-def test_photo_main_runs_the_webchat_arm_even_when_telegram_fails(tmp_path, monkeypatch):
-    photo = tmp_path / "shot.png"
-    photo.write_bytes(make_png())
-    monkeypatch.setattr(sys, "argv", ["deliver-output.py", "--photo", str(photo), "--caption", "c"])
-    calls = []
-    with mock.patch.object(deliver_output, "load_telegram_config", return_value=("t", "1")), \
-            mock.patch.object(deliver_output, "send_telegram_photo", return_value=False), \
-            mock.patch.object(deliver_output, "deliver_photo_to_webchat", side_effect=lambda *a: calls.append(a) or True):
-        with pytest.raises(SystemExit) as exited:
-            deliver_output.main()
-    assert exited.value.code == 1 and calls == [(str(photo), "c")]
-
-
-def test_photo_main_runs_the_webchat_arm_when_the_telegram_config_cannot_load(tmp_path, monkeypatch):
-    photo = tmp_path / "shot.png"
-    photo.write_bytes(make_png())
-    monkeypatch.setattr(sys, "argv", ["deliver-output.py", "--photo", str(photo)])
-    calls = []
-    with mock.patch.object(deliver_output, "load_telegram_config", side_effect=SystemExit(1)), \
-            mock.patch.object(deliver_output, "send_telegram_photo") as telegram, \
-            mock.patch.object(deliver_output, "deliver_photo_to_webchat", side_effect=lambda *a: calls.append(a) or True):
-        with pytest.raises(SystemExit) as exited:
-            deliver_output.main()
-    assert exited.value.code == 1 and calls == [(str(photo), None)]
-    telegram.assert_not_called()
-
-
-def test_photo_main_succeeds_with_both_arms_when_telegram_works(tmp_path, monkeypatch):
-    photo = tmp_path / "shot.png"
-    photo.write_bytes(make_png())
-    monkeypatch.setattr(sys, "argv", ["deliver-output.py", "--photo", str(photo)])
-    calls = []
-    with mock.patch.object(deliver_output, "load_telegram_config", return_value=("t", "1")), \
-            mock.patch.object(deliver_output, "send_telegram_photo", return_value=True), \
-            mock.patch.object(deliver_output, "deliver_photo_to_webchat", side_effect=lambda *a: calls.append(a) or True):
-        deliver_output.main()
-    assert calls == [(str(photo), None)]

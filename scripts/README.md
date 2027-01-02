@@ -22,7 +22,7 @@ scripts/
 |--------|---------|
 | `build_contact_map.py` | Export macOS Contacts to JSON |
 | `lookup_contact.py` | Resolve phone/email to contact name |
-| `deliver-output.py` | Send file contents to the operator's primary chat channel (configurable via `DELIVERY_CHANNEL` env var) |
+| `deliver-output.py` | Command line for `lib/outbound/`: send a brief, a line or a photo to every surface that is on (Telegram, web chat). Switch surfaces with `bin/outbound` |
 | `concat-memory.py` | Concatenate memory files for export |
 | `collect-daily-sessions.sh` | List daily session files |
 

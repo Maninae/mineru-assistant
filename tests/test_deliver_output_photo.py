@@ -16,9 +16,11 @@ Run: python3 -m pytest tests/test_deliver_output_photo.py -v
 import importlib.util
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -26,6 +28,8 @@ MODULE_PATH = Path(__file__).resolve().parent.parent / "scripts" / "deliver-outp
 spec = importlib.util.spec_from_file_location("deliver_output", MODULE_PATH)
 deliver_output = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deliver_output)
+
+from lib.outbound import imessage_copy, telegram_api  # noqa: E402  (the script put the repo on sys.path)
 
 
 class ExtractPhotoArgsTest(unittest.TestCase):
@@ -105,7 +109,7 @@ class SendTelegramPhotoTest(unittest.TestCase):
                 captured["body"] = req.data
                 return self._fake_response(ok=True)
 
-            with mock.patch.object(deliver_output.urllib.request, "urlopen", fake_urlopen):
+            with mock.patch.object(urllib.request, "urlopen", fake_urlopen):
                 ok = deliver_output.send_telegram_photo(
                     str(img), "hello caption", "TESTTOKEN", "99999"
                 )
@@ -139,7 +143,7 @@ class SendTelegramPhotoTest(unittest.TestCase):
                 captured["body"] = req.data
                 return self._fake_response(ok=True)
 
-            with mock.patch.object(deliver_output.urllib.request, "urlopen", fake_urlopen):
+            with mock.patch.object(urllib.request, "urlopen", fake_urlopen):
                 ok = deliver_output.send_telegram_photo(
                     str(img), None, "TESTTOKEN", "99999"
                 )
@@ -156,7 +160,7 @@ class SendTelegramPhotoTest(unittest.TestCase):
             def fake_urlopen(req, timeout=None):
                 return self._fake_response(ok=False)
 
-            with mock.patch.object(deliver_output.urllib.request, "urlopen", fake_urlopen):
+            with mock.patch.object(urllib.request, "urlopen", fake_urlopen):
                 ok = deliver_output.send_telegram_photo(
                     str(img), "cap", "TESTTOKEN", "99999"
                 )
@@ -176,7 +180,7 @@ class SendTelegramPhotoTest(unittest.TestCase):
                 captured["body"] = req.data
                 return self._fake_response(ok=True)
 
-            with mock.patch.object(deliver_output.urllib.request, "urlopen", fake_urlopen):
+            with mock.patch.object(urllib.request, "urlopen", fake_urlopen):
                 ok = deliver_output.send_telegram_photo(
                     str(img), "Smith & <Burns> tour on 9/14",
                     "TESTTOKEN", "99999",
@@ -201,7 +205,7 @@ class SendTelegramPhotoTest(unittest.TestCase):
                 captured["body"] = req.data
                 return self._fake_response(ok=True)
 
-            with mock.patch.object(deliver_output.urllib.request, "urlopen", fake_urlopen):
+            with mock.patch.object(urllib.request, "urlopen", fake_urlopen):
                 deliver_output.send_telegram_photo(
                     str(img), "A & B", "TESTTOKEN", "99999", parse_mode="",
                 )
@@ -218,7 +222,7 @@ class SendTelegramPhotoTest(unittest.TestCase):
             img.write_bytes(b"\x89PNG")
             # Make head fit but tail contains "&": force overflow so the
             # tail path is exercised.
-            padding = "x" * deliver_output.TELEGRAM_PHOTO_CAPTION_LIMIT
+            padding = "x" * telegram_api.TELEGRAM_CAPTION_LIMIT
             tail = " tail-with-& in it"
             caption = padding + tail
 
@@ -228,7 +232,7 @@ class SendTelegramPhotoTest(unittest.TestCase):
                 call_bodies.append(req.data or b"")
                 return self._fake_response(ok=True)
 
-            with mock.patch.object(deliver_output.urllib.request, "urlopen", fake_urlopen):
+            with mock.patch.object(urllib.request, "urlopen", fake_urlopen):
                 ok = deliver_output.send_telegram_photo(
                     str(img), caption, "TESTTOKEN", "99999",
                 )
@@ -259,19 +263,19 @@ class SendTelegramPhotoTest(unittest.TestCase):
             # (kernel disallows /), so simulate by passing the raw name
             # through the sanitizer directly.
             hostile = 'a"\r\nContent-Type: text/html\r\n\r\n<script>alert(1)</script>.png'
-            safe = deliver_output._sanitize_multipart_filename(hostile)
+            safe = telegram_api.sanitize_multipart_filename(hostile)
             self.assertNotIn("\r", safe)
             self.assertNotIn("\n", safe)
             self.assertNotIn('"', safe)
 
             # Also spot-check that a normal filename passes through cleanly.
             self.assertEqual(
-                deliver_output._sanitize_multipart_filename("normal-name_1.png"),
+                telegram_api.sanitize_multipart_filename("normal-name_1.png"),
                 "normal-name_1.png",
             )
 
             # And prove send_telegram_photo doesn't crash on a normal file.
-            with mock.patch.object(deliver_output.urllib.request, "urlopen", fake_urlopen):
+            with mock.patch.object(urllib.request, "urlopen", fake_urlopen):
                 ok = deliver_output.send_telegram_photo(
                     str(weird), None, "TESTTOKEN", "99999",
                 )
@@ -281,7 +285,7 @@ class SendTelegramPhotoTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             img = Path(tmp) / "shot.png"
             img.write_bytes(b"\x89PNG")
-            over_limit = "x" * (deliver_output.TELEGRAM_PHOTO_CAPTION_LIMIT + 200)
+            over_limit = "x" * (telegram_api.TELEGRAM_CAPTION_LIMIT + 200)
 
             calls: list = []
 
@@ -289,7 +293,7 @@ class SendTelegramPhotoTest(unittest.TestCase):
                 calls.append(req.full_url)
                 return self._fake_response(ok=True)
 
-            with mock.patch.object(deliver_output.urllib.request, "urlopen", fake_urlopen):
+            with mock.patch.object(urllib.request, "urlopen", fake_urlopen):
                 ok = deliver_output.send_telegram_photo(
                     str(img), over_limit, "TESTTOKEN", "99999"
                 )
@@ -310,15 +314,15 @@ class IMessageRecipientMaskingTest(unittest.TestCase):
     def run_send(self, send_callable, returncode, stderr=""):
         completed = mock.Mock(returncode=returncode, stderr=stderr)
         captured_out, captured_err = io.StringIO(), io.StringIO()
-        with mock.patch.object(deliver_output.subprocess, "run", return_value=completed), \
+        with mock.patch.object(subprocess, "run", return_value=completed), \
                 mock.patch("sys.stdout", captured_out), mock.patch("sys.stderr", captured_err):
             send_callable()
         return captured_out.getvalue(), captured_err.getvalue()
 
     def test_mask_keeps_last_two_digits_only(self) -> None:
-        self.assertEqual(deliver_output.mask_recipient(self.NUMBER), "…89")
-        self.assertEqual(deliver_output.mask_recipient("(555) 555-0142"), "…42")
-        self.assertEqual(deliver_output.mask_recipient(""), "…")
+        self.assertEqual(imessage_copy.mask_recipient(self.NUMBER), "…89")
+        self.assertEqual(imessage_copy.mask_recipient("(555) 555-0142"), "…42")
+        self.assertEqual(imessage_copy.mask_recipient(""), "…")
 
     def test_text_send_success_prints_masked(self) -> None:
         out, _ = self.run_send(lambda: deliver_output.send_imessage("hello", self.NUMBER), 0)
@@ -350,7 +354,8 @@ class BackwardCompatTest(unittest.TestCase):
     def test_public_text_path_functions_still_present(self) -> None:
         self.assertTrue(callable(getattr(deliver_output, "send_telegram", None)))
         self.assertTrue(callable(getattr(deliver_output, "load_telegram_config", None)))
-        self.assertTrue(callable(getattr(deliver_output, "chunk_message", None)))
+        self.assertTrue(callable(getattr(deliver_output, "keychain_get", None)))
+        self.assertTrue(callable(getattr(deliver_output, "enqueue_for_session", None)))
         self.assertTrue(callable(getattr(deliver_output, "build_inject_pointer", None)))
 
     def test_new_image_symbols_exported(self) -> None:
